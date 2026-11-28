@@ -1,0 +1,16 @@
+## 3a. Hosted HTTPS Inference (managed endpoint, no custom tunnel)
+[HITL] In `https://local-router.com/dashboard`, open **Inference Endpoint & API Key**,
+click **Generate API key**, save the one-time `lrk_...` value in `pqc-secrets`
+(`--stdin`), then click **Set as Primary** on the machine whose enabled providers
+and `fallback-models` chain should serve agents and employees.
+
+Configure any OpenAI-compatible agent:
+```text
+Base URL: https://inference.local-router.com/v1
+Model: fallback-models
+API Key: <lrk_... from dashboard; load from pqc-secrets at runtime>
+```
+The account's ★ Primary machine serves all hosted requests. Free tier is
+localhost-only and fails closed with HTTP 402 on the hosted endpoint.
+
+## 4. Wire Agent Harnesses & Browser MCP

@@ -215,6 +215,18 @@ export function renderLayout(
           body { margin: 0 auto; padding: 12px; }
           .theme-panel, .provider-picker { grid-template-columns: 1fr; }
           .catalog-meta { align-items: flex-start; flex-direction: column; }
+          .button-row { flex-wrap: wrap; gap: 8px; }
+          .card { padding: 14px; margin-bottom: 14px; }
+          #acctMachinesTable thead { display: none; }
+          #acctMachinesTable, #acctMachinesTable tbody, #acctMachinesTable tr, #acctMachinesTable td { display: block; width: 100%; }
+          #acctMachinesTable tr { border: 1px solid var(--border); border-radius: 8px; margin-bottom: 10px; padding: 8px; background: var(--surface-soft); }
+          #acctMachinesTable td { border: 0; padding: 4px 6px !important; }
+          #acctMachinesTable td::before { display: block; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+          #acctMachinesTable td:nth-child(1)::before { content: 'Machine'; }
+          #acctMachinesTable td:nth-child(2)::before { content: 'Platform'; }
+          #acctMachinesTable td:nth-child(3)::before { content: 'PQC / Machine Hash'; }
+          #acctMachinesTable td:nth-child(4)::before { content: 'Lease Expires'; }
+          #acctMachinesTable td:nth-child(5)::before { content: 'Actions'; }
         }
       
         body {
