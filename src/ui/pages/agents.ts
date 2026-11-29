@@ -69,6 +69,13 @@ export function renderAgentsPage(params: {
           Verification sends one 16-token request through the active fallback chain with the same credentials as normal agent
           traffic &mdash; it proves the wire shape, not just that a port is open. Readiness alone costs nothing.
         </p>
+        <p class="muted" style="font-size:12px;margin:10px 0 0;line-height:1.5;">
+          For external agents, generate the account <code>lrk_</code> key on
+          <a href="https://local-router.com/dashboard" target="_blank" rel="noopener">local-router.com/dashboard</a>
+          and select the ★ Primary machine there. Set agent Base URL to
+          <code>https://inference.local-router.com/v1</code>, Model to
+          <code>fallback-models</code>, and load the key from <code>pqc-secrets</code> at runtime.
+        </p>
       </div>
 
       <div class="card">

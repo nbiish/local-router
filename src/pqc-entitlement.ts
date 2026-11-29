@@ -870,12 +870,15 @@ export interface RemoteTiedDevice {
   leaseExpiresAt?: string | null;
   firstSeenAt?: string | null;
   lastSeenAt?: string | null;
+  isPrimary?: boolean | null;
+  tunnelHostname?: string | null;
 }
 
 export interface RemoteDeviceListResult {
   devices: RemoteTiedDevice[];
   usage: { deviceCount: number; maxDevices: number };
   quotas: { tier: string; maxBlobs: number; maxBlobBytes: number; maxDevices: number };
+  primaryDeviceId?: string | null;
 }
 
 function unwrapAccountBearer(): { baseUrl: string; bearerSecret: string; currentDeviceId: string } {
@@ -918,7 +921,8 @@ export async function listAccountDevices(options: { fetchImpl?: typeof fetch } =
   return {
     devices: Array.isArray(body.devices) ? (body.devices as RemoteTiedDevice[]) : [],
     usage: body.usage || { deviceCount: 0, maxDevices: 3 },
-    quotas: body.quotas || { tier: 'free', maxBlobs: 3, maxBlobBytes: 65536, maxDevices: 3 }
+    quotas: body.quotas || { tier: 'free', maxBlobs: 3, maxBlobBytes: 65536, maxDevices: 3 },
+    primaryDeviceId: typeof body.primaryDeviceId === 'string' ? body.primaryDeviceId : null
   };
 }
 

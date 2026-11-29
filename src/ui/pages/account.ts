@@ -22,6 +22,15 @@ export function renderAccountPage(params: {
           <div id="acctHashLine" class="muted" style="font-size:12px;margin-top:6px;"></div>
           <div id="acctLeaseLine" class="muted" style="font-size:12px;margin-top:4px;"></div>
         </div>
+        <div id="acctHostedInferenceGuide" class="routing-info-box" style="margin-top:12px;">
+          <div style="font-weight:600;">Hosted Inference (for agents and other machines)</div>
+          <div id="acctServingLine" class="muted" style="font-size:12px;margin-top:4px;">Checking which machine serves your account&hellip;</div>
+          <div class="muted" style="font-size:12px;margin-top:6px;line-height:1.5;">
+            Create or rotate the <code>lrk_</code> API key on <a href="https://local-router.com/dashboard" target="_blank" rel="noopener">local-router.com/dashboard</a>.
+            Configure agents with <code>Base URL: https://inference.local-router.com/v1</code>, <code>Model: fallback-models</code>, and that key.
+            The <strong>★ Primary</strong> machine serves all requests using its enabled providers and fallback chain.
+          </div>
+        </div>
         <div class="button-row" style="margin-top:14px;align-items:center;">
           <a class="button-secondary" id="acctWebDashboardLink" href="https://local-router.com/dashboard" target="_blank" rel="noopener" style="text-decoration:none;padding:9px 14px;border-radius:4px;font-size:14px;">Open local-router.com Dashboard</a>
           <a class="button-secondary" id="acctUpgradeLink" href="https://local-router.com/pricing" target="_blank" rel="noopener" style="text-decoration:none;padding:9px 14px;border-radius:4px;font-size:14px;">View Plans / Upgrade Tier</a>
@@ -353,6 +362,18 @@ export function renderAccountPage(params: {
               if (msg) msg.textContent = '';
 
               const list = Array.isArray(data.devices) ? data.devices : [];
+              const primaryId = typeof data.primaryDeviceId === 'string' ? data.primaryDeviceId : null;
+              const serving = list.find((item) => item.deviceId === primaryId) || list.find((item) => item.isPrimary);
+              const servingLine = document.getElementById('acctServingLine');
+              if (servingLine) {
+                if (tier === 'free') {
+                  servingLine.textContent = 'Free tier: hosted HTTPS inference is disabled. This machine serves local agents on http://localhost:11434.';
+                } else if (serving) {
+                  servingLine.textContent = '★ Serving: ' + (serving.label || serving.deviceId) + ' · ' + (serving.tunnelHostname ? 'HTTPS bridge ready' : 'start the bridge on that machine to publish its tunnel');
+                } else {
+                  servingLine.textContent = 'No primary machine selected yet — choose one on local-router.com/dashboard.';
+                }
+              }
               const selfStillLinked = Boolean(currentStatus && list.some((item) => item.deviceId === currentStatus.deviceId));
               if (currentStatus && currentStatus.paired && !selfStillLinked) {
                 showRelinkCard('This machine (' + currentStatus.deviceId + ') was removed from your profile. Paste a new pairing code below to re-link it.');
@@ -384,6 +405,12 @@ export function renderAccountPage(params: {
                   const badge = document.createElement('span');
                   badge.className = 'pill catalog';
                   badge.textContent = 'This machine';
+                  tdName.appendChild(badge);
+                }
+                if (d.isPrimary || (primaryId && d.deviceId === primaryId)) {
+                  const badge = document.createElement('span');
+                  badge.className = 'pill catalog';
+                  badge.textContent = '★ Serving';
                   tdName.appendChild(badge);
                 }
                 const subId = document.createElement('div');
