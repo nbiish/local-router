@@ -22,7 +22,27 @@ export function renderAccountPage(params: {
           <div id="acctHashLine" class="muted" style="font-size:12px;margin-top:6px;"></div>
           <div id="acctLeaseLine" class="muted" style="font-size:12px;margin-top:4px;"></div>
         </div>
+        <div id="acctPacketPet" class="routing-info-box" style="margin-top:12px;">
+          <div style="font-weight:600;">Prestige Companion &mdash; Packet</div>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:8px;flex-wrap:wrap;">
+            <svg id="acctPetSvg" width="56" height="56" viewBox="0 0 56 56" role="img" aria-label="Local Router packet companion" style="flex:0 0 auto;">
+              <rect width="56" height="56" rx="10" fill="#0b0f1a"></rect>
+              <circle cx="28" cy="28" r="18" fill="none" stroke="#7ee2b8" stroke-width="1.5" opacity="0.8"></circle>
+              <path d="M28 10v36M10 28h36" stroke="#7ee2b8" stroke-width="1" opacity="0.3"></path>
+              <rect x="20" y="20" width="16" height="16" rx="4" fill="#131824" stroke="#7ee2b8"></rect>
+              <circle cx="24" cy="26" r="1.5" fill="#7ee2b8"></circle>
+              <circle cx="32" cy="26" r="1.5" fill="#7ee2b8"></circle>
+            </svg>
+            <div>
+              <div id="acctPetStatus" class="muted" style="font-size:12px;">Cosmetic only. Your companion reflects this machine&rsquo;s local uptime story.</div>
+              <div id="acctPetStage" class="muted" style="font-size:12px;margin-top:4px;">Waiting for local status&hellip;</div>
+            </div>
+          </div>
+          <div class="muted" style="font-size:12px;margin-top:8px;">Free forever on localhost. Recognized the longer you run. Nothing here unlocks or restricts a function.</div>
+        </div>
+
         <div id="acctHostedInferenceGuide" class="routing-info-box" style="margin-top:12px;">
+
           <div style="font-weight:600;">Hosted Inference (for agents and other machines)</div>
           <div id="acctServingLine" class="muted" style="font-size:12px;margin-top:4px;">Checking which machine serves your account&hellip;</div>
           <div class="muted" style="font-size:12px;margin-top:6px;line-height:1.5;">
@@ -302,6 +322,14 @@ export function renderAccountPage(params: {
 
               const tierLabel = String(s.tier || 'free').toUpperCase();
               if (pill) pill.textContent = tierLabel + (s.valid ? ' · Verified PQC' : ' · ' + (s.reason || 'Invalid'));
+
+              const petStage = document.getElementById('acctPetStage');
+              if (petStage) {
+                const issued = s.lease && s.lease.issuedAt ? Date.parse(String(s.lease.issuedAt)) : NaN;
+                const days = Number.isFinite(issued) ? Math.max(0, Math.floor((Date.now() - issued) / 86400000)) : 0;
+                const stage = days >= 365 ? 'Year-one router' : days >= 30 ? 'Monthly route' : days >= 7 ? 'One-week route' : 'First light';
+                petStage.textContent = s.paired ? (stage + ' · ' + days + ' day(s) with this PQC lease') : 'Local OSS · no pairing required';
+              }
               if (summary) {
                 summary.textContent = (s.email || 'Signed-in account') + ' (' + (s.provider || 'oauth') + ') · Plan: ' + tierLabel + (s.entitlements && s.entitlements.maxDevices ? ' · Limit: ' + s.entitlements.maxDevices + ' machines' : '');
               }
