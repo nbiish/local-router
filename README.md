@@ -144,6 +144,7 @@ Local Router can be run either as a **standalone desktop application** or as a *
 2. **Web Browser Management**:
    - Access `http://127.0.0.1:11434/config` in any web browser (Chrome, Safari, Firefox, Edge).
    - Full real-time synchronization: changes made in the desktop GUI or browser update the same underlying PQC secret bundles and `~/.config/local-router/` configuration files immediately.
+   - **Cross-provider model search (`/config/providers`):** Use the search bar at the top of **Providers, Keys & Models** to filter models across every provider as you type (multi-token matching across provider slug/display name, model ID, display name, and upstream model ID). Click **Search** (or press Enter) to refresh live models across all connected providers (`POST /api/refresh-endpoint-models` with `{ "connectedOnly": true }`) before filtering so results reflect the latest upstream catalog without disturbing your curated serving selections.
 
 ## Portable fallback configuration
 
@@ -225,7 +226,7 @@ Local Router only **detects and proxies** local apps — it never starts, shims,
 
 Routing is either a **direct provider model** (`zenmux-deepseek-v4-pro`) or a **fallback chain** (`local-router/<chain-id>`) — an ordered retry chain with backoff. When a chain exhausts, the request cascades into the system safety-net chain `local-router/fallback-models`.
 
-Configure chains live: open `http://localhost:11434/config` → **Providers & Models** and tick the *fallback* checkbox on any catalog model to add it to the chain selected in the **Fallback Chains** panel, then drag the chain into the order you want — changes save immediately. The **Fallback Routes** page authors whole chains (bulk text, enable/disable steps, import/export).
+Configure chains live: open `http://localhost:11434/config` → **Providers & Models** and click **+ Fallback** on any catalog model to stage it into the `local-router/fallback-models` chain without leaving your search or scroll position, then reorder or author additional chains on the **Fallback Routes** page (`/config/fallback`) — changes save immediately.
 
 **Out-of-box recommendation:** point your tools at `local-router/performance` (subscriptions and prepaid credits first) or `local-router/free` (no-cost models only). The system fallback chain `local-router/fallback-models` is bootstrapped automatically and catches failures when providers are missing or upstream calls fail.
 
