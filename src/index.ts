@@ -2830,7 +2830,11 @@ export interface LiveModelsResult {
  * Curated registry for providers with no /models API: factual registry
  * rows unioned with verified additions (see provider-model-registries.ts).
  */
-function providerRegistryModels(providerName: string): LiveModelsResult['models'] {
+function providerRegistryModels(
+  providerName: string,
+  options?: { includeCache?: boolean }
+): LiveModelsResult['models'] {
+  const includeCache = options?.includeCache !== false;
   const seen = new Set<string>();
   const out: LiveModelsResult['models'] = [];
   const push = (id: string, extra: Record<string, unknown> = {}) => {
@@ -2853,8 +2857,10 @@ function providerRegistryModels(providerName: string): LiveModelsResult['models'
       sourceUrl: entry.sourceUrl
     });
   }
-  for (const model of rawProviderCacheModels(providerName)) {
-    push(model.model);
+  if (includeCache) {
+    for (const model of rawProviderCacheModels(providerName)) {
+      push(model.model);
+    }
   }
   out.sort((a, b) => a.id.localeCompare(b.id));
   return out;
@@ -3001,20 +3007,87 @@ async function fetchLiveProviderModels(providerName: string): Promise<LiveModels
   }
 }
 
-async function queryAllProviderEndpoints(): Promise<ProviderModel[]> {
-  const providers = allProviderSummaries();
-  const results = await Promise.all(
-    providers.map(async (providerSummary) => {
+export interface ProviderEndpointRefreshSummary {
+  provider: string;
+  count: number;
+  source: LiveModelSource | 'error';
+  ok: boolean;
+  note?: string;
+}
+
+export interface QueryProviderEndpointsResult {
+  models: ProviderModel[];
+  providerResults: ProviderEndpointRefreshSummary[];
+  connectedOnly: boolean;
+}
+
+function isUpstreamFetchFailureNote(note?: string): boolean {
+  return typeof note === 'string' && note.startsWith('Upstream /models');
+}
+
+async function queryProviderEndpoints(
+  options?: { connectedOnly?: boolean }
+): Promise<QueryProviderEndpointsResult> {
+  const connectedOnly = Boolean(options?.connectedOnly);
+  const allProviders = allProviderSummaries();
+  const providers = connectedOnly
+    ? allProviders.filter((providerSummary) => providerHasConfiguredKey(providerSummary.name))
+    : allProviders;
+
+  const settled = await Promise.all(
+    providers.map(async (providerSummary): Promise<{ models: ProviderModel[]; summary: ProviderEndpointRefreshSummary }> => {
       try {
-        const fetched = await fetchProviderEndpointModels(providerSummary.name);
-        return fetched.models;
-      } catch (err) {
-        console.error(`Error querying models for provider ${providerSummary.name}:`, err);
-        return [];
+        const fetched = await withTimeout(
+          fetchProviderEndpointModels(providerSummary.name),
+          PROVIDER_ENDPOINT_REFRESH_TIMEOUT_MS,
+          `Provider ${providerSummary.name} model refresh timed out after ${PROVIDER_ENDPOINT_REFRESH_TIMEOUT_MS / 1000}s`
+        );
+        const upstreamFailed = fetched.source === 'catalog' && isUpstreamFetchFailureNote(fetched.note);
+        const hasCachedSection = endpointModelsCache.some((model) => model.provider === providerSummary.name);
+        // Never overwrite an already-populated cache section with a degraded
+        // static fallback when a connected upstream temporarily errors out.
+        const preserveExistingCache = upstreamFailed && hasCachedSection;
+        const modelsToMerge = preserveExistingCache ? [] : fetched.models;
+        const note = fetched.note ? sanitizeDiagnosticText(fetched.note) : undefined;
+        return {
+          models: modelsToMerge,
+          summary: {
+            provider: providerSummary.name,
+            count: preserveExistingCache
+              ? endpointModelsCache.filter((model) => model.provider === providerSummary.name).length
+              : fetched.models.length,
+            source: fetched.source,
+            ok: !upstreamFailed,
+            ...(note ? { note } : {})
+          }
+        };
+      } catch (err: any) {
+        const errorText = sanitizeDiagnosticText(String(err?.message || err || 'Refresh failed'));
+        console.error(`Error querying models for provider ${providerSummary.name}:`, errorText);
+        return {
+          models: [],
+          summary: {
+            provider: providerSummary.name,
+            count: endpointModelsCache.filter((model) => model.provider === providerSummary.name).length,
+            source: 'error',
+            ok: false,
+            note: errorText
+          }
+        };
       }
     })
   );
-  return results.flat();
+
+  return {
+    models: settled.flatMap((entry) => entry.models),
+    providerResults: settled.map((entry) => entry.summary),
+    connectedOnly
+  };
+}
+
+async function queryAllProviderEndpoints(): Promise<ProviderModel[]> {
+  const result = await queryProviderEndpoints({ connectedOnly: false });
+  return result.models;
 }
 
 const PROVIDER_ENDPOINT_REFRESH_TIMEOUT_MS = 20_000;
@@ -3047,9 +3120,11 @@ async function fetchProviderEndpointModels(providerName: string): Promise<Provid
   const mapped = mapLiveRawModelsToCatalog(providerName, rawModels);
   // Registry superset (2026-09-04): registry-only entries (e.g. GitHub
   // Copilot's VS Code `auto` model, which the live /models list omits) stay
-  // selectable even when the upstream list doesn't advertise them.
+  // selectable even when the upstream list doesn't advertise them. For live
+  // fetches, do NOT re-inject stale previously-cached live rows so retired
+  // upstream models drop out cleanly on refresh.
   const liveModelNames = new Set(mapped.map((model) => model.model));
-  const registryExtra = providerRegistryModels(providerName)
+  const registryExtra = providerRegistryModels(providerName, { includeCache: source !== 'live' })
     .filter((raw) => !liveModelNames.has(String(raw.id)))
     .map((raw) => mapLiveRawModelsToCatalog(providerName, [raw])[0])
     .filter(Boolean);
@@ -5617,6 +5692,7 @@ const configApiDeps = {
   filterConfiguredModels,
   ensureOllamaBackend,
   queryAllProviderEndpoints,
+  queryProviderEndpoints,
   refreshProviderEndpointModels,
   ensureCurationDefaultsForCache,
   reconcileOperatorClearedProviders,
