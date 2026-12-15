@@ -85,15 +85,15 @@ test.before(async () => {
       if (req.method === 'GET' && req.url === '/v1/models') {
         connectedHits += 1;
         if (connectedFailStatus > 0) {
-          res.writeHead(connectedFailStatus, { 'Content-Type': 'application/json' });
+          res.writeHead(connectedFailStatus, { 'Content-Type': 'application/json', Connection: 'close' });
           res.end(JSON.stringify({ error: 'simulated upstream outage' }));
           return;
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
         res.end(JSON.stringify({ object: 'list', data: connectedModels }));
         return;
       }
-      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.writeHead(404, { 'Content-Type': 'application/json', Connection: 'close' });
       res.end(JSON.stringify({ error: 'not found' }));
     });
     connectedUpstream = conn.server;
@@ -101,14 +101,14 @@ test.before(async () => {
     const disc = await startMockServer((req, res) => {
       if (req.method === 'GET' && req.url === '/v1/models') {
         disconnectedHits += 1;
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
         res.end(JSON.stringify({
           object: 'list',
           data: [{ id: 'should-not-be-queried', object: 'model' }]
         }));
         return;
       }
-      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.writeHead(404, { 'Content-Type': 'application/json', Connection: 'close' });
       res.end(JSON.stringify({ error: 'not found' }));
     });
     disconnectedUpstream = disc.server;
@@ -147,22 +147,25 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  if (serverProcess && serverProcess.exitCode === null) {
+  if (serverProcess && serverProcess.exitCode === null && !serverProcess.killed) {
+    const exitPromise = once(serverProcess, 'exit').catch(() => undefined);
     serverProcess.kill('SIGTERM');
-    await Promise.race([once(serverProcess, 'exit'), delay(3000)]);
+    await Promise.race([exitPromise, delay(3000, undefined, { ref: false })]);
     if (serverProcess.exitCode === null) {
       serverProcess.kill('SIGKILL');
-      await once(serverProcess, 'exit');
+      await Promise.race([exitPromise, delay(2000, undefined, { ref: false })]);
     }
   }
   if (connectedUpstream) {
+    connectedUpstream.closeAllConnections?.();
     await new Promise((resolve) => connectedUpstream.close(resolve));
   }
   if (disconnectedUpstream) {
+    disconnectedUpstream.closeAllConnections?.();
     await new Promise((resolve) => disconnectedUpstream.close(resolve));
   }
   if (testHome) {
-    rmSync(testHome, { recursive: true, force: true });
+    rmSync(testHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -376,8 +379,10 @@ test('/config/providers renders cross-provider search UI and refresh-on-search c
       }
       return { ok: true, status: 200, json: async () => ({ data: [] }) };
     },
-    setTimeout,
-    clearTimeout,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
     console,
     URLSearchParams,
     Map,
