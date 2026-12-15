@@ -112,6 +112,9 @@ export function renderLayout(
         .model-list li { padding: 6px 0; border-top: 1px solid var(--border); font-size: 14px; word-break: break-word; }
         .model-list li:first-child { border-top: 0; }
         .curation-provider-search { width: 100%; margin: 0 0 8px; box-sizing: border-box; }
+        .catalog-search-bar { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+        .catalog-search-bar input[type="search"] { flex: 1; min-width: 220px; }
+        .catalog-search-bar button { padding: 8px 14px; font-size: 13px; white-space: nowrap; }
         .catalog-meta { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
         .provider-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; align-items: end; margin-top: 16px; }
         .provider-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 16px; }
@@ -2685,10 +2688,30 @@ export function renderLayout(
         // scroll position, focus, caret, and every search box keep their
         // state — the scroll-anchor dance that compensated for the old
         // re-render-on-every-action behavior went away with it.
-        function rowSearchText(model) {
-          return [model.id, model.display, model.model]
+        function providerDisplayNameFor(providerName) {
+          if (!providerName || !Array.isArray(providerConfigs)) return '';
+          const cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
+          return (cfg && cfg.displayName) ? cfg.displayName : '';
+        }
+
+        function rowSearchText(model, providerName) {
+          return [providerName, providerDisplayNameFor(providerName), model.id, model.display, model.model]
             .map(function(part) { return String(part || '').toLowerCase(); })
             .join('\\n');
+        }
+
+        function parseSearchTokens(raw) {
+          const trimmed = String(raw || '').trim().toLowerCase();
+          if (!trimmed) return [];
+          return trimmed.split(/\\s+/).filter(Boolean);
+        }
+
+        function matchesSearchTokens(hay, tokens) {
+          if (!tokens || tokens.length === 0) return true;
+          for (let i = 0; i < tokens.length; i++) {
+            if (hay.indexOf(tokens[i]) === -1) return false;
+          }
+          return true;
         }
 
         // Per-group counts + the status line, read back from the live
@@ -2718,56 +2741,176 @@ export function renderLayout(
         }
 
         // Visibility + per-group counts, computed from the live rows. Global
-        // search prunes whole groups (legacy behavior); a provider-local
+        // search prunes whole groups across all providers; a provider-local
         // search keeps its section and its search box rendered so the user
         // can recover from a typo.
         function applyCatalogFilters() {
           const catalogEl = document.getElementById('catalog');
-          if (!catalogEl) return;
           const searchEl = document.getElementById('catalogSearch');
-          const search = String((searchEl && searchEl.value) || '').trim().toLowerCase();
+          const rawQuery = String((searchEl && searchEl.value) || '').trim();
+          const clearBtn = document.getElementById('catalogSearchClearBtn');
+          if (clearBtn) {
+            clearBtn.style.display = rawQuery ? 'inline-block' : 'none';
+          }
+          if (!catalogEl) {
+            return { shown: 0, matchingProviders: 0, query: rawQuery };
+          }
+          const globalTokens = parseSearchTokens(rawQuery);
+          const searchActive = globalTokens.length > 0;
           let shown = 0;
+          let matchingProviders = 0;
           let providerSearchActive = false;
           for (let p = 0; p < curationCatalogData.length; p++) {
-            const group = curationCatalogData[p];
             const section = catalogEl.querySelector('section[data-g="' + p + '"]');
             if (!section) continue;
             const searchInput = section.querySelector('input[data-curation-provider]');
-            const providerSearch = String((searchInput && searchInput.value) || '').trim().toLowerCase();
+            const providerTokens = parseSearchTokens((searchInput && searchInput.value) || '');
+            const providerSearch = providerTokens.length > 0;
             if (providerSearch) providerSearchActive = true;
             let groupShown = 0;
             const rows = section.querySelectorAll('li[data-search]');
             for (const row of rows) {
               const hay = row.getAttribute('data-search') || '';
-              const visible = (!search || hay.indexOf(search) !== -1)
-                && (!providerSearch || hay.indexOf(providerSearch) !== -1);
+              const visible = matchesSearchTokens(hay, globalTokens)
+                && matchesSearchTokens(hay, providerTokens);
               row.style.display = visible ? 'flex' : 'none';
               if (visible) groupShown++;
             }
-            const sectionVisible = groupShown > 0 || Boolean(providerSearch && !search);
+            const sectionVisible = groupShown > 0 || Boolean(providerSearch && !searchActive);
             section.style.display = sectionVisible ? 'block' : 'none';
             section.setAttribute('data-shown', String(groupShown));
             const emptyEl = section.querySelector('[data-provider-empty]');
             if (emptyEl) emptyEl.style.display = (sectionVisible && groupShown === 0) ? 'flex' : 'none';
+            if (groupShown > 0) matchingProviders++;
             shown += groupShown;
+          }
+          const archivedSection = catalogEl.querySelector('section[data-archived-section]');
+          if (archivedSection) {
+            let archivedShown = 0;
+            archivedSection.querySelectorAll('li[data-search]').forEach(function(row) {
+              const hay = row.getAttribute('data-search') || '';
+              const visible = matchesSearchTokens(hay, globalTokens);
+              row.style.display = visible ? 'flex' : 'none';
+              if (visible) archivedShown++;
+            });
+            archivedSection.style.display = (!searchActive || archivedShown > 0) ? 'block' : 'none';
           }
           const emptyCatalogEl = catalogEl.querySelector('[data-catalog-empty]');
           if (emptyCatalogEl) {
-            emptyCatalogEl.style.display = (shown === 0 && (search || providerSearchActive)) ? 'block' : 'none';
+            emptyCatalogEl.style.display = (shown === 0 && (searchActive || providerSearchActive)) ? 'block' : 'none';
           }
           refreshCurationMeta();
+          return { shown: shown, matchingProviders: matchingProviders, query: rawQuery };
         }
+
+        let catalogSearchRefreshing = false;
 
         // Search toggling re-cuts the result set — start every provider list
         // back at its top so the first match is in view. Selection toggles
         // never take this path, so picking models never moves the lists.
         function onCatalogSearchInput() {
-          applyCatalogFilters();
+          const result = applyCatalogFilters();
           const catalogEl = document.getElementById('catalog');
-          if (!catalogEl) return;
-          catalogEl.querySelectorAll('ul.model-list').forEach(function(list) {
-            list.scrollTop = 0;
-          });
+          if (catalogEl) {
+            catalogEl.querySelectorAll('ul.model-list').forEach(function(list) {
+              list.scrollTop = 0;
+            });
+          }
+          const searchStatusEl = document.getElementById('catalogSearchStatus');
+          if (searchStatusEl && !catalogSearchRefreshing) {
+            if (result && result.query) {
+              searchStatusEl.innerText = 'Showing ' + result.shown + ' matching model' + (result.shown === 1 ? '' : 's')
+                + ' across ' + result.matchingProviders + ' provider' + (result.matchingProviders === 1 ? '' : 's')
+                + ' for "' + result.query + '". Click Search to refresh live models from all connected providers.';
+            } else {
+              searchStatusEl.innerText = '';
+            }
+          }
+        }
+
+        function clearCatalogSearch() {
+          const searchEl = document.getElementById('catalogSearch');
+          if (searchEl) {
+            searchEl.value = '';
+            searchEl.focus();
+          }
+          const searchStatusEl = document.getElementById('catalogSearchStatus');
+          if (searchStatusEl && !catalogSearchRefreshing) {
+            searchStatusEl.innerText = '';
+          }
+          onCatalogSearchInput();
+        }
+
+        async function searchAllProviderModels() {
+          if (catalogSearchRefreshing) return;
+          catalogSearchRefreshing = true;
+          const searchBtn = document.getElementById('catalogSearchBtn');
+          const searchStatusEl = document.getElementById('catalogSearchStatus');
+          if (searchBtn) {
+            searchBtn.disabled = true;
+            searchBtn.setAttribute('aria-busy', 'true');
+            searchBtn.innerText = '⏳ Refreshing…';
+          }
+          if (searchStatusEl) {
+            searchStatusEl.innerText = 'Refreshing live models across all connected providers…';
+          }
+          try {
+            const res = await fetch('/api/refresh-endpoint-models', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ connectedOnly: true })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              throw new Error((data && data.error) || ('HTTP ' + res.status));
+            }
+            await loadCatalog();
+            if (typeof buildModelDropdown === 'function') {
+              await buildModelDropdown();
+            }
+            const result = applyCatalogFilters() || { shown: 0, matchingProviders: 0, query: '' };
+            const catalogEl = document.getElementById('catalog');
+            if (catalogEl) {
+              catalogEl.querySelectorAll('ul.model-list').forEach(function(list) {
+                list.scrollTop = 0;
+              });
+            }
+            const refreshedCount = Array.isArray(data.refreshedProviders) ? data.refreshedProviders.length : 0;
+            const liveCount = Array.isArray(data.liveProviders) ? data.liveProviders.length : 0;
+            const failedCount = Array.isArray(data.failedProviders) ? data.failedProviders.length : 0;
+            let refreshClause = 'refreshed ' + refreshedCount + ' connected provider' + (refreshedCount === 1 ? '' : 's');
+            if (liveCount > 0) {
+              refreshClause += ' (' + liveCount + ' live)';
+            }
+            if (failedCount > 0) {
+              refreshClause += '; ' + failedCount + ' fell back to cached models';
+            }
+            const summaryText = result.query
+              ? 'Found ' + result.shown + ' model' + (result.shown === 1 ? '' : 's')
+                + ' across ' + result.matchingProviders + ' provider' + (result.matchingProviders === 1 ? '' : 's')
+                + ' for "' + result.query + '" — ' + refreshClause + '.'
+              : 'Showing all ' + result.shown + ' model' + (result.shown === 1 ? '' : 's')
+                + ' across ' + result.matchingProviders + ' provider' + (result.matchingProviders === 1 ? '' : 's')
+                + ' — ' + refreshClause + '.';
+            if (searchStatusEl) {
+              searchStatusEl.innerText = summaryText;
+            }
+          } catch (err) {
+            const result = applyCatalogFilters() || { shown: 0, matchingProviders: 0, query: '' };
+            const errMsg = (err && err.message) ? err.message : String(err);
+            if (searchStatusEl) {
+              searchStatusEl.innerText = 'Live refresh failed (' + errMsg + ') — showing '
+                + result.shown + ' cached match' + (result.shown === 1 ? '' : 'es') + '.';
+            }
+            setMessage('Search live refresh failed: ' + errMsg, 'error');
+          } finally {
+            catalogSearchRefreshing = false;
+            if (searchBtn) {
+              searchBtn.disabled = false;
+              searchBtn.removeAttribute('aria-busy');
+              searchBtn.innerText = '🔍 Search';
+            }
+          }
         }
 
         // Selection-only change: re-sync checkboxes, counts, and status —
@@ -2832,7 +2975,7 @@ export function renderLayout(
               // and reappear in the restore section below.
               if (curationArchivedKeys.has(key)) continue;
               const checked = curationSelectedKeys.has(key) ? ' checked' : '';
-              html += '<li data-search="' + escapeHtml(rowSearchText(model)) + '" style="display: flex; gap: 12px; align-items: center;">'
+              html += '<li data-search="' + escapeHtml(rowSearchText(model, group.provider)) + '" style="display: flex; gap: 12px; align-items: center;">'
                 + '<label class="flag-toggle" style="display: flex; gap: 8px; align-items: flex-start; flex: 1;">'
                 + '<input type="checkbox" data-row-key="' + escapeHtml(key) + '"' + checked + ' onchange="toggleCatalogRow(this.dataset.rowKey, this.checked)">'
                 + '<span><strong>' + escapeHtml(model.id) + '</strong><br><span class="muted">' + escapeHtml(model.display || model.model || '') + '</span></span>'
@@ -2871,7 +3014,7 @@ export function renderLayout(
             for (let a = 0; a < archivedRows.length; a++) {
               const row = archivedRows[a];
               const served = curationSelectedKeys.has(row.key) ? ' checked' : '';
-              html += '<li data-search="' + escapeHtml(rowSearchText(row.model)) + '" style="display: flex; gap: 12px; align-items: center;">'
+              html += '<li data-search="' + escapeHtml(rowSearchText(row.model, row.group.provider)) + '" style="display: flex; gap: 12px; align-items: center;">'
                 + '<label class="flag-toggle" style="display: flex; gap: 8px; align-items: flex-start; flex: 1;">'
                 + '<input type="checkbox" data-row-key="' + escapeHtml(row.key) + '"' + served + ' onchange="toggleCatalogRow(this.dataset.rowKey, this.checked)">'
                 + '<span><strong>' + escapeHtml(row.model.id) + '</strong><br><span class="muted">' + escapeHtml(row.group.provider + ':' + (row.model.display || row.model.model || '')) + '</span></span>'
@@ -3297,9 +3440,14 @@ export function renderLayout(
             const res = await fetch('/api/refresh-endpoint-models', { method: 'POST' });
             const data = await res.json();
             if (res.ok) {
-              setMessage('Refreshed ' + data.count + ' models from provider endpoints — all toggled off by default' +
-                (data.deselectedCount > 0 ? ' (' + data.deselectedCount + ' previously-selected keys backed up)' : '') +
-                '.', 'success');
+              setMessage(
+                data.preservedSelection
+                  ? 'Refreshed ' + data.count + ' models from provider endpoints (existing curation preserved).'
+                  : 'Refreshed ' + data.count + ' models from provider endpoints — all toggled off by default'
+                    + (data.deselectedCount > 0 ? ' (' + data.deselectedCount + ' previously-selected keys backed up)' : '')
+                    + '.',
+                'success'
+              );
               await loadCatalog();
               await buildModelDropdown();
             } else {
@@ -3310,7 +3458,7 @@ export function renderLayout(
           } finally {
             if (refreshBtn) {
               refreshBtn.disabled = false;
-              refreshBtn.innerText = '🔄 Refresh Endpoints';
+              refreshBtn.innerText = '🔄 Refresh All Provider Models';
             }
           }
         }

@@ -30,6 +30,7 @@ import {
   FallbackModelParseResult,
   ProviderModel,
   ProviderModelParseResult,
+  QueryProviderEndpointsResult,
   applyEmbeddingProviderOrderToStore,
   LOCAL_ROUTER_CONFIG_DIR,
   PORT,
@@ -134,6 +135,7 @@ export interface ConfigApiDeps {
   filterConfiguredModels: (models: ProviderModel[]) => ProviderModel[];
   ensureOllamaBackend: () => Promise<boolean>;
   queryAllProviderEndpoints: () => Promise<ProviderModel[]>;
+  queryProviderEndpoints: (options?: { connectedOnly?: boolean }) => Promise<QueryProviderEndpointsResult>;
   refreshProviderEndpointModels: (providerName: string, options?: { preserveCuration?: boolean }) => Promise<{
     models: ProviderModel[];
     deselectedCount: number;
@@ -237,6 +239,7 @@ export function registerConfigApiRoutes(app: express.Express, deps: ConfigApiDep
     filterConfiguredModels,
     ensureOllamaBackend,
     queryAllProviderEndpoints,
+    queryProviderEndpoints,
     refreshProviderEndpointModels,
     ensureCurationDefaultsForCache,
     reconcileOperatorClearedProviders,
@@ -977,13 +980,19 @@ app.post('/api/provider-models/:provider/refresh', async (req: Request, res: Res
 });
 
 app.post('/api/refresh-endpoint-models', async (req: Request, res: Response) => {
+  const rawConnectedOnly = req.body?.connectedOnly;
+  if (rawConnectedOnly !== undefined && typeof rawConnectedOnly !== 'boolean') {
+    return res.status(400).json({ error: 'connectedOnly must be a boolean.' });
+  }
+  const connectedOnly = rawConnectedOnly === true;
+
   try {
     await ensureOllamaBackend();
-    const fetchedModels = await queryAllProviderEndpoints();
+    const { models: fetchedModels, providerResults } = await queryProviderEndpoints({ connectedOnly });
     // Per-provider section merge (2026-08-22): a provider whose fetch threw
-    // contributes NO rows and keeps its existing cache section — refresh-all
-    // must never destroy a section it failed to reach. Registry fallbacks
-    // (returned with source 'catalog') merge normally.
+    // or degraded while already cached contributes NO rows and keeps its
+    // existing cache section — refresh must never destroy a section it failed
+    // to reach.
     const fetchedProviders = Array.from(new Set(fetchedModels.map((model) => model.provider)));
     let mergedCount = 0;
     for (const providerName of fetchedProviders) {
@@ -993,18 +1002,36 @@ app.post('/api/refresh-endpoint-models', async (req: Request, res: Response) => 
     }
     persistEndpointModelsCache();
     // New discoveries are HIDDEN by default (operator decision 2026-11-12,
-    // plan §4.2): refresh-all merges the live catalog into the view but no
-    // longer auto-curates — tools see only what the operator checked.
+    // plan §4.2): refresh merges the live catalog into the view without
+    // wiping or auto-curating — tools see only what the operator checked.
     // Fallback-referenced models are re-curated afterwards so chain steps
     // stay Available (a chain reference is an explicit admission).
     scheduleRecheckForFallbackReferences();
     const deselectedCount = 0;
-    const ollamaTags = filterOllamaCloudPullTags(
-      effectiveProviderModels('ollama').map((model) => model.model),
-      ollamaCloudRoutingAllowsPro()
-    );
-    void pullOllamaCloudModels(ollamaTags);
-    res.json({ success: true, count: mergedCount, deselectedCount, preservedSelection: true, data: fetchedModels });
+    if (!connectedOnly || fetchedProviders.includes('ollama')) {
+      const ollamaTags = filterOllamaCloudPullTags(
+        effectiveProviderModels('ollama').map((model) => model.model),
+        ollamaCloudRoutingAllowsPro()
+      );
+      void pullOllamaCloudModels(ollamaTags);
+    }
+    const refreshedProviders = providerResults.filter((entry) => entry.ok).map((entry) => entry.provider);
+    const liveProviders = providerResults
+      .filter((entry) => entry.ok && entry.source === 'live')
+      .map((entry) => entry.provider);
+    const failedProviders = providerResults.filter((entry) => !entry.ok).map((entry) => entry.provider);
+    res.json({
+      success: true,
+      count: mergedCount,
+      deselectedCount,
+      preservedSelection: true,
+      connectedOnly,
+      refreshedProviders,
+      liveProviders,
+      failedProviders,
+      providerResults,
+      data: fetchedModels
+    });
   } catch (error: any) {
     res.status(500).json({ error: error?.message || 'Failed to refresh endpoint models' });
   }

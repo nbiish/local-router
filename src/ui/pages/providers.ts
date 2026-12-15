@@ -182,6 +182,12 @@ export function renderProvidersPage(params: {
             <div style="margin-top: 12px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap;">
               <button id="refreshEndpointsBtn" class="button-secondary" onclick="refreshEndpointModels()" style="padding: 4px 10px; font-size: 13px;">🔄 Refresh All Provider Models</button>
             </div>
+            <form id="catalogSearchForm" class="catalog-search-bar" onsubmit="event.preventDefault(); searchAllProviderModels();">
+              <input id="catalogSearch" type="search" placeholder="Search models across all providers (e.g. claude, deepseek, openrouter)…" oninput="onCatalogSearchInput()" aria-label="Search models across all providers">
+              <button id="catalogSearchBtn" type="submit">🔍 Search</button>
+              <button id="catalogSearchClearBtn" type="button" class="button-secondary" onclick="clearCatalogSearch()" style="display: none;">Clear</button>
+            </form>
+            <div class="muted" id="catalogSearchStatus" style="margin-top: 6px; font-size: 13px;"></div>
             <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px;">
               <label class="flag-toggle">
                 <input id="filterConfiguredToggle" type="checkbox" checked onchange="setFilterConfigured(this.checked)">
@@ -194,7 +200,6 @@ export function renderProvidersPage(params: {
                   <input id="curationToggle" type="checkbox" onchange="toggleCuration(this.checked)">
                   <span style="font-weight: 500;">Curate endpoint models (serve only checked)</span>
                 </label>
-                <input id="catalogSearch" type="search" placeholder="Search ported models…" oninput="onCatalogSearchInput()" style="flex: 1; min-width: 160px;">
                 <button type="button" onclick="saveCuration()" style="padding: 4px 10px; font-size: 13px;">Save Curation</button>
               </div>
               <div class="muted" id="curationStatus" style="margin-top: 6px;"></div>
