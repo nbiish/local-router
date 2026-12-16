@@ -136,7 +136,8 @@ Local Router can be run either as a **standalone desktop application** or as a *
    - A single full-color tray icon (no duplicates): left-click opens the dashboard; the context menu carries the status line, Open Dashboard, Providers & Keys, Fallback Routes, Prompt & Thinking, Expert Logs, Restart Server, and Quit Local Router.
    - **Restart Server** actually restarts the router daemon (CLI `stop` + `start`, so it also restarts a daemon started outside the app) and refreshes the status line. **Quit Local Router** stops the daemon this app started — a daemon started from a terminal keeps running — and exits the app.
    - Closing the window minimizes to the tray to keep local proxy routing alive for all terminal agents and IDE extensions.
-   - **Check for updates** is available in both the tray menu and the in-app sidebar footer. Both read the same signed updater state: a check downloads only manifests verified by the minisign public key embedded in the app, and an install is performed by the signed Tauri updater (never by `git pull`). Outside the desktop shell the browser UI falls back to an honest "source checkout" check with no install button.
+   - **Check for updates** is available in the tray menu, the in-app sidebar footer (stacked status + **Install** / **Check for updates** buttons with inline busy/error states), and via `local-router update` / `local-router check-update`. All three read the same signed release manifest (`https://local-router.com/updates/latest.json`) and verify downloads against the minisign Ed25519 public key embedded in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`). Outside the desktop shell, the browser UI falls back to an honest "source checkout" check with no install button; running `local-router update` updates both the CLI/server and any installed desktop GUI (`--no-gui`, `--gui-only`, `--force-gui`).
+   - **Theme switcher** in the sidebar footer (`Light` / `Dark` / `System`, following OS `prefers-color-scheme`) stays bidirectionally synced with the continuous **Color Scheme** slider on `/config/providers`.
    - Run in desktop mode: `npm run tauri:dev`
    - Build native release installers (`.msi`, `.exe`, `.dmg`, `.app`, `.AppImage`, `.deb`): `npm run tauri:build`
    - Install a desktop launcher: `npm run desktop:install` (add `--dry-run` to preview, `--skip-build` to reuse an existing release build). On macOS it installs `~/Applications/Local Router.app` (owner-marker protected, ad-hoc codesigned, atomic swap) and symlinks it onto `~/Desktop`; on Windows it creates Desktop and Start Menu shortcuts pointing at the release exe with the branded icon.
@@ -176,6 +177,10 @@ Direct CLI usage after package linking or install:
 local-router start
 local-router status
 local-router stop
+local-router check-update
+local-router update                     # updates CLI/server + installed desktop GUI
+local-router update --no-gui            # server/CLI only (headless)
+local-router update --gui-only          # desktop GUI only (installs if missing)
 ```
 
 Operator CLI (Ollama-parity, headless-friendly):

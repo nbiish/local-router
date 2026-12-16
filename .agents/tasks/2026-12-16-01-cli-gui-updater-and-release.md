@@ -15,4 +15,6 @@
 ## Verification
 
 - `npm run build` && `node --test tests/cli-gui-updater.test.mjs tests/app-update-ui.test.mjs tests/verify-updater-manifest.test.mjs`: all passing.
-- `node bin/local-router.js check-update`: read-back verified against live `:11434`, `/Applications/Local Router.app` (`v1.2.3`), and `https://local-router.com/updates/latest.json` (`v1.2.5`).
+- `node bin/local-router.js check-update`: read-back verified against live `:11434`, `/Applications/Local Router.app`, and `https://local-router.com/updates/latest.json`.
+- Release `v1.2.6` (`08cbdac`, PR #51): `Desktop App Release` run `49694374036` (macOS Universal, Windows, Linux, `verify-manifest`, `production` branch) and `local-router-dot-com` run `49695700922` all succeeded; `https://local-router.com/updates/latest.json` live at `1.2.6`.
+- Live operator self-update verified end to end: clicking **Install** inside `/Applications/Local Router.app` (`1.2.3`) updated it to `1.2.6` (`defaults read` → `1.2.6`; `local-router check-update` → `✓ Local Router is up to date.`).

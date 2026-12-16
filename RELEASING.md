@@ -126,8 +126,10 @@ without item 1 the build ships with no update artifacts at all):
 
 The desktop app checks `https://local-router.com/updates/latest.json` on startup
 (20s delay), from the tray **Check for Updates** item and from the dashboard's **Check for
-updates** control. Updates are minisign-verified against the public key embedded in
-`src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) — unsigned or tampered updates are rejected.
+updates** control. The CLI (`local-router update` / `bin/lib/gui-updater.js`) also reads the same
+manifest to update installed desktop GUI bundles alongside the router. Both paths verify downloads
+with minisign against the public key embedded in `src-tauri/tauri.conf.json`
+(`plugins.updater.pubkey`) — unsigned or tampered updates are rejected.
 
 The dashboard is served by the router (`http://127.0.0.1:11434`), which is a remote origin for
 IPC. It may call the app's updater commands only because
