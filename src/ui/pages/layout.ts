@@ -288,8 +288,63 @@ export function renderLayout(
           color: var(--primary-text);
         }
         .sidebar-footer {
-          padding: 15px 20px;
+          padding: 14px 16px;
           border-top: 1px solid var(--border);
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          min-width: 0;
+          overflow: hidden;
+        }
+        .sidebar-support-link {
+          display: inline-flex;
+          align-items: center;
+          width: fit-content;
+          font-size: 1em;
+          line-height: 1;
+          text-decoration: none;
+        }
+        .app-update-status {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          font-size: 12px;
+          min-width: 0;
+        }
+        .app-update-status:empty {
+          display: none;
+        }
+        .app-update-text {
+          color: var(--muted);
+          font-size: 12px;
+          line-height: 1.35;
+          overflow-wrap: anywhere;
+        }
+        .app-update-text.available {
+          color: var(--text);
+          font-weight: 600;
+        }
+        .app-update-text.error {
+          color: var(--danger-text);
+          font-weight: 600;
+        }
+        .app-update-actions {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          align-items: center;
+        }
+        .app-update-btn {
+          padding: 5px 10px;
+          font-size: 12px;
+          line-height: 1.2;
+          font-weight: 600;
+          border-radius: 4px;
+          white-space: nowrap;
+        }
+        .app-update-btn:disabled {
+          opacity: 0.6;
+          cursor: not-allowed;
         }
         .theme-panel-compact {
           display: flex;
@@ -303,7 +358,9 @@ export function renderLayout(
         }
         .theme-panel-compact select {
           width: auto;
+          min-width: 92px;
           padding: 4px 8px;
+          font-size: 12px;
         }
         .main-content {
           flex: 1;
@@ -316,6 +373,35 @@ export function renderLayout(
 
         const THEME_STORAGE_KEY = 'local-router-config-color-scheme-scale';
         const LEGACY_THEME_STORAGE_KEY = 'fvs-code-config-color-scheme-scale';
+        const THEME_MODE_STORAGE_KEY = 'local-router-config-theme-mode';
+        let themeSystemMediaBound = false;
+
+        function readThemeStorage(key) {
+          try {
+            return localStorage.getItem(key);
+          } catch {
+            return null;
+          }
+        }
+
+        function writeThemeStorage(key, value) {
+          try {
+            localStorage.setItem(key, value);
+          } catch {}
+        }
+
+        function removeThemeStorage(key) {
+          try {
+            localStorage.removeItem(key);
+          } catch {}
+        }
+
+        function systemThemeScale() {
+          if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+            return window.matchMedia('(prefers-color-scheme: dark)').matches ? 100 : 0;
+          }
+          return 0;
+        }
         const THEME_PRESETS = [
           {
             name: 'Light',
@@ -441,7 +527,7 @@ export function renderLayout(
           document.documentElement.style.setProperty(name, cssColor(channels));
         }
 
-        function applyThemeScale(scale, persist) {
+        function applyThemeScale(scale, persist, modeOverride) {
           const clamped = clampThemeScale(scale);
           const theme = themeAtScale(clamped);
           const mapping = {
@@ -474,25 +560,69 @@ export function renderLayout(
             setThemeVariable(name, channels);
           }
 
+          const activeMode = modeOverride === 'system'
+            ? 'system'
+            : (clamped >= 67 ? 'dark' : 'light');
+
           document.documentElement.style.colorScheme = clamped >= 67 ? 'dark' : 'light';
           document.documentElement.dataset.themeScale = String(clamped);
+          document.documentElement.dataset.themeMode = activeMode;
 
           const input = document.getElementById('colorSchemeScale');
           const value = document.getElementById('colorSchemeValue');
+          const select = document.getElementById('themeSelect');
           if (input) input.value = String(clamped);
           if (value) value.innerText = theme.name + ' - ' + clamped + '%';
+          if (select) select.value = activeMode;
 
           if (persist) {
-            localStorage.setItem(THEME_STORAGE_KEY, String(clamped));
+            writeThemeStorage(THEME_STORAGE_KEY, String(clamped));
           }
         }
 
         function setThemeScale(value) {
+          removeThemeStorage(THEME_MODE_STORAGE_KEY);
           applyThemeScale(value, true);
         }
 
+        function setTheme(mode) {
+          const normalized = String(mode || '').trim().toLowerCase();
+          if (normalized === 'system') {
+            writeThemeStorage(THEME_MODE_STORAGE_KEY, 'system');
+            applyThemeScale(systemThemeScale(), false, 'system');
+            return;
+          }
+          if (normalized !== 'light' && normalized !== 'dark') return;
+          removeThemeStorage(THEME_MODE_STORAGE_KEY);
+          applyThemeScale(normalized === 'dark' ? 100 : 0, true, normalized);
+        }
+
+        function bindSystemThemeListener() {
+          if (themeSystemMediaBound || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+            return;
+          }
+          themeSystemMediaBound = true;
+          const mq = window.matchMedia('(prefers-color-scheme: dark)');
+          const onChange = (event) => {
+            if (readThemeStorage(THEME_MODE_STORAGE_KEY) === 'system') {
+              const isDark = event && typeof event.matches === 'boolean' ? event.matches : mq.matches;
+              applyThemeScale(isDark ? 100 : 0, false, 'system');
+            }
+          };
+          if (typeof mq.addEventListener === 'function') {
+            mq.addEventListener('change', onChange);
+          } else if (typeof mq.addListener === 'function') {
+            mq.addListener(onChange);
+          }
+        }
+
         function initializeThemeScale() {
-          const stored = localStorage.getItem(THEME_STORAGE_KEY) || localStorage.getItem(LEGACY_THEME_STORAGE_KEY);
+          bindSystemThemeListener();
+          if (readThemeStorage(THEME_MODE_STORAGE_KEY) === 'system') {
+            applyThemeScale(systemThemeScale(), false, 'system');
+            return;
+          }
+          const stored = readThemeStorage(THEME_STORAGE_KEY) || readThemeStorage(LEGACY_THEME_STORAGE_KEY);
           applyThemeScale(stored === null ? 0 : stored, false);
         }
 
@@ -519,8 +649,8 @@ export function renderLayout(
       <div class="sidebar-footer">
         <a href="https://local-router.com/donate?utm_source=app&utm_medium=inapp-heart&utm_campaign=gtm-2026-11&utm_content=sidebar"
            title="Support Local Router"
-           style="display:inline-block; margin-bottom:10px; font-size:1em; text-decoration:none;">♥</a>
-        <div id="appUpdateStatus" class="app-update-status" style="margin-bottom:10px; font-size:.85em;"></div>
+           class="sidebar-support-link">♥</a>
+        <div id="appUpdateStatus" class="app-update-status"></div>
         <div class="theme-panel-compact">
           <label for="themeSelect">Theme</label>
           <select id="themeSelect" onchange="setTheme(this.value)">
@@ -3954,33 +4084,74 @@ export function renderLayout(
         // updater state via Tauri commands. Outside it, the legacy git-based
         // probe is labelled as a source checkout check and never installs.
 
+        var lastAppUpdateInfo = null;
+        var lastAppUpdateDesktop = false;
+        var appUpdateBusyState = null;
+        var appUpdateInstallPollTimer = null;
+
         function isDesktopShellForUpdates() {
           return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__) &&
             typeof window.__TAURI_INTERNALS__.invoke === 'function';
         }
 
-        function updateCheckButton() {
-          return '<button type="button" class="button-secondary" style="padding:2px 8px; font-size:.9em; margin-left:6px;" onclick="checkForAppUpdates()">Check for updates</button>';
+        function updateCheckButton(disabled, label) {
+          return '<button type="button" class="button-secondary app-update-btn"' +
+            (disabled ? ' disabled' : '') +
+            ' onclick="checkForAppUpdates()">' + escapeHtml(label || 'Check for updates') + '</button>';
+        }
+
+        function updateInstallButton(disabled, label) {
+          return '<button type="button" class="app-update-btn"' +
+            (disabled ? ' disabled' : '') +
+            ' onclick="installAppUpdate()">' + escapeHtml(label || 'Install') + '</button>';
         }
 
         function renderAppUpdateStatus(info, desktop) {
           var el = document.getElementById('appUpdateStatus');
           if (!el || !info) return;
-          var text;
-          var buttons = updateCheckButton();
-          if (desktop) {
+          lastAppUpdateInfo = info;
+          lastAppUpdateDesktop = Boolean(desktop);
+
+          var text = '';
+          var textClass = 'app-update-text';
+          var buttons = '';
+
+          if (appUpdateBusyState === 'checking') {
+            text = 'Checking for updates…';
+            buttons = updateCheckButton(true, 'Checking…');
+          } else if (appUpdateBusyState === 'installing') {
+            var targetVer = info.available_version ? ' v' + escapeHtml(String(info.available_version)) : '';
+            text = 'Installing update' + targetVer + '…';
+            textClass += ' available';
+            buttons = updateInstallButton(true, 'Installing…') + updateCheckButton(true, 'Check for updates');
+          } else if (desktop) {
+            var labelStr = String(info.label || '');
             if (info.update_available) {
               text = 'Update v' + escapeHtml(String(info.available_version || '')) + ' available';
-              buttons += '<button type="button" class="button-secondary" style="padding:2px 8px; font-size:.9em; margin-left:4px;" onclick="installAppUpdate()">Install</button>';
-            } else {
+              textClass += ' available';
+              buttons = updateInstallButton(false, 'Install') + updateCheckButton(false, 'Check for updates');
+            } else if (/failed/i.test(labelStr)) {
+              text = 'Update failed — try again';
+              textClass += ' error';
+              buttons = updateCheckButton(false, 'Check for updates');
+            } else if (/up to date/i.test(labelStr)) {
               text = 'Up to date' + (info.current_version ? ' (v' + escapeHtml(String(info.current_version)) + ')' : '');
+              buttons = updateCheckButton(false, 'Check for updates');
+            } else {
+              text = info.current_version ? 'Version v' + escapeHtml(String(info.current_version)) : 'Desktop app';
+              buttons = updateCheckButton(false, 'Check for updates');
             }
           } else {
             text = info.hasUpdate
               ? 'Newer source commit: ' + escapeHtml(String(info.latestCommit || '').slice(0, 7))
               : 'Source up to date';
+            if (info.hasUpdate) textClass += ' available';
+            buttons = updateCheckButton(false, 'Check for updates');
           }
-          el.innerHTML = '<div class="muted" style="white-space:nowrap;">' + text + buttons + '</div>';
+
+          el.innerHTML =
+            '<div class="' + textClass + '">' + text + '</div>' +
+            '<div class="app-update-actions">' + buttons + '</div>';
         }
 
         async function renderSourceUpdateStatus() {
@@ -4005,20 +4176,36 @@ export function renderLayout(
           try {
             var info = await window.__TAURI_INTERNALS__.invoke('update_status');
             renderAppUpdateStatus(info, true);
+            if (!info.update_available && String(info.label || '') === 'Check for Updates') {
+              setTimeout(async function () {
+                if (appUpdateBusyState || !isDesktopShellForUpdates()) return;
+                try {
+                  var refreshed = await window.__TAURI_INTERNALS__.invoke('update_status');
+                  renderAppUpdateStatus(refreshed, true);
+                } catch (e) {}
+              }, 22000);
+            }
           } catch (error) {
             await renderSourceUpdateStatus();
           }
         }
 
         async function checkForAppUpdates() {
-          if (isDesktopShellForUpdates()) {
+          if (appUpdateBusyState) return;
+          var desktop = isDesktopShellForUpdates();
+          appUpdateBusyState = 'checking';
+          renderAppUpdateStatus(lastAppUpdateInfo || {}, desktop);
+          if (desktop) {
             try {
               var info = await window.__TAURI_INTERNALS__.invoke('check_updates');
+              appUpdateBusyState = null;
               renderAppUpdateStatus(info, true);
               if (typeof setMessage === 'function') {
                 setMessage(info.update_available ? 'A signed update is available.' : 'Already up to date.', 'success');
               }
             } catch (error) {
+              appUpdateBusyState = null;
+              renderAppUpdateStatus(lastAppUpdateInfo || { label: 'Update failed' }, true);
               if (typeof setMessage === 'function') setMessage('Update check failed.', 'error');
             }
             return;
@@ -4026,21 +4213,70 @@ export function renderLayout(
           try {
             var response = await fetch('/api/check-updates', { method: 'POST' });
             var data = await response.json();
+            appUpdateBusyState = null;
             renderAppUpdateStatus(data, false);
             if (typeof setMessage === 'function') {
               setMessage(data.hasUpdate ? 'A newer source commit exists on main.' : 'Source is current.', 'success');
             }
           } catch (error) {
+            appUpdateBusyState = null;
+            renderAppUpdateStatus(lastAppUpdateInfo || { hasUpdate: false }, false);
             if (typeof setMessage === 'function') setMessage('Update check failed.', 'error');
           }
         }
 
+        function stopInstallOutcomePoll() {
+          if (appUpdateInstallPollTimer) {
+            clearInterval(appUpdateInstallPollTimer);
+            appUpdateInstallPollTimer = null;
+          }
+        }
+
+        function startInstallOutcomePoll() {
+          stopInstallOutcomePoll();
+          var attempts = 0;
+          appUpdateInstallPollTimer = setInterval(async function () {
+            attempts += 1;
+            if (!isDesktopShellForUpdates()) {
+              stopInstallOutcomePoll();
+              return;
+            }
+            try {
+              var info = await window.__TAURI_INTERNALS__.invoke('update_status');
+              if (/failed/i.test(String(info && info.label || ''))) {
+                stopInstallOutcomePoll();
+                appUpdateBusyState = null;
+                renderAppUpdateStatus(info, true);
+                if (typeof setMessage === 'function') setMessage('Update install failed.', 'error');
+                return;
+              }
+              if (attempts >= 30) {
+                stopInstallOutcomePoll();
+                appUpdateBusyState = null;
+                renderAppUpdateStatus(info, true);
+              }
+            } catch (error) {
+              if (attempts >= 30) {
+                stopInstallOutcomePoll();
+                appUpdateBusyState = null;
+                renderAppUpdateStatus(lastAppUpdateInfo || { label: 'Update failed' }, true);
+              }
+            }
+          }, 2000);
+        }
+
         async function installAppUpdate() {
-          if (!isDesktopShellForUpdates()) return;
+          if (!isDesktopShellForUpdates() || appUpdateBusyState) return;
+          appUpdateBusyState = 'installing';
+          renderAppUpdateStatus(lastAppUpdateInfo || {}, true);
           if (typeof setMessage === 'function') setMessage('Installing signed update…', 'success');
           try {
             await window.__TAURI_INTERNALS__.invoke('install_update');
+            startInstallOutcomePoll();
           } catch (error) {
+            stopInstallOutcomePoll();
+            appUpdateBusyState = null;
+            renderAppUpdateStatus(lastAppUpdateInfo || { label: 'Update failed' }, true);
             if (typeof setMessage === 'function') setMessage('Update install failed.', 'error');
           }
         }
