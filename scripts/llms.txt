@@ -9,6 +9,7 @@ CI/CD, research, validation, and Continuous Improvement (CIP) scripts.
 - Model spec validation (`validate-model-specs.mts`).
 - Provider catalog probes (`probe-cline-kilo.mjs`, `validate-cline-kilo-catalog.mjs`).
 - CIP apply (`cip-apply-findings.mts`).
+- PR CI OpSec, privacy, code-security, and CI-hardening suite (`lib/opsec-engine.mjs`, `opsec-gate.mjs`, `opsec-clean.mjs`, `opsec-crawl-prs.mjs`) backed by `config/opsec-rules.json` and hashed `config/opsec-baseline.json`.
 
 ## Ownership
 

@@ -1,0 +1,10 @@
+{
+  "schema": "local-router/opsec-crawl-state/v1",
+  "lastCrawledPr": 53,
+  "lastRunAt": "2026-12-16T16:56:13.000Z",
+  "totalPrsCrawled": 53,
+  "proposedRuleIds": [
+    "opsec-windows-drive-path",
+    "secret-dotenv-inline-assignment"
+  ]
+}
