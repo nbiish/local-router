@@ -1,107 +1,120 @@
-modal-proxy (self-deployed DeepSeek-V4.1-Flash-1017 on Modal) — Prompt/Context Caching
-Last verified: 2026-11-20
+modal-proxy (user-configured Modal Shared Endpoint, e.g. DeepSeek-V4.1-Flash-1214) — Prompt/Context Caching
+Last verified: 2026-12-16
 
 Overview
-  modal-proxy is a private, self-deployed endpoint running on Modal (vLLM
-  server, single model):
-  https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1
-  It bills as Modal compute (GPU-seconds), not per-token pricing, and has no
-  multi-tenant contention — the KV cache serves only this deployment's
-  traffic.
+  modal-proxy targets a user's own workspace-specific Modal Shared Endpoint
+  (vLLM server) created in their Modal workspace:
 
-  This host replaces the retired GLM-5.3-Flash / Kimi-K3 deployment
-  (nbiish--ep-glm-5-3-flash-server.us-west.modal.direct and
-  nbiish--ep-kimi-k3-nbiish-server.us-west.modal.direct). Both old hosts now
-  answer `404 domain association not found`; verified 2026-11-20.
+      https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1
+
+  Local Router releases never hardcode a maintainer's personal Modal workspace
+  endpoint. The URL above is a non-routable template so each user can create
+  their own unique shared endpoint on Modal and wire it up locally.
+
+  Until MODAL_PROXY_ENDPOINT (or MODAL_PROXY_URL /
+  LOCAL_ROUTER_PROVIDER_MODAL_PROXY_BASE_URL) is set to a real HTTPS Modal
+  endpoint URL, `modal-proxy` fails closed and never dispatches upstream traffic.
+  Alternatively, users can add their endpoint via "+ Add custom provider" in the
+  Local Router Providers UI.
+
+Example request shape (create your own Modal Shared Endpoint first)
+  curl "https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1/chat/completions" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer $MODAL_PROXY_TOKEN_ID.$MODAL_PROXY_TOKEN_SECRET" \
+    -d '{
+      "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "messages": [
+        { "role": "system", "content": "You are a concise technical assistant." },
+        { "role": "user", "content": "Explain why low latency matters for LLM endpoints in three bullets." }
+      ],
+      "temperature": 0.3,
+      "max_tokens": 2048,
+      "top_p": 0.9,
+      "stream": false,
+      "reasoning_effort": "high"
+    }'
 
 Authentication
-  A Modal Proxy Token: a Token ID / Token Secret pair, `wk-` and `ws-`
-  prefixed respectively, joined with a period and sent as a bearer token:
+  A Modal Proxy Token: a Token ID / Token Secret pair (`wk-` and `ws-`
+  prefixed respectively), joined with a period and sent as a bearer token:
       Authorization: Bearer $MODAL_PROXY_TOKEN_ID.$MODAL_PROXY_TOKEN_SECRET
-  or as the separate `Modal-Key` / `Modal-Secret` headers. Proxy tokens are
-  NOT interchangeable with Modal API tokens (`ak-` / `as-`).
-  local-router reads the pair from the PQC bundle
-  (MODAL_PROXY_TOKEN_ID / MODAL_PROXY_TOKEN_SECRET) and joins it in
-  src/providers/modal-proxy.ts; MODAL_PROXY_API_KEY is accepted as a
+  Proxy tokens are NOT interchangeable with Modal API tokens (`ak-` / `as-`).
+  local-router reads the pair from the environment or PQC bundle
+  (`MODAL_PROXY_TOKEN_ID` / `MODAL_PROXY_TOKEN_SECRET`, or `LOCALROUTER_`-
+  prefixed equivalents) and joins it in `src/providers/modal-proxy.ts`;
+  `MODAL_PROXY_API_KEY` / `LOCALROUTER_MODAL_PROXY_API_KEY` is accepted as a
   pre-joined alternative.
 
-  Status 2026-11-20: the pair in the vault is rejected at this host with
-  `401 Webhook token not found` (both auth shapes behave identically, so the
-  token is revoked or scoped to another environment — not a dialect
-  problem). The operator rotates it via `modal workspace proxy-tokens`; the
-  code path needs no change once a valid pair is in the bundle.
+  Endpoint URL configuration:
+    - Set `MODAL_PROXY_ENDPOINT` (or `LOCALROUTER_MODAL_PROXY_ENDPOINT` /
+      `LOCAL_ROUTER_PROVIDER_MODAL_PROXY_BASE_URL` / `MODAL_PROXY_URL`) in your
+      shell environment or PQC bundle.
+    - A full `/chat/completions` or `/models` URL is trimmed to its `/v1` base.
 
 Mechanism
   Dual inheritance:
   1. Serving layer: vLLM Automatic Prefix Caching (APC) — implicit KV-block
      reuse of token-identical prefixes, enabled by default in current vLLM
      (`enable_prefix_caching=True`). No explicit breakpoint/TTL API.
-  2. Model family: DeepSeek-V4.1-Flash is a DeepSeek-family model; DeepSeek's
-     hosted API uses automatic server-side context caching. On this
-     self-deployment the *engine* mechanics are vLLM's, but the same
-     prompt-design guidance applies (stable system prompts, tool
+  2. Model family: DeepSeek-V4.1-Flash-1214 is a DeepSeek-family model; the
+     same prompt-design guidance applies (stable system prompts, tool
      definitions, and knowledge docs at the head of the message array).
 
 Max configuration
-  - Keep the replica warm (scaledown window pinned high in the Modal app) so
-    the GPU KV cache survives between turns; this is the only "TTL" lever.
-  - Send `prompt_cache_key` (session/conversation id) per request — vLLM
-    ignores it, but it keeps behavior consistent with DeepSeek-family
-    upstreams and future-proofs proxy layers. local-router also sends the
-    same key as `Modal-Session-ID` so a multi-replica deployment routes a
-    conversation to one replica.
+  - Keep the replica warm (scaledown window pinned high in the Modal app when
+    using dedicated capacity) so the GPU KV cache survives between turns.
+  - Send `prompt_cache_key` (session/conversation id) per request — local-router
+    also sends the same key as `Modal-Session-ID` so a multi-replica deployment
+    routes a conversation to one replica.
   - Stable prefix > everything: system prompt + tool defs + long context
     first, then conversation history, then the fresh user turn last.
 
 Limits & thresholds
   - Cache capacity = replica GPU VRAM minus weights/activations (plus CPU
     offload if configured); LRU eviction under pressure.
-  - Cache is lost on scale-down, redeploy, or replica replacement. Keep at
-    least one warm replica for cache continuity.
+  - Cache is lost on scale-down, redeploy, or replica replacement.
   - No documented minimum shared-prefix size for APC itself; benefit grows
     with prefix length.
   - Any token change early in the prompt invalidates the suffix from that
     point.
 
 Pricing
-  No cache-hit token discount exists here — billing is Modal GPU compute
-  time. Prefix-cache hits directly reduce prefill GPU-seconds and TTFT, which
-  is the cost saving on a compute-billed deployment. src/provider-pricing.ts
-  therefore records 0/0 per 1M for this row and labels it compute-billed.
+  Modal Shared Endpoints bill per token; Dedicated Endpoints bill per GPU-second.
+  `src/provider-pricing.ts` records 0/0 per 1M for `modal-proxy-deepseek-v4.1-flash-1214`
+  because each user's Modal endpoint tier/billing depends on their workspace
+  configuration. See https://modal.com/pricing.
 
 Reasoning dialect
-  The served model is DeepSeek-family, so src/provider-policy.ts's `deepseek`
-  family override supplies `openai-effort` / EFFORT_FIVE
-  (`none|minimal|low|medium|high`) — the dialect measured for this family on
-  a gateway (ZenMux, 2026-11-07). The provider row itself stays conservative
-  (boolean) so a different family deployed here later is not mis-described.
-  The operator's sample request uses `reasoning_effort: "high"`, which is
-  inside that ladder.
+  The example served model is DeepSeek-family (`deepseek-ai/DeepSeek-V4.1-Flash-1214`),
+  so `src/provider-policy.ts`'s `deepseek` family override supplies `openai-effort` /
+  EFFORT_FIVE (`none|minimal|low|medium|high`), matching `"reasoning_effort": "high"`.
+  The provider row itself stays conservative (boolean) so a non-DeepSeek family
+  deployed on a user's endpoint later is not mis-described.
 
 Model addressing
-  Two spellings work: the served model id
-  `deepseek-ai/DeepSeek-V4.1-Flash-1017`, and the Endpoint hostname
-  `nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct` (Modal's
-  endpoint-integration contract routes on the `model` field). Both are
-  registered in src/provider-model-registries.ts.
+  Two spellings work on Modal endpoints: the served model id
+  (`deepseek-ai/DeepSeek-V4.1-Flash-1214`) and your Endpoint hostname
+  (`<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct`).
+  `src/providers/modal-proxy.ts` derives the hostname alias dynamically from your
+  configured `MODAL_PROXY_ENDPOINT` so no personal workspace hostname is ever
+  hardcoded in releases.
 
 Maxing recipe
-  1. Order messages exactly like DeepSeek's caching guidance: fixed large
-     context (system prompt, tools, knowledge docs) first; conversation grows
-     behind it.
-  2. Keep the deployment warm (min 1 replica / generous scaledown window).
-  3. Batch related requests back-to-back to hit the same in-memory KV blocks.
-  4. Don't re-send volatile timestamps/IDs inside the stable prefix.
+  1. Order messages with fixed large context (system prompt, tools, knowledge
+     docs) first; grow conversation history behind it.
+  2. Keep the endpoint warm / batch related requests back-to-back to hit the
+     same in-memory KV blocks.
+  3. Avoid volatile timestamps/IDs inside the stable prefix.
 
 Local-router integration
   The model id contains `deepseek`, so the family override fires: it injects
   `reasoning_effort` for the caller's level and a `prompt_cache_key` per
-  conversation. Anthropic-style cache_control blocks are NOT injected (the
-  vLLM endpoint has no explicit caching API), and OpenAI 24h retention fields
-  are not relevant here — caching is purely the deployment's vLLM APC plus
-  prefix stability.
+  conversation, and `src/index.ts` mirrors that key onto `Modal-Session-ID`.
+  Anthropic-style `cache_control` blocks are NOT injected (vLLM has no explicit
+  caching API).
 
 Sources
+  https://modal.com/docs/guide/endpoints (Shared vs Dedicated endpoints)
   https://modal.com/docs/guide/webhook-proxy-auth (proxy-token auth shapes)
   https://modal.com/docs/guide/endpoint-integrations (hostname-as-model contract)
   https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/

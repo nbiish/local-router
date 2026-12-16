@@ -1,5 +1,5 @@
 Modal (inference gateway / Shared Endpoints) — Prompt/Context Caching
-Last verified: 2026-11-20
+Last verified: 2026-12-16
 
 Overview
   Modal serves OpenAI-compatible LLM inference two ways:
@@ -13,19 +13,20 @@ Overview
   https://api.us-west-2.modal.direct/v1, answers `404 route not found`
   (measured 2026-11-20) and no longer describes any live surface.
 
-Authentication (unresolved for this row)
+Authentication & live discovery (verified 2026-12-16)
   Modal distinguishes two credential families:
-  - API tokens (`ak-` / `as-`), workspace-level.
-  - Proxy tokens (`wk-` / `ws-`), which are what Endpoints authenticate with.
-  The `modal` row is declared as an `ak-`/`as-` API-token provider
-  (`MODAL_API_KEY`), but a `wk-`/`ws-` proxy pair is what was available to
-  probe with, and it is rejected:
-      GET /v1/models -> 401 {"error":"invalid proxy auth credentials"}
-  No `ak-`/`as-` token is in the vault, so the served catalog for this row is
-  UNVERIFIED as of 2026-11-20. The registry rows keep their prior model ids
-  with explicit "unverified" notes rather than silently claiming them.
-  Own-deployment work belongs on the `modal-proxy` row, which already
-  implements proxy-token auth (see docs/caching/modal-proxy.txt).
+  - API / gateway credentials (`MODAL_API_KEY`), which authenticate against
+    `https://inference.us-west.modal.direct/v1`. `GET /v1/models` returns the
+    caller's own workspace Shared Endpoints dynamically (each addressed by its
+    `<your-workspace>--ep-<model>-server.<region>.modal.direct` hostname).
+  - Proxy tokens (`wk-` / `ws-`), which authenticate directly against an
+    individual endpoint host (`https://<your-workspace>--ep-...modal.direct/v1`).
+  Workspace-specific Modal Shared Endpoints (for example, your own
+  `https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1`
+  deployment authenticated with `wk-`/`ws-` proxy tokens) belong on the
+  `modal-proxy` row with `MODAL_PROXY_ENDPOINT` set locally — or as a Custom
+  Provider (see docs/caching/modal-proxy.txt). Local Router releases ship a
+  placeholder template only and never route to a maintainer's personal endpoint.
 
 Mechanism
   Automatic prefix caching (vLLM APC) on Shared Endpoints. vLLM caches KV

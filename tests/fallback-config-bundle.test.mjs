@@ -28,7 +28,7 @@ const CHAIN = [
   'commandcode-glm-5.3-flash',
   'opencode-zen-glm-5.3-flash',
   'kilo-deepseek-deepseek-v4.1-flash-1017-paid',
-  'modal-nbiish-ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct',
+  'modal-your-workspace-ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct',
   'fastino-nvidia-nemotron-3.5-super-vl-120b-a12b-nvfp4',
   'wafer-ai-deepseek-v4.1-flash-1017',
   'openrouter-deepseek-v4.1-flash-1017-batch',

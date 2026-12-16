@@ -74,6 +74,25 @@ export function renderProvidersPage(params: {
           </table>
           <p class="muted" style="margin-top:8px;">Upstream base URL must be HTTPS and end with <code>/v1</code>. Local Router calls <code>POST {base}/chat/completions</code> and optionally <code>GET {base}/models</code>. Model id: <code>{providerSlug}/{alias}</code>.</p>
         </details>
+        <details class="endpoint-help" style="margin-top:8px;">
+          <summary>Modal Shared Endpoint template (create your own endpoint)</summary>
+          <p class="muted">Local Router releases do not route to a maintainer&apos;s personal Modal workspace. Create your own unique Modal Shared Endpoint (for example, <code>deepseek-ai/DeepSeek-V4.1-Flash-1214</code>) and connect it either by setting <code>MODAL_PROXY_ENDPOINT</code> + <code>MODAL_PROXY_TOKEN_ID</code> / <code>MODAL_PROXY_TOKEN_SECRET</code> for <code>modal-proxy</code>, or by selecting <strong>+ Add custom provider</strong> above with your endpoint URL and saving <code>$MODAL_PROXY_TOKEN_ID.$MODAL_PROXY_TOKEN_SECRET</code> as the API key.</p>
+          <pre style="overflow-x:auto;padding:10px;border-radius:6px;font-size:12px;margin-top:8px;"><code>curl &quot;https://&lt;your-workspace&gt;--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1/chat/completions&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -H &quot;Authorization: Bearer $MODAL_PROXY_TOKEN_ID.$MODAL_PROXY_TOKEN_SECRET&quot; \
+  -d &apos;{
+    &quot;model&quot;: &quot;deepseek-ai/DeepSeek-V4.1-Flash-1214&quot;,
+    &quot;messages&quot;: [
+      { &quot;role&quot;: &quot;system&quot;, &quot;content&quot;: &quot;You are a concise technical assistant.&quot; },
+      { &quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;Explain why low latency matters for LLM endpoints in three bullets.&quot; }
+    ],
+    &quot;temperature&quot;: 0.3,
+    &quot;max_tokens&quot;: 2048,
+    &quot;top_p&quot;: 0.9,
+    &quot;stream&quot;: false,
+    &quot;reasoning_effort&quot;: &quot;high&quot;
+  }&apos;</code></pre>
+        </details>
         <div class="provider-picker">
           <div class="form-group">
             <label for="providerSelect">Provider</label>

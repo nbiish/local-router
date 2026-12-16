@@ -107,7 +107,8 @@ function readCachingDoc(slug: string): CachingCitation | null {
 
   const content = fs.readFileSync(absPath, 'utf8');
   const verifiedMatch = content.match(/^Last verified:\s*(.+)$/im);
-  const urlMatches = content.match(/https?:\/\/[^\s)>\]"']+/g) ?? [];
+  const urlMatches = (content.match(/https?:\/\/[^\s)>\]"']+/g) ?? [])
+    .filter((u) => !u.includes('<'));
   const uniqueUrls = Array.from(new Set(urlMatches)).sort();
 
   return {
