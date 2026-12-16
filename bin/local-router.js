@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { checkGuiUpdateStatus, updateDesktopGui } = require('./lib/gui-updater');
 // The rotation routine lives with the server so both processes share one
 // definition of "how big is too big". The launcher runs from source or from a
 // build; resolve whichever exists.
@@ -74,6 +75,8 @@ function usage() {
     '  local-router route custom <localhost:port>',
     '  local-router route unset',
     '  local-router route status',
+    '  local-router check-update [--port 11434] [--host 127.0.0.1]',
+    '  local-router update [--no-gui | --gui-only] [--force-gui]',
     '',
     'Behavior:',
     '  - start: launches proxy only when nothing else is listening on the target port.',
@@ -88,6 +91,9 @@ function usage() {
     '    real ollama on 11435 (the router backend) and the CLI proxies through the router.',
     '  - route custom: ollama shim only, but `ollama serve` starts Local Router on a custom localhost port.',
     '  - route unset: removes all Local Router service shims.',
+    '  - update: updates Local Router (pulls/rebuilds/restarts server) AND updates any installed',
+    '    desktop GUI app from the minisign-verified release manifest (--no-gui skips GUI;',
+    '    --gui-only updates or installs only the GUI; --force-gui reinstalls even if current).',
     '',
     'Compatibility:',
     '  - fvs-code remains available as a deprecated CLI alias for this release.',
@@ -149,6 +155,18 @@ function parseOptions(args) {
     }
     if (token === '--no-evict') {
       options.noEvict = true;
+      continue;
+    }
+    if (token === '--no-gui') {
+      options.noGui = true;
+      continue;
+    }
+    if (token === '--gui-only') {
+      options.guiOnly = true;
+      continue;
+    }
+    if (token === '--force-gui') {
+      options.forceGui = true;
       continue;
     }
     if (!token.startsWith('-')) {
@@ -1889,69 +1907,127 @@ function cmdVersion() {
 }
 
 async function cmdCheckUpdate(options) {
+  const projectRoot = path.resolve(__dirname, "..");
+  let routerHasUpdate = false;
   const current = await probeServer(options.host, options.port);
   if (current.running) {
-    const res = await fetchWithTimeout(`${current.baseUrl}/api/check-updates`, 6000);
+    const res = await fetchWithTimeout(`${current.baseUrl}/api/check-updates`, 6000, { method: 'POST' });
     if (res && res.ok) {
       const data = await res.json().catch(() => ({}));
-      console.log(`Current Version: v${data.currentVersion} (${data.currentCommit})`);
-      console.log(`Latest Version:  ${data.latestCommit ? `(${data.latestCommit})` : "Up to date"}`);
-      if (data.hasUpdate) {
-        console.log("\n✨ New update available! Run 'local-router update' to apply.");
-      } else {
-        console.log("\n✓ Local Router is up to date.");
-      }
-      return 0;
+      console.log(`Router Version:  v${data.currentVersion} (${data.currentCommit})`);
+      console.log(`Latest Commit:   ${data.latestCommit ? `(${data.latestCommit})` : "Up to date"}`);
+      routerHasUpdate = Boolean(data.hasUpdate);
     }
+  } else {
+    const gitRes = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: projectRoot, encoding: "utf8" });
+    const currentCommit = gitRes.stdout ? gitRes.stdout.trim() : "unknown";
+    console.log(`Router Version:  v${pkgVersion()} (${currentCommit})`);
   }
 
-  // Offline / standalone check
-  const projectRoot = path.resolve(__dirname, "..");
-  const gitRes = spawnSync("git", ["rev-parse", "--short", "HEAD"], { cwd: projectRoot, encoding: "utf8" });
-  const currentCommit = gitRes.stdout ? gitRes.stdout.trim() : "unknown";
-  console.log(`Current Version: (${currentCommit})`);
-  console.log("Run 'local-router update' to fetch and apply latest changes from main.");
+  let guiHasUpdate = false;
+  try {
+    const gui = await checkGuiUpdateStatus({ projectRoot });
+    if (gui.installedPath) {
+      console.log(`Desktop GUI:     v${gui.installedVersion || 'unknown'} (${gui.installedPath})`);
+      console.log(`Latest Release:  ${gui.latestVersion ? `v${gui.latestVersion}` : 'unknown'}`);
+      guiHasUpdate = Boolean(gui.hasUpdate);
+    } else if (gui.latestVersion) {
+      console.log(`Desktop GUI:     not installed (latest signed release: v${gui.latestVersion})`);
+    }
+  } catch (err) {
+    console.log(`Desktop GUI:     check unavailable (${err && err.message ? err.message : String(err)})`);
+  }
+
+  if (routerHasUpdate || guiHasUpdate) {
+    console.log("\n✨ Update available! Run 'local-router update' to update both CLI/server and desktop GUI.");
+  } else {
+    console.log("\n✓ Local Router is up to date.");
+  }
   return 0;
 }
 
 async function cmdUpdate(options) {
-  console.log("Checking for Local Router updates...");
-  const current = await probeServer(options.host, options.port);
-  if (current.running) {
-    const res = await fetchWithTimeout(`${current.baseUrl}/api/apply-update`, 60000);
-    if (res && res.ok) {
-      const data = await res.json().catch(() => ({}));
-      if (data.success) {
+  const projectRoot = path.resolve(__dirname, "..");
+  if (options.noGui && options.guiOnly) {
+    console.error("✗ Cannot combine --no-gui and --gui-only.");
+    return 1;
+  }
+
+  if (!options.guiOnly) {
+    console.log("Checking for Local Router server/CLI updates...");
+    const current = await probeServer(options.host, options.port);
+    let serverUpdatedViaApi = false;
+    if (current.running) {
+      const res = await fetchWithTimeout(`${current.baseUrl}/api/apply-update`, 60000, { method: 'POST' });
+      if (res && res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (!data.success) {
+          console.error(`✗ Server update failed: ${data.message || data.error}`);
+          return 1;
+        }
         console.log(`✓ ${data.message}`);
+        if (data.updated) {
+          console.log("Restarting Local Router server...");
+          await cmdStop(options);
+          await cmdStart(options);
+          console.log("✓ Server restarted with updated release.");
+        }
+        serverUpdatedViaApi = true;
+      }
+    }
+
+    if (!serverUpdatedViaApi) {
+      const isWin = process.platform === "win32";
+      console.log("[1/3] Pulling latest code from origin/main...");
+      const pullRes = spawnSync("git", ["pull", "--ff-only", "origin", "main"], { cwd: projectRoot, encoding: "utf8", stdio: "inherit", shell: isWin });
+      if (pullRes.status !== 0) {
+        console.error("\n✗ git pull failed during update.");
+        return 1;
+      }
+
+      console.log("[2/3] Updating dependencies...");
+      const npmRes = spawnSync("npm", ["install", "--prefer-offline"], { cwd: projectRoot, encoding: "utf8", stdio: "inherit", shell: isWin });
+      if (npmRes.status !== 0) {
+        console.error("\n✗ npm install failed during update.");
+        return 1;
+      }
+
+      console.log("[3/3] Rebuilding TypeScript...");
+      const buildRes = spawnSync("npm", ["run", "build"], { cwd: projectRoot, encoding: "utf8", stdio: "inherit", shell: isWin });
+      if (buildRes.status !== 0) {
+        console.error("\n✗ Build failed during update.");
+        return 1;
+      }
+      console.log("✓ Local Router CLI/server updated.");
+      if (current.running) {
         console.log("Restarting Local Router server...");
         await cmdStop(options);
         await cmdStart(options);
         console.log("✓ Server restarted with updated release.");
-        return 0;
       }
-      console.error(`✗ Update failed: ${data.message || data.error}`);
+    }
+  }
+
+  if (!options.noGui) {
+    console.log("\nChecking for Local Router desktop GUI updates...");
+    try {
+      const guiRes = await updateDesktopGui({
+        projectRoot,
+        force: Boolean(options.forceGui),
+        installIfMissing: Boolean(options.guiOnly)
+      });
+      if (guiRes.updated) {
+        console.log(`✓ ${guiRes.message}`);
+      } else {
+        console.log(`ℹ ${guiRes.message}`);
+      }
+    } catch (err) {
+      console.error(`✗ Desktop GUI update failed: ${err && err.message ? err.message : String(err)}`);
       return 1;
     }
   }
 
-  // Standalone update when server is not running
-  const projectRoot = path.resolve(__dirname, "..");
-  const isWin = process.platform === "win32";
-  console.log("[1/3] Pulling latest code from origin/main...");
-  spawnSync("git", ["pull", "origin", "main"], { cwd: projectRoot, encoding: "utf8", stdio: "inherit", shell: isWin });
-
-  console.log("[2/3] Updating dependencies...");
-  spawnSync("npm", ["install", "--prefer-offline"], { cwd: projectRoot, encoding: "utf8", stdio: "inherit", shell: isWin });
-
-  console.log("[3/3] Rebuilding TypeScript...");
-  const buildRes = spawnSync("npm", ["run", "build"], { cwd: projectRoot, encoding: "utf8", stdio: "inherit", shell: isWin });
-
-  if (buildRes.status === 0) {
-    console.log("\n✓ Local Router successfully updated to latest release.");
-    return 0;
-  }
-  console.error("\n✗ Build failed during update.");
-  return 1;
+  return 0;
 }
 
 async function main() {
