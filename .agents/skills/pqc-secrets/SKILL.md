@@ -251,6 +251,7 @@ than the OWASP 2025 minimum). Every blob is AAD-pinned (e.g.
 |---|---|
 | `vault init` | One-time vault creation: fresh ML-KEM-768 + ML-DSA-65 seeds, wrapped under a passphrase. Refuses if a vault exists. |
 | `vault migrate` | One-time keychain → vault adoption. Rollback gates: unwrap → re-wrap → byte-roundtrip fingerprint check (before == after) before success; NEVER deletes/edits keychain material (you delete it manually after confirming). `--dry-run` prints the plan and writes nothing. |
+| `vault rekey [--no-mirror]` | Rotate the vault passphrase while preserving existing ML-KEM-768 + ML-DSA-65 seeds, all secrets, and the signed audit chain. Re-wraps under a fresh 16-byte Argon2id salt (`m=64 MiB, t=3, p=4`) + fresh 12-byte AES-256-GCM nonces, verifies full decrypt roundtrip before atomic `0600` replacement (with `vault.pqc.bak.<UTC>`), syncs (or with `--no-mirror`, removes) the `VAULT_PASSPHRASE` bundle mirror, and locks/refreshes the session holder. |
 | `vault unlock [--ttl Ns/Nm/Nh] [--no-cache]` | Verify passphrase; default TTL 15 min. With a session, the KEK lives ONLY in a hidden `_vault-holder` child's memory (passed via stdin pipe, never argv/env/disk) serving a 0700 Unix-socket. `--no-cache` verifies statelessly. POSIX-only; `--no-cache` is the portable path. |
 | `vault lock` / `vault status` | Lock = zeroize holder + signed audit record; status = vault/KDF/fingerprints + session remaining. |
 | `vault export-identity [--pub-out PATH]` | Unwrap + verify header fingerprint; writes a pack-compatible `recipient.pub`-format JSON file. |

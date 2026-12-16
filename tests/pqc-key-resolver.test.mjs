@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  classifyAuxiliaryBundleKey,
   providerKeyAliases,
   resolveProvidersForKey,
   stripToolPrefix,
@@ -92,4 +93,19 @@ test('unquoteSecretValue strips export quoting so pack never stores quote charac
   assert.equal(unquoteSecretValue('"sk-abc"'), 'sk-abc');
   assert.equal(unquoteSecretValue('  sk-abc  '), 'sk-abc');
   assert.equal(unquoteSecretValue(''), '');
+});
+
+test('classifyAuxiliaryBundleKey recognizes Modal proxy aux vars, vault mirror, external tools, and legacy aliases', () => {
+  assert.equal(classifyAuxiliaryBundleKey('MODAL_PROXY_TOKEN_ID')?.kind, 'modal-proxy');
+  assert.equal(classifyAuxiliaryBundleKey('MODAL_PROXY_TOKEN_SECRET')?.kind, 'modal-proxy');
+  assert.equal(classifyAuxiliaryBundleKey('MODAL_PROXY_ENDPOINT')?.kind, 'modal-proxy');
+  assert.equal(classifyAuxiliaryBundleKey('LOCALROUTER_MODAL_PROXY_ENDPOINT')?.kind, 'modal-proxy');
+  assert.equal(classifyAuxiliaryBundleKey('VAULT_PASSPHRASE')?.kind, 'vault-bootstrap');
+  assert.equal(classifyAuxiliaryBundleKey('AINISHCODER_SCROLL_COUNCIL_SEED')?.kind, 'external-tool');
+  assert.equal(classifyAuxiliaryBundleKey('LOCALROUTER_PIONEER_API_KEY')?.kind, 'legacy-alias');
+  assert.equal(classifyAuxiliaryBundleKey('LOCALROUTER_ACCESS_KEY')?.kind, 'inbound-access');
+  assert.equal(classifyAuxiliaryBundleKey('LOCALROUTER_UNKNOWN_VENDOR_KEY'), null);
+  // Recognized auxiliary keys must never produce a misleading provider suggestion
+  assert.equal(suggestKeyName('MODAL_PROXY_TOKEN_ID', providers), null);
+  assert.equal(suggestKeyName('MODAL_PROXY_TOKEN_SECRET', providers), null);
 });

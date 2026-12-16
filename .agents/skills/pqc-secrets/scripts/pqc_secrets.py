@@ -336,10 +336,15 @@ KEYCHAIN_ACCOUNT = os.environ.get("PQC_KEYCHAIN_ACCOUNT", "pqc-secrets-key")
 KDF_INFO = b"pqc-secrets:v1:kek"
 
 # Vault (Phase 1): vault.pqc is the canonical, OS-independent identity root
-# when it exists. Python reads it (never writes) — write-side is Rust-only.
+# when it exists. Python reads it and supports passphrase-only rekeying
+# (`vault-rekey`), preserving the exact Rust-compatible v1 JSON schema.
 VAULT_PATH = CONFIG_DIR / "vault.pqc"
 VAULT_KEM_SEED_AAD = b"pqc-secrets:vault:v1:kem-seed"
+VAULT_DSA_SEED_AAD = b"pqc-secrets:vault:v1:dsa-seed"
+DSA_SEED_LEN = 32
 VAULT_PASSPHRASE_ENV = "PQC_VAULT_PASSPHRASE"
+VAULT_NEW_PASSPHRASE_ENV = "PQC_VAULT_NEW_PASSPHRASE"
+MIN_VAULT_PASSPHRASE_LEN = 12
 
 
 def _ensure_config_dir() -> None:
@@ -493,23 +498,7 @@ def _store_private_key(sk: bytes) -> None:
     _save_key_to_file(sk)
 
 
-def _vault_load_kem_seed() -> bytes:
-    """Unwrap the ML-KEM-768 seed from a vault.pqc store (read-only parity).
-
-    Mirrors the Rust vault core (Phase 1) unwrap path without touching the OS
-    keychain: Argon2id(passphrase, header salt/params) -> 32-byte vault KEK,
-    then AES-256-GCM decrypt of the AAD-pinned kem_seed blob (64-byte d‖z).
-    Fail-closed: version/alg/KDF checks, AAD pinning, seed length check.
-    Passphrase: PQC_VAULT_PASSPHRASE env, else interactive prompt (never
-    persisted, never logged).
-
-    Scope note (documented decision): Python parity covers the ML-KEM identity
-    path only — enough to decapsulate bundles keychain-free. The vault ML-DSA
-    signing identity and the signed audit chain are verified by the Rust
-    engine (`vault audit-verify`); there is no mature pinned Python ML-DSA.
-    """
-    from argon2.low_level import Type, hash_secret_raw
-
+def _vault_read_and_validate_header() -> dict:
     try:
         header = json.loads(VAULT_PATH.read_text())
     except Exception as e:
@@ -526,38 +515,222 @@ def _vault_load_kem_seed() -> bytes:
     if kdf.get("name") != "argon2id" or kdf.get("output_len") != 32:
         print("ERROR: unsupported vault KDF (fail closed).", file=sys.stderr)
         sys.exit(1)
+    return header
 
+
+def _vault_derive_kek(passphrase: str, kdf: dict) -> bytes:
+    from argon2.low_level import Type, hash_secret_raw
+
+    salt = base64.b64decode(kdf["salt_b64"])
+    return hash_secret_raw(
+        secret=passphrase.encode("utf-8"),
+        salt=salt,
+        time_cost=int(kdf["t_cost"]),
+        memory_cost=int(kdf["m_cost_kib"]),
+        parallelism=int(kdf["p_cost"]),
+        hash_len=32,
+        type=Type.ID,
+    )
+
+
+def _vault_unwrap_blob(kek: bytes, blob: dict, expected_aad: bytes, expected_len: int, label: str) -> bytes:
+    aad_str = blob.get("aad")
+    if not isinstance(aad_str, str) or aad_str.encode("utf-8") != expected_aad:
+        raise ValueError(f"vault {label} AAD mismatch (fail closed)")
+    nonce = base64.b64decode(blob["nonce_b64"])
+    ciphertext = base64.b64decode(blob["ciphertext_b64"])
+    seed = AESGCM(kek).decrypt(nonce, ciphertext, expected_aad)
+    if len(seed) != expected_len:
+        raise ValueError(f"vault {label} has wrong length {len(seed)} (expected {expected_len})")
+    return seed
+
+
+def _vault_load_kem_seed() -> bytes:
+    """Unwrap the ML-KEM-768 seed from a vault.pqc store (read-only parity).
+
+    Mirrors the Rust vault core (Phase 1) unwrap path without touching the OS
+    keychain: Argon2id(passphrase, header salt/params) -> 32-byte vault KEK,
+    then AES-256-GCM decrypt of the AAD-pinned kem_seed blob (64-byte d‖z).
+    Fail-closed: version/alg/KDF checks, AAD pinning, seed length check.
+    Passphrase: PQC_VAULT_PASSPHRASE env, else interactive prompt (never
+    persisted, never logged).
+    """
+    header = _vault_read_and_validate_header()
     passphrase = os.environ.get(VAULT_PASSPHRASE_ENV)
     if passphrase is None:
         passphrase = getpass.getpass("Vault passphrase: ")
 
     try:
-        salt = base64.b64decode(kdf["salt_b64"])
-        kek = hash_secret_raw(
-            secret=passphrase.encode("utf-8"),
-            salt=salt,
-            time_cost=int(kdf["t_cost"]),
-            memory_cost=int(kdf["m_cost_kib"]),
-            parallelism=int(kdf["p_cost"]),
-            hash_len=32,
-            type=Type.ID,
-        )
-        blob = header["kem_seed"]
-        if blob.get("aad").encode() != VAULT_KEM_SEED_AAD:
-            raise ValueError("vault kem_seed AAD mismatch (fail closed)")
-        nonce = base64.b64decode(blob["nonce_b64"])
-        ciphertext = base64.b64decode(blob["ciphertext_b64"])
-        seed = AESGCM(kek).decrypt(nonce, ciphertext, VAULT_KEM_SEED_AAD)
+        kek = _vault_derive_kek(passphrase, header["kdf"])
+        seed = _vault_unwrap_blob(kek, header["kem_seed"], VAULT_KEM_SEED_AAD, KEM_SEED_LEN, "kem_seed")
     except SystemExit:
         raise
     except Exception as e:
         print(f"ERROR: vault unwrap failed (wrong passphrase or tampered vault): {e}", file=sys.stderr)
         sys.exit(1)
-
-    if len(seed) != KEM_SEED_LEN:
-        print(f"ERROR: vault seed has wrong length {len(seed)} (expected {KEM_SEED_LEN})", file=sys.stderr)
-        sys.exit(1)
     return seed
+
+
+def cmd_vault_rekey(argv: list[str] | None = None) -> None:
+    """Rotate the vault.pqc passphrase without changing ML-KEM-768 or ML-DSA-65 identities.
+
+    Re-wraps both seeds under a fresh 16-byte Argon2id salt and fresh 12-byte
+    AES-256-GCM nonces with pinned AADs, verifies a full decrypt roundtrip
+    before atomic 0600 replacement (backing up the prior vault.pqc), and syncs
+    the optional VAULT_PASSPHRASE bundle mirror unless --no-mirror is passed.
+    """
+    argv = list(argv or [])
+    if any(arg in ("-h", "--help") for arg in argv):
+        print(
+            "Usage: pqc-secrets vault rekey [--no-mirror]\n"
+            "\n"
+            "Rotate the vault.pqc passphrase while preserving ML-KEM-768 + ML-DSA-65\n"
+            "identity seeds, all stored secrets, and the signed audit log chain.\n"
+            "  --no-mirror   Remove VAULT_PASSPHRASE from secrets.bundle.json (strict\n"
+            "                passphrase-prompted unlock mode after lock/reboot)."
+        )
+        return
+
+    unknown = [arg for arg in argv if arg != "--no-mirror"]
+    if unknown:
+        print(f"ERROR: unknown vault rekey option(s): {', '.join(unknown)}", file=sys.stderr)
+        sys.exit(3)
+    no_mirror = "--no-mirror" in argv
+
+    if not VAULT_PATH.exists():
+        print(f"ERROR: no vault.pqc found at {VAULT_PATH}. Run `pqc-secrets vault init` first.", file=sys.stderr)
+        sys.exit(1)
+
+    header = _vault_read_and_validate_header()
+    if "dsa_seed" not in header:
+        print("ERROR: vault.pqc missing dsa_seed blob (fail closed).", file=sys.stderr)
+        sys.exit(1)
+
+    old_passphrase = os.environ.get(VAULT_PASSPHRASE_ENV)
+    if old_passphrase is None:
+        old_passphrase = getpass.getpass("Current vault passphrase: ")
+
+    try:
+        old_kek = _vault_derive_kek(old_passphrase, header["kdf"])
+        kem_seed = _vault_unwrap_blob(old_kek, header["kem_seed"], VAULT_KEM_SEED_AAD, KEM_SEED_LEN, "kem_seed")
+        dsa_seed = _vault_unwrap_blob(old_kek, header["dsa_seed"], VAULT_DSA_SEED_AAD, DSA_SEED_LEN, "dsa_seed")
+    except Exception as e:
+        print(f"ERROR: current vault unwrap failed (wrong passphrase or tampered vault): {e}", file=sys.stderr)
+        sys.exit(1)
+
+    light_kdf = os.environ.get("PQC_VAULT_TEST_KDF_LIGHT") == "1"
+    new_passphrase = os.environ.get(VAULT_NEW_PASSPHRASE_ENV)
+    if new_passphrase is None:
+        first = getpass.getpass("New vault passphrase: ")
+        second = getpass.getpass("Confirm new vault passphrase: ")
+        if first != second:
+            print("ERROR: new passphrases do not match — vault left unchanged.", file=sys.stderr)
+            sys.exit(1)
+        new_passphrase = first
+
+    if not new_passphrase or (not light_kdf and len(new_passphrase) < MIN_VAULT_PASSPHRASE_LEN):
+        print(
+            f"ERROR: new vault passphrase must be at least {MIN_VAULT_PASSPHRASE_LEN} characters — vault left unchanged.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    new_kdf = {
+        "name": "argon2id",
+        "salt_b64": base64.b64encode(os.urandom(16)).decode("ascii"),
+        "m_cost_kib": 8192 if light_kdf else max(65536, int(header["kdf"].get("m_cost_kib", 65536))),
+        "t_cost": 1 if light_kdf else max(3, int(header["kdf"].get("t_cost", 3))),
+        "p_cost": 1 if light_kdf else max(4, int(header["kdf"].get("p_cost", 4))),
+        "output_len": 32,
+    }
+    new_kek = _vault_derive_kek(new_passphrase, new_kdf)
+
+    kem_nonce = os.urandom(12)
+    dsa_nonce = os.urandom(12)
+    new_kem_blob = {
+        "aad": VAULT_KEM_SEED_AAD.decode("ascii"),
+        "nonce_b64": base64.b64encode(kem_nonce).decode("ascii"),
+        "ciphertext_b64": base64.b64encode(AESGCM(new_kek).encrypt(kem_nonce, kem_seed, VAULT_KEM_SEED_AAD)).decode("ascii"),
+    }
+    new_dsa_blob = {
+        "aad": VAULT_DSA_SEED_AAD.decode("ascii"),
+        "nonce_b64": base64.b64encode(dsa_nonce).decode("ascii"),
+        "ciphertext_b64": base64.b64encode(AESGCM(new_kek).encrypt(dsa_nonce, dsa_seed, VAULT_DSA_SEED_AAD)).decode("ascii"),
+    }
+
+    from datetime import datetime, timezone
+
+    # Preserve exact top-level schema keys so Rust serde deserialization stays 100% compatible.
+    updated_vault = {
+        "version": header["version"],
+        "alg": header["alg"],
+        "sig_alg": header["sig_alg"],
+        "engine": header.get("engine", "pqc-secrets-rust"),
+        "created_utc": header.get("created_utc", datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        "kdf": new_kdf,
+        "identity": header["identity"],
+        "kem_seed": new_kem_blob,
+        "dsa_seed": new_dsa_blob,
+    }
+
+    # Fail-closed roundtrip verification BEFORE writing anything to disk.
+    verify_kek = _vault_derive_kek(new_passphrase, updated_vault["kdf"])
+    verify_kem = _vault_unwrap_blob(verify_kek, updated_vault["kem_seed"], VAULT_KEM_SEED_AAD, KEM_SEED_LEN, "kem_seed")
+    verify_dsa = _vault_unwrap_blob(verify_kek, updated_vault["dsa_seed"], VAULT_DSA_SEED_AAD, DSA_SEED_LEN, "dsa_seed")
+    if verify_kem != kem_seed or verify_dsa != dsa_seed:
+        print("ERROR: roundtrip verification failed after re-wrap — vault left unchanged.", file=sys.stderr)
+        sys.exit(1)
+
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_path = VAULT_PATH.with_name(f"{VAULT_PATH.name}.bak.{stamp}")
+    backup_path.write_bytes(VAULT_PATH.read_bytes())
+    os.chmod(backup_path, 0o600)
+
+    tmp_path = VAULT_PATH.with_name(f".{VAULT_PATH.name}.tmp.{os.getpid()}")
+    serialized = json.dumps(updated_vault, indent=2) + "\n"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(serialized)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, VAULT_PATH)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+    mirror_status = "unchanged (no bundle present)"
+    if BUNDLE_PATH.exists():
+        bundle = json.loads(BUNDLE_PATH.read_text())
+        payload = _decrypt_bundle(bundle, kem_seed)
+        raw_entries = payload.get("secrets", payload) if isinstance(payload, dict) and "secrets" in payload else payload
+        if not isinstance(raw_entries, dict):
+            print("ERROR: bundle payload is not a name/value mapping.", file=sys.stderr)
+            sys.exit(1)
+        entries = {str(k): str(v) for k, v in raw_entries.items()}
+        if no_mirror:
+            if "VAULT_PASSPHRASE" in entries:
+                del entries["VAULT_PASSPHRASE"]
+                _encrypt_entries_to_bundle(entries)
+                mirror_status = "removed VAULT_PASSPHRASE mirror from bundle (--no-mirror)"
+            else:
+                mirror_status = "no mirror present (--no-mirror)"
+        else:
+            entries["VAULT_PASSPHRASE"] = new_passphrase
+            _encrypt_entries_to_bundle(entries)
+            mirror_status = "synced VAULT_PASSPHRASE mirror in bundle (prompt-free bootstrap active)"
+
+    ident = updated_vault.get("identity", {})
+    print(f"Vault passphrase rotated: {VAULT_PATH}")
+    print(f"  kem-fp:  {ident.get('kem_pub_sha3_256', 'unknown')} (preserved)")
+    print(f"  dsa-fp:  {ident.get('dsa_pub_sha3_256', 'unknown')} (preserved)")
+    print(f"  kdf:     argon2id m={new_kdf['m_cost_kib']}KiB t={new_kdf['t_cost']} p={new_kdf['p_cost']} (fresh 16B salt)")
+    print(f"  backup:  {backup_path}")
+    print(f"  mirror:  {mirror_status}")
 
 
 def _load_private_key() -> bytes:
@@ -1821,7 +1994,7 @@ def cmd_migrate() -> None:
     print(f"Migrated keychain entry: service={KEYCHAIN_SERVICE}, account={old_account} -> {new_account}")
 
 
-USAGE_LINE = "Usage: pqc_secrets.py <keygen|gen|pack|set|del|export|verify|list|rename|sync|store|migrate|version>"
+USAGE_LINE = "Usage: pqc_secrets.py <keygen|gen|pack|set|del|export|verify|list|rename|sync|store|migrate|vault-rekey|version>"
 NAMING_LINE = "Naming:  always prefix keys with the consuming tool's name - LOCALROUTER_*_API_KEY, AINISHCODER_*_API_KEY, ..."
 
 
@@ -1859,6 +2032,8 @@ def main() -> None:
         cmd_sync(sys.argv[2:])
     elif cmd == "migrate":
         cmd_migrate()
+    elif cmd == "vault-rekey":
+        cmd_vault_rekey(sys.argv[2:])
     elif cmd == "version":
         cmd_version()
     else:
