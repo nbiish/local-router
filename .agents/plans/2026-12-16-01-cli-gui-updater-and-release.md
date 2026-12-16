@@ -2,7 +2,7 @@
 plan_format: ainish/plan/v1
 slug: cli-gui-updater-and-release
 date: 2026-12-16
-status: implementing
+status: done
 branch: feat/cli-update-gui
 worktree: /Volumes/1tb-sandisk/code-external/local-router-feat-cli-update-gui
 task_record: .agents/tasks/2026-12-16-01-cli-gui-updater-and-release.md
@@ -86,7 +86,7 @@ Running `local-router update` only pulls and rebuilds the Node/TypeScript proxy 
 - [x] **T3** Wire `bin/local-router.js` (`cmdCheckUpdate`, `cmdUpdate`, flags, `POST` fix, `usage`)
 - [x] **T4** Add `tests/cli-gui-updater.test.mjs` and register in `package.json`
 - [x] **T5** Build, test, push `feat/cli-update-gui` PR, and confirm green CI
-- [ ] **T6** Merge PR #49 and `feat/cli-update-gui`, open & merge `chore/release-1.2.6`, push tag `v1.2.6`, verify release + `latest.json`, and restart local `:11434` server
+- [x] **T6** Merge PR #49 and `feat/cli-update-gui`, open & merge `chore/release-1.2.6`, push tag `v1.2.6`, verify release + `latest.json`, and restart local `:11434` server
 
 ## 6. Verification
 
