@@ -12,6 +12,7 @@ CLI entry points and launcher scripts for local-router and PQC secrets.
 - `bin/agents-doctor.js` — cross-platform readiness and `--verify` round-trip check for both harnesses.
 - `bin/pqc-doctor.js` — maps PQC secret names to providers, shows unmapped names with the canonical name to pack.
 - `bin/pqc-secrets` — PQC secrets dispatcher: native `pqc-secrets.darwin-arm64` on macOS arm64, otherwise the Python (uv) engine at `.agents/skills/pqc-secrets/scripts/pqc_secrets.py`. Both write the same bundle JSON format.
+- `bin/lib/gui-updater.js` — pure-Node minisign-verified desktop GUI updater used by `local-router update` and `local-router check-update`.
 - `bin/fvs-code.js`, `bin/lib/localrouter-client.js` — launcher/client utilities.
 
 ## Ownership
