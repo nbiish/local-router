@@ -352,7 +352,7 @@ The catalog contains **19 active providers** (17 static-key + 2 OAuth-subscripti
 | `moonshot` | 5 | Moonshot/Kimi API | `MOONSHOT_API_KEY` | static |
 | `nvidia-nim` | 6 | NVIDIA NIM API | `NVIDIA_NIM_API_KEY` | static |
 | `modal` | 3 | `https://inference.us-west.modal.direct/v1` (inference gateway) | `MODAL_API_KEY` | static |
-| `modal-proxy` | 2 | Nbiish DeepSeek-V4.1-Flash-1017 deployment (`nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1`) | `MODAL_PROXY_API_KEY` | static |
+| `modal-proxy` | 1 | User-configured Modal Shared Endpoint template (`https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1`, set `MODAL_PROXY_ENDPOINT` + `MODAL_PROXY_TOKEN_ID`/`MODAL_PROXY_TOKEN_SECRET`) | `MODAL_PROXY_API_KEY` | static |
 | `openrouter` | 9 | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | static |
 | `xiaomi-mimo` | 2 | `https://token-plan-sgp.xiaomimimo.com/v1` | `XIAOMI_MIMO_API_KEY` | static |
 | `opencode-go` | 9 | `https://opencode.ai/zen/go/v1` | `OPENCODE_API_KEY` | static |
