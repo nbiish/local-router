@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-16
 - **Branch:** `feat/modal-deepseek-v41-flash-1214`
-- **Worktree:** `/Volumes/1tb-sandisk/code-external/local-router-modal-1214`
+- **Worktree:** `<local-path>/code-external/local-router-modal-1214`
 - **Plan:** `.agents/plans/2026-12-16-16-modal-deepseek-v41-flash-1214.md`
 - **Status:** done
 
@@ -31,7 +31,7 @@ Protected the operator's personal Modal workspace endpoint and Modal proxy token
 - `rg "nbiish--" src/ scripts/ docs/ PROVIDER_ENDPOINTS.md` — **zero matches** (only negative assertions in `tests/modal-proxy.test.mjs`).
 - Live read-only probes (2026-12-16):
   - `node scripts/verify-provider-endpoints.mjs --provider modal` — `GET /v1/models` **HTTP 200 (2 listed: `1017` and `1214` workspace endpoints)**; `POST /v1/chat/completions` on `1214` returned **HTTP 429** (`Plan credits cannot be applied to shared endpoint usage. Add a payment method or increase your spend limit`).
-  - `MODAL_PROXY_ENDPOINT="https://nbiish--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1" node scripts/verify-provider-endpoints.mjs --provider modal-proxy` — host is live and reachable; returned **HTTP 401** (`Webhook token not found: [redacted]`) against the vault's old `wk-`/`ws-` token pair.
+  - `MODAL_PROXY_ENDPOINT="https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1" node scripts/verify-provider-endpoints.mjs --provider modal-proxy` — host is live and reachable; returned **HTTP 401** (`Webhook token not found: [redacted]`) against the vault's old `wk-`/`ws-` token pair.
 
 ## Deliberately Not Done / Operator Follow-up
 

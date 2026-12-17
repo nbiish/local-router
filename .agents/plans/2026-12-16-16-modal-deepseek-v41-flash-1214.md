@@ -4,7 +4,7 @@ slug: modal-deepseek-v41-flash-1214
 date: 2026-12-16
 status: done
 branch: feat/modal-deepseek-v41-flash-1214
-worktree: /Volumes/1tb-sandisk/code-external/local-router-modal-1214
+worktree: <local-path>/code-external/local-router-modal-1214
 task_record: .agents/tasks/2026-12-16-16-modal-deepseek-v41-flash-1214.md
 operator: antigravity
 ---
@@ -17,7 +17,7 @@ Local Router currently hardcodes the operator's personal retired Modal deploymen
 
 ## 2. Anchor Facts
 
-- `src/providers/modal-proxy.ts` hardcodes `https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1` as fallback `baseUrl` (evaluated once at module load) and `DeepSeek-V4.1-Flash-1017` + `nbiish--ep-...` in fallback `getModels()` — established from `src/providers/modal-proxy.ts`.
+- `src/providers/modal-proxy.ts` hardcodes `https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1` as fallback `baseUrl` (evaluated once at module load) and `DeepSeek-V4.1-Flash-1017` + `nbiish--ep-...` in fallback `getModels()` — established from `src/providers/modal-proxy.ts`.
 - `src/provider-registry.ts`, `src/provider-model-registries.ts`, `src/provider-policy.ts`, `src/provider-pricing.ts`, `docs/caching/modal-proxy.txt`, `docs/usage/modal.txt`, `docs/providers.txt`, `PROVIDER_ENDPOINTS.md`, and `scripts/verify-provider-endpoints.mjs` all reference the retired `1017` model and/or hardcoded `nbiish--` host — established via `rg`.
 - `src/index.ts` reads `provider.baseUrl` on every chat/embedding request (`if (!provider || !provider.baseUrl)` fails closed cleanly), resolves `providerBaseUrl(summary)` for generic paths, and maps PQC bundle `MODAL_PROXY_TOKEN_ID` / `MODAL_PROXY_TOKEN_SECRET` only when bare env vars are populated — established from `src/index.ts:1384,4918,5100-5152,6791,7955`.
 - Local operator files outside git (`router-settings.json` gitignored, `~/.config/local-router/custom-providers.json`) still carry `modal-nbiish-ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct`, `modal-proxy::GLM-5.3-Flash*`, and retired `modal-glm` — established from `router-settings.json` and `~/.config/local-router/custom-providers.json`.

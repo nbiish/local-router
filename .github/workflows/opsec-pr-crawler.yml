@@ -1,0 +1,122 @@
+name: OpSec Past-PR Crawler & Rule Learner
+
+on:
+  schedule:
+    # Weekly Monday 04:23 UTC audit of newly merged PRs
+    - cron: '23 4 * * 1'
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Maximum PRs to crawl (1-200)'
+        required: false
+        default: '60'
+      incremental:
+        description: 'Crawl only PRs newer than data/opsec-crawl-state.json cursor'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: opsec-pr-crawler
+  cancel-in-progress: false
+
+jobs:
+  crawl-and-propose:
+    name: Crawl Past PRs & Propose Cleaning Rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Crawl past PRs and learn candidate OpSec rules
+        id: crawl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CRAWL_LIMIT: ${{ inputs.limit || '60' }}
+          CRAWL_INCREMENTAL: ${{ inputs.incremental != false && 'true' || 'false' }}
+        run: |
+          ARGS="--limit $CRAWL_LIMIT --propose-rules --out-md $RUNNER_TEMP/opsec-crawl.md --out-json $RUNNER_TEMP/opsec-crawl.json"
+          if [ "$CRAWL_INCREMENTAL" = "true" ]; then
+            ARGS="$ARGS --incremental"
+          fi
+          node scripts/opsec-crawl-prs.mjs $ARGS
+          if git diff --quiet config/opsec-rules.json; then
+            echo "rules_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "rules_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish redacted crawl report
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/opsec-crawl.md" ]; then
+            cat "$RUNNER_TEMP/opsec-crawl.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Validate proposed rules with OpSec self-tests (fail closed)
+        if: steps.crawl.outputs.rules_changed == 'true'
+        run: node --test tests/opsec-ci.test.mjs
+
+      - name: Open or update human-reviewed Draft PR for newly learned rules
+        if: steps.crawl.outputs.rules_changed == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { execFileSync } = require('node:child_process');
+            const fs = require('node:fs');
+            const path = require('node:path');
+
+            const branch = 'chore/opsec-crawler-rules';
+            execFileSync('git', ['config', 'user.name', 'github-actions[bot]']);
+            execFileSync('git', ['config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com']);
+            execFileSync('git', ['checkout', '-B', branch]);
+            execFileSync('git', ['add', 'config/opsec-rules.json', 'data/opsec-crawl-state.json']);
+            execFileSync('git', ['commit', '-m', 'chore(opsec): propose newly discovered PR privacy/security rules']);
+            execFileSync('git', ['push', '--force-with-lease', 'origin', branch]);
+
+            const reportPath = path.join(process.env.RUNNER_TEMP, 'opsec-crawl.md');
+            const body = fs.existsSync(reportPath)
+              ? fs.readFileSync(reportPath, 'utf8')
+              : 'Proposed new deterministic OpSec/privacy rules discovered from past PRs.';
+
+            const { data: existing } = await github.rest.pulls.list({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              head: `${context.repo.owner}:${branch}`,
+              base: 'main'
+            });
+
+            if (existing.length > 0) {
+              await github.rest.pulls.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: existing[0].number,
+                body
+              });
+            } else {
+              await github.rest.pulls.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: 'chore(opsec): newly learned PR privacy, OpSec & code-security rules',
+                head: branch,
+                base: 'main',
+                body,
+                draft: true
+              });
+            }

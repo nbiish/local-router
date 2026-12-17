@@ -2,10 +2,10 @@ name: Security Audit
 
 on:
   pull_request:
+    branches: [main]
   push:
     branches:
       - main
-      - develop
   schedule:
     - cron: '0 6 * * *'
   workflow_dispatch:
@@ -13,10 +13,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: security-audit-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   audit:
+    name: Dependency & Secret Scan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
 
     steps:
       - name: Checkout repository
@@ -27,7 +35,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
           cache: 'npm'
 
       - name: Install dependencies
@@ -36,9 +44,73 @@ jobs:
       - name: npm audit (high severity)
         run: npm audit --audit-level=high
 
-      - name: Secret scan (gitleaks)
+      - name: Secret scan (gitleaks + .gitleaks.toml)
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_ENABLE_COMMENTS: true
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
+  opsec-privacy-gate:
+    name: OpSec, Privacy & Code Security Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Verify OpSec engine self-tests
+        run: node --test tests/opsec-ci.test.mjs
+
+      - name: Capture PR metadata safely (no shell interpolation)
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const pr = context.payload.pull_request || {};
+            const outPath = path.join(process.env.RUNNER_TEMP, 'pr-meta.json');
+            fs.writeFileSync(outPath, JSON.stringify({
+              title: String(pr.title || ''),
+              body: String(pr.body || ''),
+              comments: []
+            }), 'utf8');
+
+      - name: Run fail-closed OpSec PR diff & metadata gate
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node scripts/opsec-gate.mjs \
+            --pr \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --pr-meta-file "$RUNNER_TEMP/pr-meta.json" \
+            --out-md "$RUNNER_TEMP/opsec-summary.md"
+
+      - name: Run full-repo OpSec & CI-hardening gate
+        if: github.event_name != 'pull_request'
+        run: |
+          node scripts/opsec-gate.mjs \
+            --full \
+            --out-md "$RUNNER_TEMP/opsec-summary.md"
+
+      - name: Publish redacted OpSec summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/opsec-summary.md" ]; then
+            cat "$RUNNER_TEMP/opsec-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -4,7 +4,11 @@ CI workflows for continuous improvement and validation.
 
 ## Purpose
 
-- `cip-daily.yml`, `crx-validate.yml` run model/catalog checks.
+- `ci.yml` runs multi-OS build, tests, English-only gate, and `opsec-gate.mjs --full`.
+- `security-audit.yml` runs `npm audit --audit-level=high`, `gitleaks` (with `.gitleaks.toml`), and the fail-closed `opsec-privacy-gate` on every PR diff + PR metadata.
+- `opsec-pr-crawler.yml` crawls past/newly-merged PRs (`scripts/opsec-crawl-prs.mjs`), emits redacted exposure summaries, and opens a human-reviewed Draft PR when new rules are discovered.
+- `cip-daily.yml` runs daily CIP research checks.
+- `desktop-release.yml` and `promote-website-release.yml` build, sign, verify, and promote releases.
 
 ## Ownership
 

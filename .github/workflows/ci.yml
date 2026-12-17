@@ -7,6 +7,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -43,6 +46,9 @@ jobs:
 
       - name: Verify English-only contract and text integrity
         run: node scripts/check-english-only.mjs
+
+      - name: Verify OpSec, privacy, and CI-hardening baseline
+        run: node scripts/opsec-gate.mjs --full
 
       - name: Run Test Suite
         run: npm test

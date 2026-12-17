@@ -1,0 +1,744 @@
+{
+  "schema": "local-router/opsec-baseline/v1",
+  "generatedAt": "2026-12-16T16:54:53.653Z",
+  "entries": [
+    {
+      "fingerprint": "sha256:9cebe7b6a08928145605d0a6",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/ainish-deploy.json",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:f7e2b987bb99f8cc5850c197",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-09-02-0000-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:f08be73b047cbcf6dabb6784",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-09-03-0000-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:147db39b76788174a7ef604b",
+      "ruleId": "opsec-personal-email",
+      "filePath": ".agents/comms/2026-09-04-0000-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:973990883ebd2da061c772cd",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-09-18-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c3e397e2e391523020f46163",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-09-18-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:5231dd2e6b8aa7fcd56b0a84",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-09-19-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:5ad7b5238b1217990badddfd",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-09-19-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:63f67f834ad2c22d051b34cb",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-10-29-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:9808b6f681e2294a062cfe6a",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-11-12-team.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:6b45d59d66926f4b52159f58",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-11-14-team.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:be487a5896671df8aa09d962",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-11-18-team.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:5cedc424adae71d9dda6df34",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-11-20-team.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:d63c9777fe205f3e9e642a3a",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-11-22-team.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:66c2e6af07642122949337fe",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-11-23-team.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:8d711c5d998059589b259e50",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/comms/2026-11-24-team.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b455f3b6e5699b104e6185ec",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/memories/2026-10-digest.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:bc0d6575df7910c31ec3c06d",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/memories/exports/engram.json",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:a96862201744f398ba208cd0",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/memories/MEMORY.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:902f4f8dcfe3df7b97b1c80f",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-12-dual-toggles-and-model-identity.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:f8659b3435791a54b55ffd97",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-12-fallback-logic-corrections.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:920f6373acdc87b85c32a953",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-12-max-caching-everywhere.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:ee862f259f692ed95c1fee24",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-12-pi-hermes-ollama-default.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:fcea66914d7f2a95701f32f5",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-12-provider-migrations-catalog-federation.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b692db2a234d49c0644d4932",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-14-21-tooling-hardening.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:4a046446b9b682496e8951e5",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-18-09-decision-engine-choice.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:99499cf9350f56b091688eff",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-18-10-failure-classification-routing.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:13557aa18b0469e9e16ff5ad",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-18-11-usage-window-and-failure-rate.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:716b349fce3c094072190235",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-20-13-nebius-region-and-modal-endpoint.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:e5b657fc3eed08dba02952a9",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": ".agents/plans/2026-11-20-13-nebius-region-and-modal-endpoint.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:7c0c1b42332b47ce0bbdf8a4",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-20-16-fallback-tooling-audit.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:551babc949f5dc3fdbfddbb6",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-20-17-machine-sync-local-router.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:0731a214e39561c7cfda0023",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-20-22-anthropic-codex-wire.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:2f2e2034505c96a793489413",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-20-23-unattended-durability.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:21a11f6b0bb514f8982b5afa",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-21-00-local-router-sync.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:23ba85c454f587dbb6bd58d1",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-21-10-chain-never-interrupts.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:256bbf65f807f41fa8aa9ec8",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-22-19-tray-icon-tooling.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b20073bb3d8fd888384f86a7",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-23-01-portable-fallback-and-updates.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:005281e64196fd508128c989",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-23-17-app-dnd-and-streaming.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:7e5338309763928ef6f06ce0",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-24-21-hermes-pi-harness.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:d849732c83bb706ca5136f50",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-25-12-inbound-access-control.plan.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:6d4e1247c9c0d6222ee4da33",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-25-13-glm54-context-and-providers-doc.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:7960aca1ffb5d70ef06e8314",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-25-14-website-release-promotion.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:490591693e45f85670e48c00",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-25-15-self-healing-fallback.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:e6a1ff971642f85e187fa23d",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-26-17-release-promotion-chain.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:48e75effcefe1c3dd77013e1",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-26-19-fallback-min-limits.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b060af213e4d976f4d3b9c5b",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-26-21-fallback-capability-skips.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:a5cc459e84f7de6bbba4e143",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-27-04-pqc-app-lock.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b6df6d32fe635f003ba2c126",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-27-20-internal-pqc-bridge-key.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:95998658d97f54c520ee8765",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-27-23-pqc-cloudflared-bridge.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:6086218efc8179e05763a81a",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-28-01-managed-inference-bridge-sync.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:bf566d457f912f8fcdb63364",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-28-14-account-profile-settings-page.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:31b687b1d9e7d1a9af60d9a7",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-11-28-15-account-connections-and-relink.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:673a39c68d044a1395ac15ac",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-12-15-17-providers-cross-search-live-refresh.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:27e03c825d210392226719a0",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-12-15-21-docs-wrapup-providers-search.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:51578027c7818ff0338ac6fe",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-12-16-00-sidebar-update-and-theme-switch.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:781eeb3e2b05e1c4054d7189",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-12-16-01-cli-gui-updater-and-release.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:3e2917298fc6b550fe9efeda",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/plans/2026-12-16-04-docs-wrapup-v126.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b6a24d87df7812c62663ae32",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/.ainish-source",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:fa4b313785c9b3e59ab02297",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/references/agent-integration.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c4deed35b5bc0070a9deb3dc",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/references/audit-log.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:d06832177f2d6be192b236ec",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/references/cross-repo-key-sharing.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:2a3b6c9616d2e8169d3da327",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/references/mcp-tool-surface.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:a9f0217c833483aa53dc37e3",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/references/pqc-secrets-cli.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:fba754854447d38de9de2713",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/references/rotation-procedure.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:29ef38a2a641ab4d07d65da9",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/scripts/test_decrypt.py",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b848aa79c32ea5f5e7020230",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/skills/pqc-secrets/SKILL.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:5d2f4a5f2c62e54bb2338aa6",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/suggestions/2026-09-19-suggestions.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:dcd6d95ac41c1f0c6ea535ca",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-10-29-task.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:6a1432515f62e99acb8c9aee",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-22-19-tray-icon-tooling.task.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c82dd1e83dff35731284aa7a",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-23-17-app-dnd-and-streaming.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:ca0f54cfde1f284b38300f26",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-24-21-hermes-pi-harness.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:964ffeedc184d2f3e7bc046c",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-25-13-glm54-context-and-providers-doc.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:40c8d2f1055811aebe9d99d5",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-26-17-release-promotion-chain.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:290e8c0b1c75eab56b4a3d31",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-26-19-fallback-min-limits.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:8ee25f3379dddf4cb7be55b3",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-26-21-fallback-capability-skips.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:ce1bdd01f828ba4993b24f54",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-27-04-pqc-app-lock.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:2ee5a75fd4a6f55515c9a4d5",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-27-20-internal-pqc-bridge-key.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:15a59b6404d3b3771cda6a74",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-27-23-pqc-cloudflared-bridge.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c3657fe78d9cca4291484906",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-28-01-managed-inference-bridge-sync.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:5de6e2306f55250274060404",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/2026-11-28-14-account-profile-settings-page.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:b57ff0de1f6ce6a62ad2c829",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-05-27.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:088e12588ec63991e0e7ea3c",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": ".agents/tasks/TASK.2026-08-17.modal-kimi-k3.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:04eee36dabd5749055766924",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-09-03.agents-fleet-toolcalls.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:4819b354442ad55d71158bab",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-09-03.fleet-skill-masters.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:018b86afb4e52b4f42ffb962",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-09-03.responses-usage-token-details.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:ef83baf0d57a5d35f20f303e",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-09-03.routing-context-multimodal-fallback.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:afe2a4a03f6ce712e64022f4",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-09-18.pqc-keys-investigation.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:e1bf54247a471c7d62484314",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-09-18.pqc-keys-investigation.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:5bd2a053fdd7f337d02380bf",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-10.repo-local-config.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c6e0ef7e98344f2a0a1f6aa7",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-10.repo-local-config.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:e1c4a8d63cdb13d11b2149c6",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-10.repo-local-config.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:2340eb37f692f7137308ea63",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-12.dual-toggles-model-identity.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:0c56b15b0418a0e621396bec",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-12.fallback-logic-corrections.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:d85a658df7ebb8008c2721b3",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-12.max-caching-everywhere.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:654b44ea9d91fc872aa5aa5e",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-12.pi-hermes-ollama-defaults.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:1bf13d4df470395c28f0ffe9",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-12.provider-migrations-catalog-federation.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:35fc04a0b8ef16d0e0058619",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-12.trajectory-traces.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:d9727e1bcf96d80c955beb9e",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-14-21-tooling-hardening.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:1c8e5dd0e941d375876e4aec",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-14-22-tooling-hardening-execution.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:9a188bba65eca0408d02b406",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-18-09-decision-engine-choice.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:598513be9dd81f926dc78fe3",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-18-10-failure-classification-routing.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:dad45e3b10619d4462f8e472",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-18-11-usage-window-and-failure-rate.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:745885ba4808f1c8b60000d5",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-20-13-nebius-region-and-modal-endpoint.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:5279cf195a3a54ba84b7bc90",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-20-16-fallback-tooling-audit.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:3ff3ac0a0e36f957dd4aa1c0",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-20-22-anthropic-codex-wire.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:f72b79345bddf030c8d68b20",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-20-23-unattended-durability.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:ee6661ca5a9f58007d9b3c24",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-21-10-chain-never-interrupts.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c479aff5129057898ef2d4b4",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.2026-11-25-12-inbound-access-control.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c9301f088a1797df89fec646",
+      "ruleId": "opsec-local-filesystem-path",
+      "filePath": ".agents/tasks/TASK.zai-code-plan.6775e9f402a74f66a9f757f432a9071d.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:0968ac6c979cf8d9791ffcf2",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "docs/caching/modal-proxy.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:19a4db0b8a0ea4b03743b163",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "docs/caching/modal-proxy.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:c3fe5f8a8d420cc6d9223b28",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "docs/caching/modal-proxy.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:7c7d23114a63f3e63ac127f3",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "docs/providers.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:eaf84b080d8e4b2798dd3781",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "docs/usage/modal.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:66b316cbdbd4b3369c0f4efd",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "llms.txt",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:52a9bb30b35c7f452879e2ec",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "PROVIDER_ENDPOINTS.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:7ed1c666904f66f22b7860c2",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "PROVIDER_ENDPOINTS.md",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:6d31bdc7e28fca9018b15850",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "scripts/verify-provider-endpoints.mjs",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:ef294c7ed7215f0300db434a",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "src/provider-model-registries.ts",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:6c7f29b8a11961db27fd416a",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "src/provider-pricing.ts",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:72be72cc98c69f2e15b217a4",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "src/provider-registry.ts",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    },
+    {
+      "fingerprint": "sha256:0c339ce17a533f82ba6786ee",
+      "ruleId": "opsec-personal-modal-endpoint",
+      "filePath": "src/providers/modal-proxy.ts",
+      "note": "acknowledged legacy entry (hashed only — ratchet down with npm run opsec:clean)"
+    }
+  ]
+}
