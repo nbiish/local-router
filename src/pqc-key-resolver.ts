@@ -106,8 +106,71 @@ export function resolveProvidersForKey<T extends ProviderKeySummary>(fullName: s
   );
 }
 
+export type AuxiliaryBundleKeyInfo = {
+  kind: 'modal-proxy' | 'inbound-access' | 'vault-bootstrap' | 'external-tool' | 'legacy-alias';
+  target: string;
+  note: string;
+};
+
+const MODAL_PROXY_AUX_NAMES = new Set([
+  'MODAL_PROXY_TOKEN_ID',
+  'MODAL_PROXY_TOKEN_SECRET',
+  'MODAL_PROXY_ENDPOINT',
+  'MODAL_PROXY_URL',
+  'MODAL_SESSION_ID'
+]);
+
+/**
+ * Classify recognized non-provider keys stored in the shared machine PQC bundle
+ * (Modal proxy token pair/endpoint, vault bootstrap mirror, inbound access key,
+ * legacy pioneer alias, and external ainish-coder keys) so diagnostics never
+ * mislabel them as typos or suggest the wrong provider key name.
+ */
+export function classifyAuxiliaryBundleKey(fullName: string): AuxiliaryBundleKeyInfo | null {
+  const normalized = String(fullName || '').trim().toUpperCase();
+  if (!normalized) return null;
+  if (isInboundAccessKeyName(normalized)) {
+    return {
+      kind: 'inbound-access',
+      target: 'inbound-auth',
+      note: 'Inbound remote bridge access key'
+    };
+  }
+  const stripped = stripToolPrefix(normalized);
+  if (MODAL_PROXY_AUX_NAMES.has(stripped)) {
+    return {
+      kind: 'modal-proxy',
+      target: 'modal-proxy',
+      note: 'Modal Shared Endpoint configuration / proxy token'
+    };
+  }
+  if (stripped === 'VAULT_PASSPHRASE') {
+    return {
+      kind: 'vault-bootstrap',
+      target: 'pqc-secrets',
+      note: 'Prompt-free vault.pqc bootstrap mirror'
+    };
+  }
+  if (stripped === 'PIONEER_API_KEY' || stripped === 'PIONEER') {
+    return {
+      kind: 'legacy-alias',
+      target: 'fastino',
+      note: 'Legacy pioneer alias (migrated to LOCALROUTER_FASTINO_API_KEY)'
+    };
+  }
+  if (normalized.startsWith('AINISHCODER_') || normalized.startsWith('AINISH_')) {
+    return {
+      kind: 'external-tool',
+      target: 'ainish-coder',
+      note: 'Owned by ainish-coder in the shared machine store'
+    };
+  }
+  return null;
+}
+
 /** Human-readable hint for an unmapped bundle entry (names only, no values). */
 export function suggestKeyName(fullName: string, summaries: ProviderKeySummary[]): string | null {
+  if (classifyAuxiliaryBundleKey(fullName)) return null;
   const bare = stripToolPrefix(fullName)
     .replace(/_(API_KEY|KEY|TOKEN)$/, '')
     .replace(/_/g, '');

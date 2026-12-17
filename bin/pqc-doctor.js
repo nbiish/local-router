@@ -67,11 +67,16 @@ function providerSummaries(registry) {
 }
 
 function pqcBin() {
-  const candidates = [
-    path.join(root, 'bin', 'pqc-secrets.cmd'),
-    path.join(root, 'bin', 'pqc-secrets.exe'),
-    path.join(root, 'bin', 'pqc-secrets')
-  ];
+  const candidates = process.platform === 'win32'
+    ? [
+      path.join(root, 'bin', 'pqc-secrets.cmd'),
+      path.join(root, 'bin', 'pqc-secrets.exe'),
+      path.join(root, 'bin', 'pqc-secrets')
+    ]
+    : [
+      path.join(root, 'bin', 'pqc-secrets'),
+      path.join(root, 'bin', 'pqc-secrets.cmd')
+    ];
   return candidates.find((candidate) => fs.existsSync(candidate)) || null;
 }
 
@@ -150,6 +155,33 @@ async function serverReport(baseUrl) {
   }
 }
 
+function inspectVaultHealth(dir, bin) {
+  const vaultPath = path.join(dir, 'vault.pqc');
+  if (!fs.existsSync(vaultPath)) {
+    return { present: false, status: 'none (keychain/file store)', audit: null };
+  }
+  const env = { ...process.env, PQC_CONFIG_DIR: dir };
+  let statusLine = 'present';
+  let auditLine = null;
+  try {
+    const rawStatus = execFileSync(bin, ['vault', 'status'], { encoding: 'utf8', env, timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+    const sessionMatch = rawStatus.match(/session:\s*(.+)/);
+    const kemMatch = rawStatus.match(/kem-fp:\s*(.+)/);
+    statusLine = [kemMatch ? `kem=${kemMatch[1].trim()}` : null, sessionMatch ? `session=${sessionMatch[1].trim()}` : null]
+      .filter(Boolean)
+      .join(', ') || 'present';
+  } catch {
+    statusLine = 'present (native vault CLI unavailable on this host)';
+  }
+  try {
+    const rawAudit = execFileSync(bin, ['vault', 'audit-verify'], { encoding: 'utf8', env, timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
+    auditLine = String(rawAudit || '').trim().split(/\r?\n/)[0] || null;
+  } catch {
+    auditLine = null;
+  }
+  return { present: true, status: statusLine, audit: auditLine };
+}
+
 function localReport(options, modules) {
   const summaries = providerSummaries(modules.registry);
   const bin = pqcBin();
@@ -159,24 +191,33 @@ function localReport(options, modules) {
   for (const dir of storeDirs(options)) {
     const bundlePath = path.join(dir, 'secrets.bundle.json');
     if (!fs.existsSync(bundlePath)) continue;
+    const vault = inspectVaultHealth(dir, bin);
     let names = [];
     try {
       names = listSecretNames(dir, bin);
     } catch (error) {
-      stores.push({ dir, bundlePath, exists: true, error: error.message, secretNames: [], mapped: [], unmapped: [] });
+      stores.push({ dir, bundlePath, exists: true, vault, error: error.message, secretNames: [], mapped: [], auxiliary: [], unmapped: [] });
       continue;
     }
     const mapped = [];
+    const auxiliary = [];
     const unmapped = [];
     for (const name of names) {
       const providers = modules.resolver.resolveProvidersForKey(name, summaries);
       if (providers.length > 0) {
         mapped.push({ name, providers: providers.map((provider) => provider.name) });
       } else {
-        unmapped.push({ name, suggestion: modules.resolver.suggestKeyName(name, summaries) });
+        const aux = typeof modules.resolver.classifyAuxiliaryBundleKey === 'function'
+          ? modules.resolver.classifyAuxiliaryBundleKey(name)
+          : null;
+        if (aux) {
+          auxiliary.push({ name, ...aux });
+        } else {
+          unmapped.push({ name, suggestion: modules.resolver.suggestKeyName(name, summaries) });
+        }
       }
     }
-    stores.push({ dir, bundlePath, exists: true, secretNames: names, mapped, unmapped });
+    stores.push({ dir, bundlePath, exists: true, vault, secretNames: names, mapped, auxiliary, unmapped });
   }
   return { stores, summaries };
 }
@@ -214,25 +255,55 @@ async function main() {
     console.log(`PQC key doctor (${report.mode}) — ${report.stores.length} store(s)`);
     for (const store of report.stores) {
       console.log(`\nStore ${store.dir}`);
+      const vault = store.vault || (pqcBin() ? inspectVaultHealth(store.dir, pqcBin()) : null);
+      if (vault) {
+        console.log(`  VAULT ${vault.status}`);
+        if (vault.audit) console.log(`  AUDIT ${vault.audit}`);
+      }
       if (store.error) console.log(`  ERROR ${store.error}`);
       for (const entry of store.mapped || []) {
         console.log(`  OK    ${entry.name}  ->  ${entry.providers.join(', ')}`);
       }
+      for (const entry of store.auxiliary || []) {
+        const tag = entry.kind === 'external-tool' ? 'EXT  ' : 'AUX  ';
+        console.log(`  ${tag} ${entry.name}  ->  ${entry.target} (${entry.note})`);
+      }
+      // Also classify legacy server responses that do not yet separate auxiliary keys
+      const trulyUnmapped = [];
       for (const entry of store.unmapped || []) {
-        console.log(`  UNMAPPED  ${entry.name}${entry.suggestion ? `  did you mean ${entry.suggestion}?` : '  (no provider name match)'}`);
+        const aux = typeof modules.resolver.classifyAuxiliaryBundleKey === 'function'
+          ? modules.resolver.classifyAuxiliaryBundleKey(entry.name)
+          : null;
+        if (aux) {
+          const tag = aux.kind === 'external-tool' ? 'EXT  ' : 'AUX  ';
+          console.log(`  ${tag} ${entry.name}  ->  ${aux.target} (${aux.note})`);
+        } else {
+          trulyUnmapped.push(entry);
+          console.log(`  UNMAPPED  ${entry.name}${entry.suggestion ? `  did you mean ${entry.suggestion}?` : '  (no provider name match)'}`);
+        }
+      }
+      store._trulyUnmappedCount = trulyUnmapped.length;
+      const hasModalEndpoint = (store.secretNames || []).some((n) =>
+        /^(?:LOCALROUTER_)?MODAL_PROXY_(?:ENDPOINT|URL)$/.test(n)
+      ) || Boolean(process.env.MODAL_PROXY_ENDPOINT || process.env.LOCALROUTER_MODAL_PROXY_ENDPOINT);
+      if (!hasModalEndpoint) {
+        console.log('  HINT  MODAL_PROXY_ENDPOINT is not set (modal-proxy stays fail-closed until you set your own *.modal.direct/v1 URL)');
       }
       if ((store.secretNames || []).length === 0) console.log('  (no secrets)');
     }
     if (Array.isArray(report.loadedProviders)) {
       console.log(`\nRouter loaded keys for: ${report.loadedProviders.map((entry) => entry.provider).join(', ') || '(none)'}`);
     }
-    const unmappedCount = report.stores.reduce((sum, store) => sum + (store.unmapped || []).length, 0);
+    const unmappedCount = report.stores.reduce(
+      (sum, store) => sum + (typeof store._trulyUnmappedCount === 'number' ? store._trulyUnmappedCount : (store.unmapped || []).length),
+      0
+    );
     console.log(unmappedCount > 0
       ? `\nVerdict: ${unmappedCount} secret name(s) map to no provider. Repack with the suggested LOCALROUTER_<PROVIDER_API_KEY> name.`
-      : '\nVerdict: every secret name maps to a provider. If the UI still shows no key, restart the router or POST /api/pqc/resync.');
+      : '\nVerdict: every secret name is accounted for (providers + recognized auxiliary/external keys). If the UI still shows no key, restart the router or POST /api/pqc/resync.');
   }
 
-  const unmapped = report.stores.some((store) => (store.unmapped || []).length > 0);
+  const unmapped = report.stores.some((store) => (typeof store._trulyUnmappedCount === 'number' ? store._trulyUnmappedCount : (store.unmapped || []).length) > 0);
   return options.strict && unmapped ? 1 : 0;
 }
 

@@ -111,6 +111,7 @@ import {
 } from './inbound-auth';
 import { deriveMachineBridgeAccessKey } from './pqc-entitlement';
 import {
+  classifyAuxiliaryBundleKey,
   isInboundAccessKeyName,
   providerKeyAliases,
   resolveProvidersForKey,
@@ -5288,12 +5289,20 @@ export type PqcSecretMapping = {
   suggestion?: string | null;
 };
 
+export type PqcAuxiliaryKey = {
+  name: string;
+  kind: string;
+  target: string;
+  note: string;
+};
+
 export type PqcStoreReport = {
   dir: string;
   bundlePath: string;
   exists: boolean;
   secretNames: string[];
   mapped: PqcSecretMapping[];
+  auxiliary?: PqcAuxiliaryKey[];
   unmapped: PqcSecretMapping[];
   error?: string;
 };
@@ -5329,6 +5338,7 @@ export function pqcStatusReport(): {
       exists: fs.existsSync(bundlePath),
       secretNames: [],
       mapped: [],
+      auxiliary: [],
       unmapped: []
     };
     if (report.exists) {
@@ -5348,8 +5358,13 @@ export function pqcStatusReport(): {
           if (providers.length > 0) {
             report.mapped.push(mapping);
           } else {
-            mapping.suggestion = suggestKeyName(name, summaries);
-            report.unmapped.push(mapping);
+            const aux = classifyAuxiliaryBundleKey(name);
+            if (aux) {
+              report.auxiliary?.push({ name, ...aux });
+            } else {
+              mapping.suggestion = suggestKeyName(name, summaries);
+              report.unmapped.push(mapping);
+            }
           }
         }
       } catch (error: any) {

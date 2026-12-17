@@ -284,5 +284,103 @@ class VaultFileShape(SandboxedTestCase):
         self.assertIn("dsa_pub_b64", header["identity"])
 
 
+@unittest.skipUnless(
+    sys.platform == "darwin" and platform.machine() == "arm64" and RUST_BIN.is_file(),
+    "darwin/arm64 + staged Rust binary required",
+)
+class VaultRekeyParity(SandboxedTestCase):
+    """vault-rekey must rotate passphrase while keeping Rust + Python identity & audit chain valid."""
+
+    def test_vault_rekey_roundtrip_rust_and_python_plus_no_mirror(self):
+        import json
+
+        rekey_dir = Path(tempfile.mkdtemp(prefix="pqc-vtest-rekey-"))
+        self.addCleanup(shutil.rmtree, rekey_dir, True)
+        old_pw = "synthetic-rekey-old-passphrase-1"
+        new_pw = "synthetic-rekey-new-passphrase-2"
+        third_pw = "synthetic-rekey-third-passphrase-3"
+
+        base_env = {
+            **os.environ,
+            "PQC_CONFIG_DIR": str(rekey_dir),
+            "PQC_USE_KEYCHAIN": "false",
+            "PQC_KEYCHAIN_ACCOUNT": "pqc-secrets-vtest-rekey",
+            "PQC_VAULT_TEST_KDF_LIGHT": "1",
+        }
+
+        def run_rust(pw, *args):
+            return subprocess.run(
+                [str(RUST_BIN), *args],
+                capture_output=True,
+                text=True,
+                env={**base_env, "PQC_VAULT_PASSPHRASE": pw},
+                timeout=60,
+            )
+
+        def run_py(pw, *args, extra_env=None, stdin_text=None):
+            env = {**base_env, "PQC_VAULT_PASSPHRASE": pw}
+            if extra_env:
+                env.update(extra_env)
+            return subprocess.run(
+                ["uv", "run", "--script", str(ENGINE_PATH), *args],
+                input=stdin_text,
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=240,
+            )
+
+        # 1. Init vault via Rust + export-identity + pack bundle with VAULT_PASSPHRASE mirror
+        self.assertEqual(run_rust(old_pw, "vault", "init").returncode, 0)
+        self.assertEqual(
+            run_rust(old_pw, "vault", "export-identity", "--pub-out", str(rekey_dir / "recipient.pub")).returncode,
+            0,
+        )
+        before_vault = json.loads((rekey_dir / "vault.pqc").read_text())
+        pack_in = f"VTEST_REKEY_KEY=rekey-value-ok\nVAULT_PASSPHRASE={old_pw}\n"
+        self.assertEqual(run_py(old_pw, "pack", stdin_text=pack_in).returncode, 0)
+
+        # 2. Rekey to new_pw (default: sync VAULT_PASSPHRASE mirror)
+        rekey = run_py(old_pw, "vault-rekey", extra_env={"PQC_VAULT_NEW_PASSPHRASE": new_pw})
+        self.assertEqual(rekey.returncode, 0, rekey.stderr)
+        self.assertNotIn(old_pw, rekey.stdout + rekey.stderr)
+        self.assertNotIn(new_pw, rekey.stdout + rekey.stderr)
+
+        after_vault = json.loads((rekey_dir / "vault.pqc").read_text())
+        self.assertEqual(after_vault["identity"], before_vault["identity"])
+        self.assertNotEqual(after_vault["kdf"]["salt_b64"], before_vault["kdf"]["salt_b64"])
+        self.assertEqual((rekey_dir / "vault.pqc").stat().st_mode & 0o777, 0o600)
+
+        # 3. Old passphrase must FAIL on both Rust and Python
+        self.assertNotEqual(run_rust(old_pw, "vault", "unlock", "--no-cache").returncode, 0)
+        self.assertNotEqual(run_py(old_pw, "export").returncode, 0)
+
+        # 4. New passphrase must SUCCEED on Rust (unlock + sign + verify + audit-verify) and Python (export + set)
+        self.assertEqual(run_rust(new_pw, "vault", "unlock", "--no-cache").returncode, 0)
+        probe_file = rekey_dir / "probe.txt"
+        probe_file.write_text("signed-after-rekey\n", encoding="utf-8")
+        sign = run_rust(new_pw, "vault", "sign", str(probe_file))
+        self.assertEqual(sign.returncode, 0, sign.stderr)
+        verify = run_rust(new_pw, "vault", "verify", str(probe_file))
+        self.assertEqual(verify.returncode, 0, verify.stderr)
+        audit = run_rust(new_pw, "vault", "audit-verify")
+        self.assertEqual(audit.returncode, 0, audit.stderr)
+
+        py_exp = run_py(new_pw, "export")
+        self.assertEqual(py_exp.returncode, 0, py_exp.stderr)
+        self.assertIn("VTEST_REKEY_KEY='rekey-value-ok'", py_exp.stdout)
+        self.assertIn(f"VAULT_PASSPHRASE='{new_pw}'", py_exp.stdout)
+
+        # 5. Rekey with --no-mirror removes VAULT_PASSPHRASE mirror while keeping secrets intact
+        rekey2 = run_py(new_pw, "vault-rekey", "--no-mirror", extra_env={"PQC_VAULT_NEW_PASSPHRASE": third_pw})
+        self.assertEqual(rekey2.returncode, 0, rekey2.stderr)
+        self.assertEqual(run_rust(third_pw, "vault", "unlock", "--no-cache").returncode, 0)
+        listed = run_py(third_pw, "list", "--json")
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        names = json.loads(listed.stdout)["names"]
+        self.assertIn("VTEST_REKEY_KEY", names)
+        self.assertNotIn("VAULT_PASSPHRASE", names)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
