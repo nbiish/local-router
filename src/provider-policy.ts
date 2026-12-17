@@ -361,13 +361,13 @@ export const PROVIDER_POLICIES: Record<string, ProviderPolicy> = {
   },
 
   'modal-proxy': {
-    // The deployment now serves deepseek-ai/DeepSeek-V4.1-Flash-1017, which the
-    // `deepseek` family override below already maps to reasoning_effort. The
-    // provider row keeps the conservative boolean row as the fallback for any
-    // other family the operator deploys here later; the family override wins for
-    // DeepSeek, which is the only model this endpoint serves today.
-    reasoning: booleanThinking('llms.txt §Thinking; own DeepSeek-V4.1-Flash-1017 vLLM deployment — the deepseek family override supplies reasoning_effort for the served model [INFERENCE]'),
-    caching: implicitCache('docs/caching/modal-proxy.txt — vLLM APC on a private deployment; Modal-Session-ID keeps requests on one replica', {
+    // Template row for a user's own Modal Shared Endpoint (example model:
+    // deepseek-ai/DeepSeek-V4.1-Flash-1214), which the `deepseek` family
+    // override below maps to `reasoning_effort` (`high` etc.). The provider
+    // row keeps the conservative boolean fallback for any non-DeepSeek model
+    // a user deploys on their own Modal endpoint.
+    reasoning: booleanThinking('llms.txt §Thinking; user-configured Modal Shared Endpoint (DeepSeek-V4.1-Flash-1214 example) — the deepseek family override supplies reasoning_effort for DeepSeek models [INFERENCE]'),
+    caching: implicitCache('docs/caching/modal-proxy.txt — vLLM APC on a user-owned Modal endpoint; Modal-Session-ID keeps requests on one replica', {
       stickyKey: 'prompt_cache_key'
     })
   },

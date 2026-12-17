@@ -38,13 +38,13 @@ export const PROVIDER_REGISTRY: readonly ProviderRegistryEntry[] = [
     name: 'modal',
     endpoint: 'https://inference.us-west.modal.direct/v1',
     keyEnvVar: 'MODAL_API_KEY',
-    note: 'Modal inference gateway (shared endpoints; models are routed on the `model` field). The former api.us-west-2.modal.direct host answers 404 route not found (measured 2026-11-20)'
+    note: 'Modal inference gateway (generic gateway; models are routed on the `model` field using an `ak-`/`as-` API token). For your own workspace-specific Modal Shared Endpoint, configure `modal-proxy` with `MODAL_PROXY_ENDPOINT` + `MODAL_PROXY_TOKEN_ID`/`MODAL_PROXY_TOKEN_SECRET` (or add a Custom Provider).'
   },
   {
     name: 'modal-proxy',
-    endpoint: 'https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1',
+    endpoint: 'https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1',
     keyEnvVar: 'MODAL_PROXY_API_KEY',
-    note: 'Nbiish DeepSeek-V4.1-Flash-1017 own deployment; `wk-` proxy-token authorisation (MODAL_PROXY_TOKEN_ID.MODAL_PROXY_TOKEN_SECRET)'
+    note: 'User-configured Modal Shared Endpoint template (DeepSeek-V4.1-Flash-1214 example). Create your own endpoint on Modal, set MODAL_PROXY_ENDPOINT to your unique *.modal.direct/v1 URL, and authenticate with `wk-`/`ws-` proxy tokens (MODAL_PROXY_TOKEN_ID.MODAL_PROXY_TOKEN_SECRET) or MODAL_PROXY_API_KEY.'
   },
   { name: 'openrouter', endpoint: 'https://openrouter.ai/api/v1', keyEnvVar: 'OPENROUTER_API_KEY' },
   {

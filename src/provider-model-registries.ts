@@ -583,11 +583,11 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     { id: 'zai-org/GLM-5.1-FP8', contextLength: 200000, outputTokens: 128000, supportsTools: true, tier: 'paid', note: 'Chat-proven; ~$0.5/$1 per 1M; unverified 2026-11-20 (host moved to inference gateway)' },
   ],
   'modal-proxy': [
-    // One own deployment, one model. The Modal docs' endpoint-integration
-    // pattern also accepts the Endpoint hostname as the `model` value, so both
-    // spellings are registered; the proxy token pair is the only credential.
-    { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', contextLength: 1048576, outputTokens: 384000, supportsTools: true, supportsImages: true, supportsReasoning: true, tier: 'paid', note: 'Nbiish DeepSeek-V4.1-Flash-1017 own deployment (compute-billed) — id taken from the operator-verified request body 2026-11-20' },
-    { id: 'nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct', contextLength: 1048576, outputTokens: 384000, supportsTools: true, supportsImages: true, supportsReasoning: true, tier: 'paid', note: 'Same deployment addressed by Endpoint hostname (modal.com/docs/guide/endpoint-integrations)' },
+    // Template catalog for a user's own Modal Shared Endpoint (example:
+    // DeepSeek-V4.1-Flash-1214). Releases never hardcode a personal workspace
+    // hostname; configure MODAL_PROXY_ENDPOINT with your unique *.modal.direct/v1
+    // URL and authenticate with MODAL_PROXY_TOKEN_ID.MODAL_PROXY_TOKEN_SECRET.
+    { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', contextLength: 1048576, outputTokens: 384000, supportsTools: true, supportsImages: true, supportsReasoning: true, tier: 'paid', note: 'User-configured Modal Shared Endpoint example (DeepSeek-V4.1-Flash-1214; set MODAL_PROXY_ENDPOINT + proxy tokens)' },
   ],
   'moonshot': [
     { id: 'kimi-k3', contextLength: 1048576, outputTokens: 131072, supportsTools: true, supportsImages: true, tier: 'paid', note: '$0.30 cache-hit / $3 cache-miss / $15 out per 1M' },
