@@ -1,0 +1,6 @@
+# Memory — 2026-12-16 (PR CI OpSec/Privacy/Code-Security Upgrade & Past-PR Crawler)
+
+- `config/opsec-rules.json` is the single deterministic rulebook governing secrets, privacy/opsec, code security, and CI workflow hardening, enforced fail-closed by `scripts/opsec-gate.mjs` (`npm run opsec:check`) in both `security-audit.yml` (`opsec-privacy-gate` on PR diffs + PR metadata) and `ci.yml` (`--full`).
+- `config/opsec-baseline.json` stores SHA-256 fingerprints only (never raw matched values) for acknowledged legacy non-critical findings so historical exposure ratchets strictly downward via `npm run opsec:clean` while critical secrets can never be baselined.
+- `.github/workflows/opsec-pr-crawler.yml` runs `scripts/opsec-crawl-prs.mjs` weekly, on push to `main`, and on `workflow_dispatch` with incremental cursor `data/opsec-crawl-state.json`, self-testing any newly learned rules before opening/updating a human-reviewed Draft PR (`chore/opsec-crawler-rules`).
+- First live crawl across PRs `#1`–`#53` discovered 63 redacted historical exposure hits across 28 PRs and learned 2 new rules (`opsec-windows-drive-path`, `secret-dotenv-inline-assignment`), plus caught and fixed a hardcoded local path in `.mcp.json` and a stale personal Modal URL in `llms.txt`.

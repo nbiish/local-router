@@ -55,19 +55,31 @@ const TARGETS = [
   {
     provider: 'modal-proxy',
     keyVars: ['MODAL_PROXY_TOKEN_ID', 'MODAL_PROXY_TOKEN_SECRET'],
-    // The pair is joined, exactly as src/providers/modal-proxy.ts does it.
+    // The pair is joined, exactly as src/providers/modal-proxy.ts does it; a
+    // pre-joined MODAL_PROXY_API_KEY / LOCALROUTER_MODAL_PROXY_API_KEY also works.
     joinWith: '.',
-    baseUrl: 'https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1',
-    model: 'deepseek-ai/DeepSeek-V4.1-Flash-1017'
+    fallbackKeyVars: ['LOCALROUTER_MODAL_PROXY_API_KEY', 'MODAL_PROXY_API_KEY'],
+    baseUrlEnvVars: [
+      'MODAL_PROXY_ENDPOINT',
+      'LOCALROUTER_MODAL_PROXY_ENDPOINT',
+      'LOCAL_ROUTER_PROVIDER_MODAL_PROXY_BASE_URL',
+      'MODAL_PROXY_URL',
+      'LOCALROUTER_MODAL_PROXY_URL'
+    ],
+    baseUrlTemplate: 'https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1',
+    model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214'
   },
   {
     provider: 'modal',
     keyVars: ['LOCALROUTER_MODAL_API_KEY', 'MODAL_API_KEY'],
     baseUrl: 'https://inference.us-west.modal.direct/v1',
-    model: 'moonshotai/Kimi-K3',
-    // Documented as an ak-/as- API-token provider; a wk-/ws- proxy pair is not
-    // a substitute, so a 401 here is a real finding, not a script bug.
-    note: 'needs ak-/as- API token, not a wk-/ws- proxy pair'
+    // Modal's inference gateway lists the caller's own workspace Shared Endpoints
+    // dynamically at GET /v1/models; prefer a live listed id (favoring 1214)
+    // instead of hardcoding any personal workspace hostname.
+    preferListedModel: true,
+    preferredModelPattern: /1214/i,
+    model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214',
+    note: 'lists and routes to the caller workspace own Shared Endpoints dynamically'
   }
 ];
 
@@ -107,22 +119,58 @@ function loadBundleSecrets() {
   return { secrets: {}, source: null };
 }
 
+/** Resolve a target's baseUrl from static config or env/bundle overrides. */
+function resolveBaseUrl(target, bundle) {
+  if (target.baseUrl) return { ok: true, value: target.baseUrl };
+  const vars = target.baseUrlEnvVars || [];
+  for (const name of vars) {
+    const raw = (process.env[name] || bundle[name] || '').trim();
+    if (!raw || /[<>]/.test(raw) || /your-workspace/i.test(raw)) continue;
+    const normalized = raw
+      .replace(/\/+$/, '')
+      .replace(/\/chat\/completions$/, '')
+      .replace(/\/models$/, '');
+    try {
+      const parsed = new URL(normalized);
+      if (parsed.protocol === 'https:') {
+        return { ok: true, value: normalized };
+      }
+    } catch {
+      continue;
+    }
+  }
+  const example = target.baseUrlTemplate ? ` (example: ${target.baseUrlTemplate})` : '';
+  return { ok: false, missing: `${vars[0] || 'ENDPOINT'} not set${example}` };
+}
+
 /** A key is present if every named var resolves, from the bundle or the env. */
 function resolveKey(target, bundle) {
-  for (const name of target.keyVars) {
-    const value = process.env[name] || bundle[name];
+  const allVars = [...target.keyVars, ...(target.fallbackKeyVars || [])];
+  for (const name of allVars) {
+    const value = process.env[name] || bundle[name] || process.env[`LOCALROUTER_${name}`] || bundle[`LOCALROUTER_${name}`];
     if (value) RESOLVED_SECRETS.push(value);
   }
   // A joined key (Modal's `wk-`. `ws-` pair) needs EVERY part; a plain row needs
   // the FIRST that resolves, because its list is a set of accepted spellings.
   if (target.joinWith) {
     const parts = [];
+    let missingName = null;
     for (const name of target.keyVars) {
-      const value = process.env[name] || bundle[name];
-      if (!value) return { ok: false, missing: name };
+      const value = process.env[name] || bundle[name] || process.env[`LOCALROUTER_${name}`] || bundle[`LOCALROUTER_${name}`];
+      if (!value) {
+        missingName = name;
+        break;
+      }
       parts.push(value);
     }
-    return { ok: true, value: parts.join(target.joinWith) };
+    if (!missingName) {
+      return { ok: true, value: parts.join(target.joinWith) };
+    }
+    for (const name of target.fallbackKeyVars || []) {
+      const value = process.env[name] || bundle[name];
+      if (value) return { ok: true, value, name };
+    }
+    return { ok: false, missing: missingName };
   }
   for (const name of target.keyVars) {
     const value = process.env[name] || bundle[name];
@@ -204,7 +252,13 @@ async function verifyTarget(target, key, options) {
     ...(models.ok && listed.length > 0 ? { ids: listed } : {})
   });
 
-  if (models.ok && listed.length > 0 && !listed.includes(target.model)) {
+  let chatModel = target.model;
+  if (target.preferListedModel && models.ok && listed.length > 0) {
+    const preferred = target.preferredModelPattern
+      ? listed.find((id) => target.preferredModelPattern.test(id))
+      : null;
+    chatModel = preferred || listed[listed.length - 1];
+  } else if (models.ok && listed.length > 0 && !listed.includes(target.model)) {
     result.steps.push({
       step: 'model-presence',
       ok: false,
@@ -219,7 +273,7 @@ async function verifyTarget(target, key, options) {
       method: 'POST',
       headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: target.model,
+        model: chatModel,
         messages: [{ role: 'user', content: 'Reply with the single word: ok' }],
         // Reasoning models spend the first tokens thinking. A 8-token budget
         // returns 200 with empty content on both Nebius hosts, which would make
@@ -291,11 +345,22 @@ async function main() {
   let ranAny = false;
 
   for (const target of targets) {
+    const resolvedBaseUrl = resolveBaseUrl(target, bundle);
+    if (!resolvedBaseUrl.ok) {
+      results.push({
+        provider: target.provider,
+        baseUrl: target.baseUrlTemplate || '(unset)',
+        ok: false,
+        skipped: true,
+        reason: resolvedBaseUrl.missing
+      });
+      continue;
+    }
     const key = resolveKey(target, bundle);
     if (!key.ok) {
       results.push({
         provider: target.provider,
-        baseUrl: target.baseUrl,
+        baseUrl: resolvedBaseUrl.value,
         ok: false,
         skipped: true,
         reason: `${key.missing} not set (bundle + env both empty)`
@@ -303,7 +368,7 @@ async function main() {
       continue;
     }
     ranAny = true;
-    results.push(await verifyTarget(target, key, options));
+    results.push(await verifyTarget({ ...target, baseUrl: resolvedBaseUrl.value }, key, options));
   }
 
   if (options.json) {
