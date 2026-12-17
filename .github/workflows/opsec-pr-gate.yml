@@ -1,0 +1,131 @@
+# Managed by ainish-coder (deploy_opsec_ci). Fail-closed PR OpSec, Privacy & Code-Security Gate.
+name: OpSec & PR Security Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opsec-pr-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  opsec-gate:
+    name: OpSec, Privacy & Code Security Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Resolve OpSec script directory
+        id: opsec
+        run: |
+          if [ -f ".github/scripts/opsec/opsec-gate.mjs" ]; then
+            echo "dir=.github/scripts/opsec" >> "$GITHUB_OUTPUT"
+          elif [ -f "scripts/opsec/opsec-gate.mjs" ]; then
+            echo "dir=scripts/opsec" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::opsec-gate.mjs not found in .github/scripts/opsec or scripts/opsec"
+            exit 1
+          fi
+
+      - name: Verify OpSec engine self-tests
+        run: node --test "${{ steps.opsec.outputs.dir }}/opsec-ci.test.mjs"
+
+      - name: Capture PR metadata safely (no shell interpolation)
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const pr = context.payload.pull_request || {};
+            const outPath = path.join(process.env.RUNNER_TEMP, 'pr-meta.json');
+            fs.writeFileSync(outPath, JSON.stringify({
+              title: String(pr.title || ''),
+              body: String(pr.body || ''),
+              comments: []
+            }), 'utf8');
+
+      - name: Run fail-closed OpSec PR diff & metadata gate
+        if: github.event_name == 'pull_request'
+        env:
+          OPSEC_DIR: ${{ steps.opsec.outputs.dir }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          node "$OPSEC_DIR/opsec-gate.mjs" \
+            --pr \
+            --base "$BASE_SHA" \
+            --head "$HEAD_SHA" \
+            --pr-meta-file "$RUNNER_TEMP/pr-meta.json" \
+            --out-md "$RUNNER_TEMP/opsec-summary.md"
+
+      - name: Audit workflows on push/schedule
+        if: github.event_name != 'pull_request'
+        env:
+          OPSEC_DIR: ${{ steps.opsec.outputs.dir }}
+        run: |
+          node "$OPSEC_DIR/opsec-gate.mjs" \
+            --paths .github/workflows \
+            --out-md "$RUNNER_TEMP/opsec-summary.md"
+
+      - name: Publish redacted OpSec summary
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/opsec-summary.md" ]; then
+            cat "$RUNNER_TEMP/opsec-summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  gitleaks-scan:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Resolve gitleaks config
+        id: glcfg
+        run: |
+          if [ -f .gitleaks.toml ]; then
+            echo "config=.gitleaks.toml" >> "$GITHUB_OUTPUT"
+          elif [ -f gitleaks.toml ]; then
+            echo "config=gitleaks.toml" >> "$GITHUB_OUTPUT"
+          else
+            echo "config=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Secret scan (gitleaks)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: ${{ steps.glcfg.outputs.config }}
+          GITLEAKS_ENABLE_COMMENTS: false
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false

@@ -43,7 +43,13 @@ const BINARY_PATHS = new Set(['bin/pqc-secrets.linux-x64', 'bin/pqc-secrets.darw
 const SELF_RULE_FILES = new Set([
   'config/opsec-rules.json',
   'config/opsec-baseline.json',
+  'config/gitleaks.dist.toml',
+  '.github/scripts/opsec/opsec-rules.json',
+  '.github/scripts/opsec/opsec-baseline.json',
+  '.github/scripts/opsec/opsec-ci.test.mjs',
+  'scripts/opsec/opsec-ci.test.mjs',
   '.gitleaks.toml',
+  'gitleaks.toml',
   'tests/opsec-ci.test.mjs'
 ]);
 

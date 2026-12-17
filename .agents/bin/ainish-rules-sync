@@ -17,16 +17,18 @@ SRC=$(field source_repo)
 DEPLOYED_COMMIT=$(field source_commit)
 DEPLOYED_SHA=$(field source_agents_sha256)
 DEPLOYED_PACK=$(field source_pack_sha256)
+DEPLOYED_MANDATORY=$(field source_mandatory_skills_sha256)
+DEPLOYED_OPSEC=$(field source_opsec_ci_sha256)
 [ -n "$SRC" ] || exit 0
 
 CUR_SHA=""
 sha_of() {
     if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" 2>/dev/null | awk '{print $1}'
+        sha256sum "$1" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f'
     elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'
+        shasum -a 256 "$1" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f'
     elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 "$1" 2>/dev/null | awk '{print $NF}'
+        openssl dgst -sha256 "$1" 2>/dev/null | awk '{print $NF}' | tr 'A-F' 'a-f'
     fi
 }
 
@@ -43,6 +45,55 @@ sha_dir() {
     rm -f "$tmp"
 }
 
+# Mandatory skill names derived from source _skill_mandatory() so adding or
+# updating any mandatory pack (e.g. ainish-security, pqc-secrets) triggers refresh.
+mandatory_packs() {
+    if [ -f "$SRC/src/skills_selection.sh" ]; then
+        sed -n '/^_skill_mandatory()/,/^}/s/^[[:space:]]*\([a-zA-Z0-9_|-]*\))[[:space:]]*return 0.*/\1/p' "$SRC/src/skills_selection.sh" 2>/dev/null \
+            | tr '|' '\n' | LC_ALL=C sort -u
+    else
+        printf '%s\n' ainish-security pqc-secrets
+    fi
+}
+
+sha_mandatory() {
+    [ -d "$1" ] || return 0
+    local tmp p
+    tmp="$(mktemp "${TMPDIR:-/tmp}/ainish-mandatory.XXXXXX" 2>/dev/null)" || return 0
+    mandatory_packs | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        [ -d "$1/$p" ] || continue
+        (cd "$1/$p" 2>/dev/null && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+            printf '%s  %s/%s\n' "$(sha_of "$f")" "$p" "${f#./}"
+        done)
+    done > "$tmp" 2>/dev/null
+    if [ -s "$tmp" ]; then
+        sha_of "$tmp"
+    fi
+    rm -f "$tmp"
+}
+
+sha_opsec() {
+    [ -d "$1" ] || return 0
+    local tmp f
+    tmp="$(mktemp "${TMPDIR:-/tmp}/ainish-opsec.XXXXXX" 2>/dev/null)" || return 0
+    (
+        cd "$1" 2>/dev/null || exit 0
+        for f in config/opsec-rules.json config/gitleaks.dist.toml .github/workflows/opsec-pr-gate.yml .github/workflows/opsec-pr-crawler.yml; do
+            [ -f "$f" ] && printf '%s  %s\n' "$(sha_of "$f")" "$f"
+        done
+        if [ -d scripts/opsec ]; then
+            find scripts/opsec -type f | LC_ALL=C sort | while IFS= read -r f; do
+                printf '%s  %s\n' "$(sha_of "$f")" "$f"
+            done
+        fi
+    ) > "$tmp" 2>/dev/null
+    if [ -s "$tmp" ]; then
+        sha_of "$tmp"
+    fi
+    rm -f "$tmp"
+}
+
 CURRENT_COMMIT=""
 if command -v git >/dev/null 2>&1; then
     # git -C resolves both a normal checkout and a worktree (where .git is a file).
@@ -56,8 +107,12 @@ UP_TO_DATE=0
 if [ -f "$SRC/AGENTS.md" ] && [ -n "$DEPLOYED_SHA" ]; then
     CUR_SHA=$(sha_of "$SRC/AGENTS.md")
     CUR_PACK=$(sha_dir "$SRC/skills-to-distribute/skills/pqc-secrets")
+    CUR_MANDATORY=$(sha_mandatory "$SRC/skills-to-distribute/skills")
+    CUR_OPSEC=$(sha_opsec "$SRC")
     if [ -n "$CUR_SHA" ] && [ "$CUR_SHA" = "$DEPLOYED_SHA" ] && \
-       { [ -z "$DEPLOYED_PACK" ] || { [ -n "$CUR_PACK" ] && [ "$CUR_PACK" = "$DEPLOYED_PACK" ]; }; }; then
+       { [ -z "$DEPLOYED_PACK" ] || { [ -n "$CUR_PACK" ] && [ "$CUR_PACK" = "$DEPLOYED_PACK" ]; }; } && \
+       { [ -z "$CUR_MANDATORY" ] || { [ -n "$DEPLOYED_MANDATORY" ] && [ "$CUR_MANDATORY" = "$DEPLOYED_MANDATORY" ]; }; } && \
+       { [ -z "$CUR_OPSEC" ] || { [ -n "$DEPLOYED_OPSEC" ] && [ "$CUR_OPSEC" = "$DEPLOYED_OPSEC" ]; }; }; then
         UP_TO_DATE=1
     fi
 elif [ -n "$CURRENT_COMMIT" ] && [ "$CURRENT_COMMIT" = "$DEPLOYED_COMMIT" ]; then
