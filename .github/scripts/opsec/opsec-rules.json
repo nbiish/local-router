@@ -1,0 +1,454 @@
+{
+  "schema": "local-router/opsec-rules/v1",
+  "updatedAt": "2026-12-16T16:50:00Z",
+  "rules": [
+    {
+      "id": "secret-modal-proxy-token",
+      "category": "secrets",
+      "severity": "critical",
+      "description": "Modal proxy or API token literal (wk-/ws-/ak-/as-)",
+      "pattern": "\\b(?:wk|ws|ak|as)-(?=[A-Za-z0-9]{16,}\\b)(?=.*[0-9A-Z])[A-Za-z0-9]{16,}\\b",
+      "flags": "g",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "package-lock.json",
+        "src-tauri/Cargo.lock"
+      ],
+      "allowPatterns": [
+        "(example|placeholder|dummy|fake|test|redacted|xxxx)"
+      ],
+      "replacement": "<MODAL_TOKEN_REDACTED>",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "secret-provider-api-key",
+      "category": "secrets",
+      "severity": "critical",
+      "description": "Hardcoded third-party provider or platform API key",
+      "pattern": "\\b(?:sk-or-v1-[A-Za-z0-9]{20,}|sk-ant-api[0-9]{2}-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{24,}|github_pat_[A-Za-z0-9_]{24,}|oc_sk_[A-Za-z0-9_-]{16,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{16,}|sk_live_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{20,})\\b",
+      "flags": "g",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "package-lock.json",
+        "src-tauri/Cargo.lock"
+      ],
+      "allowPatterns": [
+        "(example|placeholder|dummy|fake|test|redacted|xxxx)"
+      ],
+      "replacement": "<API_KEY_REDACTED>",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "secret-private-key-pem",
+      "category": "secrets",
+      "severity": "critical",
+      "description": "Private key PEM block committed in source, docs, or PR text",
+      "pattern": "-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----",
+      "flags": "g",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [],
+      "allowPatterns": [],
+      "replacement": "<PRIVATE_KEY_REDACTED>",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "secret-bearer-literal",
+      "category": "secrets",
+      "severity": "critical",
+      "description": "Literal high-entropy Bearer credential in HTTP header or curl snippet",
+      "pattern": "Authorization\\s*[:=]\\s*['\"]?Bearer\\s+(?!\\$|\\{|<|YOUR_|REDACTED|TEST|FAKE|DUMMY|EXAMPLE|token|key)[A-Za-z0-9._~+/=-]{28,}",
+      "flags": "gi",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "package-lock.json",
+        "src-tauri/Cargo.lock"
+      ],
+      "allowPatterns": [
+        "(example|placeholder|dummy|fake|redacted|xxxx|your-|\\$\\{|\\$[A-Z_])"
+      ],
+      "replacement": "Authorization: Bearer $API_KEY",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-personal-modal-endpoint",
+      "category": "privacy-opsec",
+      "severity": "high",
+      "description": "Personal workspace Modal endpoint hostname (*.modal.direct) instead of generic placeholder",
+      "pattern": "\\b(?!inference\\.|api\\.)[a-z0-9][a-z0-9-]{1,30}--[a-z0-9-]+\\.[a-z0-9-]+\\.modal\\.direct\\b",
+      "flags": "gi",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/modal-proxy.test.mjs"
+      ],
+      "allowPatterns": [
+        "(your-workspace|example|alice|bob|placeholder|sample)"
+      ],
+      "replacement": "<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-ephemeral-tunnel-host",
+      "category": "privacy-opsec",
+      "severity": "high",
+      "description": "Personal ephemeral tunnel or Tailscale MagicDNS hostname",
+      "pattern": "\\b[a-z0-9-]+\\.(?:trycloudflare\\.com|ngrok-free\\.app|ngrok\\.io|ts\\.net)\\b",
+      "flags": "gi",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**"
+      ],
+      "allowPatterns": [
+        "(example|your-|placeholder|sample|demo|alice|test)"
+      ],
+      "replacement": "<your-tunnel>.example.invalid",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-local-filesystem-path",
+      "category": "privacy-opsec",
+      "severity": "high",
+      "description": "Local machine absolute path exposing OS username or personal volume name",
+      "pattern": "(?:/Users/[A-Za-z0-9._-]{2,32}/|/Volumes/[A-Za-z0-9._-]{2,40}/|/home/[A-Za-z0-9._-]{2,32}/|[A-Za-z]:\\\\Users\\\\[A-Za-z0-9._-]{2,32}\\\\)",
+      "flags": "g",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "scripts/opsec-*.mjs",
+        "scripts/lib/opsec-engine.mjs",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "/(?:Users|home)/(?:alice|bob|user|your-user|runner|username|<[^>]+>)/",
+        "Users\\\\(?:alice|bob|user|runner|RUNNER~1|<[^>]+>)\\\\",
+        "/Volumes/(?:example|disk|<[^>]+>)/"
+      ],
+      "replacement": "<local-path>/",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-personal-email",
+      "category": "privacy-opsec",
+      "severity": "high",
+      "description": "Personal or institutional email address (use GitHub noreply or RFC 2606 example.com)",
+      "pattern": "\\b[A-Za-z0-9._%+-]{2,64}@[A-Za-z0-9.-]+\\.(?:edu|gov|mil|gmail\\.com|yahoo\\.com|outlook\\.com|icloud\\.com|proton\\.me|protonmail\\.com|me\\.com|hotmail\\.com|fastmail\\.com)\\b",
+      "flags": "gi",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**"
+      ],
+      "allowPatterns": [
+        "@(?:example\\.|users\\.noreply\\.github\\.com|localhost|test\\.)",
+        "^(?:user|alice|bob|you|example|test)@"
+      ],
+      "replacement": "<email-redacted>",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-private-lan-hostname",
+      "category": "privacy-opsec",
+      "severity": "high",
+      "description": "Private ISP/LAN hostname (e.g. *.attlocal.net, *.home.arpa, *.lan)",
+      "pattern": "\\b[a-z0-9-]+\\.(?:attlocal\\.net|home\\.arpa|fritz\\.box|localdomain)\\b",
+      "flags": "gi",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**"
+      ],
+      "allowPatterns": [
+        "(example|placeholder|sample)"
+      ],
+      "replacement": "<lan-host-redacted>",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-private-ipv4",
+      "category": "privacy-opsec",
+      "severity": "medium",
+      "description": "Private LAN or Tailscale CGNAT IPv4 address (use 127.0.0.1 or RFC 5737 TEST-NET 192.0.2.x)",
+      "pattern": "\\b(?:192\\.168\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)|10\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)|100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d))\\b",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "docs/**",
+        "README.md",
+        "SETUP.md",
+        "PROVIDER_ENDPOINTS.md",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "src/ssrf-guard.ts",
+        "src/inbound-auth.ts",
+        "tests/**"
+      ],
+      "allowPatterns": [
+        "10\\.0\\.0\\.0",
+        "192\\.168\\.0\\.0",
+        "100\\.64\\.0\\.0"
+      ],
+      "replacement": "192.0.2.1",
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "codesec-eval-or-new-function",
+      "category": "code-security",
+      "severity": "high",
+      "description": "Dynamic code execution via eval() or new Function() (CWE-95)",
+      "pattern": "\\b(?:eval\\s*\\(|new\\s+Function\\s*\\()",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "scripts/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "scripts/opsec-*.mjs",
+        "scripts/lib/opsec-engine.mjs",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "// opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "codesec-tls-verify-disabled",
+      "category": "code-security",
+      "severity": "high",
+      "description": "TLS certificate verification disabled (CWE-295)",
+      "pattern": "(?:rejectUnauthorized\\s*:\\s*false|NODE_TLS_REJECT_UNAUTHORIZED\\s*=\\s*['\"]?0['\"]?)",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "scripts/**",
+        ".github/workflows/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "scripts/opsec-*.mjs",
+        "scripts/lib/opsec-engine.mjs",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "// opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "codesec-shell-exec-interpolation",
+      "category": "code-security",
+      "severity": "high",
+      "description": "Shell command interpolation via exec/execSync template literal (CWE-78 — use execFile/execFileSync with arg array)",
+      "pattern": "\\bexec(?:Sync)?\\s*\\(\\s*`[^`]*\\$\\{",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "scripts/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "scripts/opsec-*.mjs",
+        "scripts/lib/opsec-engine.mjs",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "// opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "codesec-banned-classical-crypto",
+      "category": "code-security",
+      "severity": "high",
+      "description": "Banned weak classical hash/cipher primitive (MD5/SHA-1/DES/RC4/AES-CBC/AES-ECB per ainish-security §3)",
+      "pattern": "\\b(?:createHash\\s*\\(\\s*['\"](?:md5|sha1)['\"]\\s*\\)|createCipheriv\\s*\\(\\s*['\"](?:des|rc4|bf-|aes-(?:128|192|256)-(?:cbc|ecb))['\"])",
+      "flags": "gi",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "scripts/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "scripts/opsec-*.mjs",
+        "scripts/lib/opsec-engine.mjs",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "// opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "ci-pull-request-target",
+      "category": "ci-hardening",
+      "severity": "critical",
+      "description": "Dangerous pull_request_target workflow trigger (pwn-request risk — use pull_request with read-only permissions)",
+      "pattern": "^\\s*pull_request_target\\s*:",
+      "flags": "gm",
+      "appliesTo": [
+        ".github/workflows/**"
+      ],
+      "excludePaths": [],
+      "allowPatterns": [],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "ci-script-injection-expr",
+      "category": "ci-hardening",
+      "severity": "critical",
+      "description": "Untrusted GitHub event expression interpolated inside workflow shell script (pass via env: or github-script)",
+      "pattern": "\\$\\{\\{\\s*github\\.(?:event\\.(?:pull_request\\.(?:title|body|head\\.ref|head\\.label)|issue\\.(?:title|body)|comment\\.body|commits\\[[^\\]]+\\]\\.message)|head_ref)\\s*\\}\\}",
+      "flags": "g",
+      "appliesTo": [
+        ".github/workflows/**"
+      ],
+      "excludePaths": [],
+      "allowPatterns": [],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "ci-permissions-write-all",
+      "category": "ci-hardening",
+      "severity": "high",
+      "description": "Over-broad GitHub Actions permissions: write-all (enforce explicit least-privilege permissions)",
+      "pattern": "^\\s*permissions\\s*:\\s*write-all\\b",
+      "flags": "gm",
+      "appliesTo": [
+        ".github/workflows/**"
+      ],
+      "excludePaths": [],
+      "allowPatterns": [],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "ci-pipe-to-shell",
+      "category": "ci-hardening",
+      "severity": "high",
+      "description": "Unverified remote script piped directly to shell in CI workflow (curl|sh / wget|bash)",
+      "pattern": "\\b(?:curl|wget)\\b[^\\n|]*\\|\\s*(?:sudo\\s+)?(?:ba)?sh\\b",
+      "flags": "gi",
+      "appliesTo": [
+        ".github/workflows/**"
+      ],
+      "excludePaths": [],
+      "allowPatterns": [],
+      "replacement": null,
+      "addedBy": "baseline",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-windows-drive-path",
+      "category": "privacy-opsec",
+      "severity": "medium",
+      "description": "Local Windows non-system drive workspace path (e.g. D:\\...\\)",
+      "pattern": "\\b[D-Z]:\\\\[A-Za-z0-9._ -]{2,32}\\\\[A-Za-z0-9._ \\\\-]{2,64}",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "docs/**",
+        "README.md",
+        "SETUP.md",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "scripts/opsec-*.mjs",
+        "scripts/lib/opsec-engine.mjs",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "D:\\\\a\\\\",
+        "(example|placeholder|sample)"
+      ],
+      "replacement": "<windows-local-path>",
+      "addedBy": "crawler:PR#14",
+      "addedAt": "2026-12-16"
+    },
+    {
+      "id": "secret-dotenv-inline-assignment",
+      "category": "secrets",
+      "severity": "critical",
+      "description": "Inline API_KEY/SECRET/TOKEN assignment with literal high-entropy value",
+      "pattern": "\\b[A-Z0-9_]*(?:API_KEY|ACCESS_KEY|TOKEN_SECRET|PRIVATE_KEY|CLIENT_SECRET)\\s*=\\s*['\"]?(?!\\$|<|process\\.env\\.|YOUR_|your_|REDACTED|TEST|FAKE|DUMMY|EXAMPLE|changeme|placeholder|choose-a-)[A-Za-z0-9._~+/-]{24,}['\"]?",
+      "flags": "g",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "package-lock.json",
+        "src-tauri/Cargo.lock",
+        ".agents/skills/**"
+      ],
+      "allowPatterns": [
+        "(example|placeholder|dummy|fake|test|redacted|xxxx|your-|your_|_here|choose-a-|process\\.env\\.|\\$\\{|REPLACE|sample|mock)"
+      ],
+      "replacement": "<ENV_SECRET_REDACTED>",
+      "addedBy": "crawler:PR#22",
+      "addedAt": "2026-12-16"
+    }
+  ]
+}

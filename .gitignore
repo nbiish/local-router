@@ -120,7 +120,6 @@ providers.txt
 **/providers.txt
 providers**.txt
 **/providers**.txt
-!docs/providers.txt
 
 # Scrolls ceremony cloned repos (large)
 .scrolls-ceremony/repos/
@@ -226,7 +225,10 @@ bin/ainish-rag.native.exe
 # Project-specific patterns (preserved from existing .gitignore)
 # ═══════════════════════════════════════════════════════════════════════════
 
+!docs/providers.txt
 !tests/test-env.mjs
+*.dmg
+*.pkg
 .agents/comms/*-team.live.txt
 .agents/context-harness/
 .agents/rag/
@@ -234,8 +236,6 @@ bin/ainish-rag.native.exe
 .config/
 .opencode/
 .workbuddy-ai/
-*.dmg
-*.pkg
 example-repos/
 node_modules
 router-settings.json
