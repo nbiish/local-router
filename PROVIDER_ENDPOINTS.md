@@ -12,7 +12,7 @@
 | moonshot | API key | https://api.moonshot.ai/v1 | https://api.moonshot.ai/v1/models | https://api.moonshot.ai/v1/chat/completions | MOONSHOT_API_KEY | configured | 1 | — |
 | nvidia-nim | API key | https://integrate.api.nvidia.com/v1 | https://integrate.api.nvidia.com/v1/models | https://integrate.api.nvidia.com/v1/chat/completions | NVIDIA_NIM_API_KEY | missing | 0 | — |
 | modal | API key | https://inference.us-west.modal.direct/v1 | https://inference.us-west.modal.direct/v1/models | https://inference.us-west.modal.direct/v1/chat/completions | MODAL_API_KEY | missing | 0 | — |
-| modal-proxy | API key | https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1 | https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1/models | https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1/chat/completions | MODAL_PROXY_API_KEY | configured | 3 | — |
+| modal-proxy | API key | https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1 | https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1/models | https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1/chat/completions | MODAL_PROXY_API_KEY | template (set MODAL_PROXY_ENDPOINT) | 1 | — |
 | openrouter | API key | https://openrouter.ai/api/v1 | https://openrouter.ai/api/v1/models | https://openrouter.ai/api/v1/chat/completions | OPENROUTER_API_KEY | configured | 54 | — |
 | typesafe | API key | https://api.typesafe.ai/v1 | https://api.typesafe.ai/v1/models | https://api.typesafe.ai/v1/chat/completions | TYPESAFE_API_KEY | missing | 0 | — |
 | xiaomi-mimo | API key | https://token-plan-sgp.xiaomimimo.com/v1 | https://token-plan-sgp.xiaomimimo.com/v1/models | https://token-plan-sgp.xiaomimimo.com/v1/chat/completions | XIAOMI_MIMO_API_KEY | configured | 2 | — |
@@ -29,7 +29,6 @@
 | fastino | API key | https://api.fastino.ai/v1 | https://api.fastino.ai/v1/models | https://api.fastino.ai/v1/chat/completions | FASTINO_API_KEY | configured | 1 | — |
 | nous-portal | API key | https://inference-api.nousresearch.com/v1 | https://inference-api.nousresearch.com/v1/models | https://inference-api.nousresearch.com/v1/chat/completions | NOUS_API_KEY | configured | 1 | — |
 | llama-cpp | API key (custom) | http://127.0.0.1:8080/v1 | http://127.0.0.1:8080/v1/models | http://127.0.0.1:8080/v1/chat/completions | LLAMA_CPP_API_KEY | configured | 1 | — |
-| modal-glm | API key (custom) | https://nbiish--ep-glm-5-3-flash-server.us-west.modal.direct/v1 | https://nbiish--ep-glm-5-3-flash-server.us-west.modal.direct/v1/models | https://nbiish--ep-glm-5-3-flash-server.us-west.modal.direct/v1/chat/completions | MODAL_GLM_API_KEY | missing | 1 | — |
 | unsloth | API key (custom) | http://127.0.0.1:8888/v1 | http://127.0.0.1:8888/v1/models | http://127.0.0.1:8888/v1/chat/completions | UNSLOTH_API_KEY | configured | 0 | — |
 
-_Generated 2026-11-20T18:58:48.115Z._
+_Updated 2026-12-16._

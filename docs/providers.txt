@@ -11,34 +11,34 @@
 
 ## 1. Provider Summary Table
 
-provider         | endpoint                                                                   | auth_env                 | models | reasoning_dialect | caching                 | doc_verified
------------------+----------------------------------------------------------------------------+--------------------------+--------+-------------------+-------------------------+------------------------------------------------------------------------------------
-wafer-serverless | https://pass.wafer.ai/v1                                                   | WAFER_SERVERLESS_API_KEY | 15     | openai-effort     | implicit-prefix         | wafer-serverless:2026-08-23
-zenmux           | https://zenmux.ai/api/v1                                                   | ZENMUX_API_KEY           | 166    | openai-effort     | anthropic-cache-control | zenmux:2026-08-23
-nebius           | https://api.tokenfactory.nebius.com/v1                                     | NEBIUS_API_KEY           | 24     | openai-effort     | implicit-prefix         | nebius:2026-11-20
-nebius-us-north1 | https://api.tokenfactory.us-north1.nebius.com/v1                           | NEBIUS_API_KEY           | 8      | openai-effort     | implicit-prefix         | nebius-us-north1:2026-11-20
-moonshot         | https://api.moonshot.ai/v1                                                 | MOONSHOT_API_KEY         | 11     | enable-thinking   | implicit-prefix         | moonshot:2026-08-23
-nvidia-nim       | https://integrate.api.nvidia.com/v1                                        | NVIDIA_NIM_API_KEY       | 102    | enable-thinking   | implicit-prefix         | nvidia-nim:2026-08-23
-modal            | https://inference.us-west.modal.direct/v1                                  | MODAL_API_KEY            | 3      | enable-thinking   | implicit-prefix         | modal:2026-11-20
-modal-proxy      | https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1 | MODAL_PROXY_API_KEY      | 2      | enable-thinking   | implicit-prefix         | modal-proxy:2026-11-20
-openrouter       | https://openrouter.ai/api/v1                                               | OPENROUTER_API_KEY       | 9      | openai-effort     | anthropic-cache-control | openrouter:2026-08-23
-typesafe         | https://api.typesafe.ai/v1                                                 | TYPESAFE_API_KEY         | 0      | none              | none                    | typesafe:2026-11-08
-xiaomi-mimo      | https://token-plan-sgp.xiaomimimo.com/v1                                   | XIAOMI_MIMO_API_KEY      | 9      | openai-effort     | implicit-prefix         | xiaomi-mimo:2026-08-23
-opencode-go      | https://opencode.ai/inference/openai/v1                                    | OPENCODE_API_KEY         | 29     | openai-effort     | implicit-prefix         | opencode-go:2026-11-12 (wire move; caching shape from Console docs)
-opencode-zen     | https://opencode.ai/inference/openai/v1                                    | OPENCODE_ZEN_API_KEY     | 71     | openai-effort     | implicit-prefix         | opencode-zen:2026-11-12 (wire move; caching shape from Console docs)
-zai              | https://api.z.ai/api/coding/paas/v4                                        | ZAI_API_KEY              | 14     | enable-thinking   | implicit-prefix         | zai:2026-11-25
-ollama           | http://127.0.0.1:11435/v1                                                  | OLLAMA_API_KEY           | 7      | openai-effort     | kv-resident             | ollama:2026-08-23
-cline            | https://api.cline.bot/api/v1                                               | CLINE_API_KEY            | 18     | openai-effort     | anthropic-cache-control | cline:2026-08-23
-kilo             | https://api.kilo.ai/api/gateway                                            | KILO_API_KEY             | 370    | openai-effort     | anthropic-cache-control | kilo:2026-08-23
-commandcode      | https://api.commandcode.ai/provider/v1                                     | COMMANDCODE_API_KEY      | 59     | openai-effort     | anthropic-cache-control | commandcode:2026-08-23
-antigravity      | https://generativelanguage.googleapis.com/v1beta                           | ANTIGRAVITY_API_KEY      | 17     | openai-effort     | implicit-prefix         | antigravity:2026-08-23
-github-copilot   | https://api.githubcopilot.com                                              | GITHUB_COPILOT_API_KEY   | 33     | openai-effort     | implicit-prefix         | github-copilot:2026-08-23
-cursor           | https://api2.cursor.sh/v1                                                  | CURSOR_API_KEY           | 5      | model-id          | implicit-prefix         | cursor:2026-11-08
-fastino          | https://api.fastino.ai/v1                                                  | FASTINO_API_KEY          | 4      | openai-effort     | anthropic-cache-control | fastino:2026-11-12 (wire only — caching behavior NOT re-verified; see status below)
-nous-portal      | https://inference-api.nousresearch.com/v1                                  | NOUS_API_KEY             | 373    | openai-effort     | anthropic-cache-control | nous-portal:2026-08-23
-llama-cpp        | (preset / local policy)                                                    | -                        | 0      | openai-effort     | kv-resident             | in-code policy
-llama-local      | (preset / local policy)                                                    | -                        | 0      | openai-effort     | kv-resident             | in-code policy
-unsloth          | (preset / local policy)                                                    | -                        | 0      | openai-effort     | kv-resident             | in-code policy
+provider         | endpoint                                                                             | auth_env                 | models | reasoning_dialect | caching                 | doc_verified
+-----------------+--------------------------------------------------------------------------------------+--------------------------+--------+-------------------+-------------------------+------------------------------------------------------------------------------------
+wafer-serverless | https://pass.wafer.ai/v1                                                             | WAFER_SERVERLESS_API_KEY | 15     | openai-effort     | implicit-prefix         | wafer-serverless:2026-08-23
+zenmux           | https://zenmux.ai/api/v1                                                             | ZENMUX_API_KEY           | 166    | openai-effort     | anthropic-cache-control | zenmux:2026-08-23
+nebius           | https://api.tokenfactory.nebius.com/v1                                               | NEBIUS_API_KEY           | 24     | openai-effort     | implicit-prefix         | nebius:2026-11-20
+nebius-us-north1 | https://api.tokenfactory.us-north1.nebius.com/v1                                     | NEBIUS_API_KEY           | 8      | openai-effort     | implicit-prefix         | nebius-us-north1:2026-11-20
+moonshot         | https://api.moonshot.ai/v1                                                           | MOONSHOT_API_KEY         | 11     | enable-thinking   | implicit-prefix         | moonshot:2026-08-23
+nvidia-nim       | https://integrate.api.nvidia.com/v1                                                  | NVIDIA_NIM_API_KEY       | 102    | enable-thinking   | implicit-prefix         | nvidia-nim:2026-08-23
+modal            | https://inference.us-west.modal.direct/v1                                            | MODAL_API_KEY            | 3      | enable-thinking   | implicit-prefix         | modal:2026-12-16
+modal-proxy      | https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1 | MODAL_PROXY_API_KEY      | 1      | enable-thinking   | implicit-prefix         | modal-proxy:2026-12-16
+openrouter       | https://openrouter.ai/api/v1                                                         | OPENROUTER_API_KEY       | 9      | openai-effort     | anthropic-cache-control | openrouter:2026-08-23
+typesafe         | https://api.typesafe.ai/v1                                                           | TYPESAFE_API_KEY         | 0      | none              | none                    | typesafe:2026-11-08
+xiaomi-mimo      | https://token-plan-sgp.xiaomimimo.com/v1                                             | XIAOMI_MIMO_API_KEY      | 9      | openai-effort     | implicit-prefix         | xiaomi-mimo:2026-08-23
+opencode-go      | https://opencode.ai/inference/openai/v1                                              | OPENCODE_API_KEY         | 29     | openai-effort     | implicit-prefix         | opencode-go:2026-11-12 (wire move; caching shape from Console docs)
+opencode-zen     | https://opencode.ai/inference/openai/v1                                              | OPENCODE_ZEN_API_KEY     | 71     | openai-effort     | implicit-prefix         | opencode-zen:2026-11-12 (wire move; caching shape from Console docs)
+zai              | https://api.z.ai/api/coding/paas/v4                                                  | ZAI_API_KEY              | 14     | enable-thinking   | implicit-prefix         | zai:2026-11-25
+ollama           | http://127.0.0.1:11435/v1                                                            | OLLAMA_API_KEY           | 7      | openai-effort     | kv-resident             | ollama:2026-08-23
+cline            | https://api.cline.bot/api/v1                                                         | CLINE_API_KEY            | 18     | openai-effort     | anthropic-cache-control | cline:2026-08-23
+kilo             | https://api.kilo.ai/api/gateway                                                      | KILO_API_KEY             | 370    | openai-effort     | anthropic-cache-control | kilo:2026-08-23
+commandcode      | https://api.commandcode.ai/provider/v1                                               | COMMANDCODE_API_KEY      | 59     | openai-effort     | anthropic-cache-control | commandcode:2026-08-23
+antigravity      | https://generativelanguage.googleapis.com/v1beta                                     | ANTIGRAVITY_API_KEY      | 17     | openai-effort     | implicit-prefix         | antigravity:2026-08-23
+github-copilot   | https://api.githubcopilot.com                                                        | GITHUB_COPILOT_API_KEY   | 33     | openai-effort     | implicit-prefix         | github-copilot:2026-08-23
+cursor           | https://api2.cursor.sh/v1                                                            | CURSOR_API_KEY           | 5      | model-id          | implicit-prefix         | cursor:2026-11-08
+fastino          | https://api.fastino.ai/v1                                                            | FASTINO_API_KEY          | 4      | openai-effort     | anthropic-cache-control | fastino:2026-11-12 (wire only — caching behavior NOT re-verified; see status below)
+nous-portal      | https://inference-api.nousresearch.com/v1                                            | NOUS_API_KEY             | 373    | openai-effort     | anthropic-cache-control | nous-portal:2026-08-23
+llama-cpp        | (preset / local policy)                                                              | -                        | 0      | openai-effort     | kv-resident             | in-code policy
+llama-local      | (preset / local policy)                                                              | -                        | 0      | openai-effort     | kv-resident             | in-code policy
+unsloth          | (preset / local policy)                                                              | -                        | 0      | openai-effort     | kv-resident             | in-code policy
 
 ## 2. Authoritative Model Specs (`src/model-specs.json`)
 
@@ -476,31 +476,30 @@ Catalog models (102):
 ### modal
 Endpoint: https://inference.us-west.modal.direct/v1
 Auth env: MODAL_API_KEY
-Registry note: Modal inference gateway (shared endpoints; models are routed on the `model` field). The former api.us-west-2.modal.direct host answers 404 route not found (measured 2026-11-20)
+Registry note: Modal inference gateway (generic gateway; models are routed on the `model` field using an `ak-`/`as-` API token). For your own workspace-specific Modal Shared Endpoint, configure `modal-proxy` with `MODAL_PROXY_ENDPOINT` + `MODAL_PROXY_TOKEN_ID`/`MODAL_PROXY_TOKEN_SECRET` (or add a Custom Provider).
 Reasoning: dialect=enable-thinking, levels=[none, medium], default=medium, acceptsXhigh=false
 Reasoning note: llms.txt §Thinking; Modal inference gateway serves vLLM-backed shared endpoints [INFERENCE: host corrected 2026-11-20 — api.us-west-2.modal.direct answers 404 route not found]
 Caching: mechanism=implicit-prefix, maxBreakpoints=0, ttl=null, stickyKey=prompt_cache_key
 Caching note: docs/caching/modal.txt — vLLM automatic prefix cache, capacity-bound, no client knobs
-Caching citation: docs/caching/modal.txt (Last verified: 2026-11-20)
-Sources: https://api.us-west-2.modal.direct/v1, | https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/ | https://inference.us-west.modal.direct/v1 | https://modal.com/docs/cli/latest/endpoint | https://modal.com/docs/examples/vllm_inference | https://modal.com/docs/guide/endpoint-integrations | https://modal.com/docs/guide/endpoints | https://modal.com/pricing.
+Caching citation: docs/caching/modal.txt (Last verified: 2026-12-16)
+Sources: https://api.us-west-2.modal.direct/v1, | https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/ | https://inference.us-west.modal.direct/v1 | https://inference.us-west.modal.direct/v1`. | https://modal.com/docs/cli/latest/endpoint | https://modal.com/docs/examples/vllm_inference | https://modal.com/docs/guide/endpoint-integrations | https://modal.com/docs/guide/endpoints | https://modal.com/pricing.
 Catalog models (3):
   - moonshotai/Kimi-K3: ctx=262,144 | out=262,144 | tools, tier=paid | note="Shared endpoint; unverified 2026-11-20 (host moved to inference gateway, no valid token to list)"
   - thinkingmachines/Inkling-NVFP4: ctx=1,048,576 | out=262,144 | tier=paid | note="Shared endpoint; unverified 2026-11-20 (host moved to inference gateway, no valid token to list)"
   - zai-org/GLM-5.1-FP8: ctx=200,000 | out=128,000 | tools, tier=paid | note="Chat-proven; ~$0.5/$1 per 1M; unverified 2026-11-20 (host moved to inference gateway)"
 
 ### modal-proxy
-Endpoint: https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1
+Endpoint: https://<your-workspace>--ep-deepseek-v4-1-flash-1214-server.us-west.modal.direct/v1
 Auth env: MODAL_PROXY_API_KEY
-Registry note: Nbiish DeepSeek-V4.1-Flash-1017 own deployment; `wk-` proxy-token authorisation (MODAL_PROXY_TOKEN_ID.MODAL_PROXY_TOKEN_SECRET)
+Registry note: User-configured Modal Shared Endpoint template (DeepSeek-V4.1-Flash-1214 example). Create your own endpoint on Modal, set MODAL_PROXY_ENDPOINT to your unique *.modal.direct/v1 URL, and authenticate with `wk-`/`ws-` proxy tokens (MODAL_PROXY_TOKEN_ID.MODAL_PROXY_TOKEN_SECRET) or MODAL_PROXY_API_KEY.
 Reasoning: dialect=enable-thinking, levels=[none, medium], default=medium, acceptsXhigh=false
-Reasoning note: llms.txt §Thinking; own DeepSeek-V4.1-Flash-1017 vLLM deployment — the deepseek family override supplies reasoning_effort for the served model [INFERENCE]
+Reasoning note: llms.txt §Thinking; user-configured Modal Shared Endpoint (DeepSeek-V4.1-Flash-1214 example) — the deepseek family override supplies reasoning_effort for DeepSeek models [INFERENCE]
 Caching: mechanism=implicit-prefix, maxBreakpoints=0, ttl=null, stickyKey=prompt_cache_key
-Caching note: docs/caching/modal-proxy.txt — vLLM APC on a private deployment; Modal-Session-ID keeps requests on one replica
-Caching citation: docs/caching/modal-proxy.txt (Last verified: 2026-11-20)
-Sources: https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/ | https://modal.com/docs/examples/vllm_inference | https://modal.com/docs/guide/endpoint-integrations | https://modal.com/docs/guide/webhook-proxy-auth | https://nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct/v1
-Catalog models (2):
-  - deepseek-ai/DeepSeek-V4.1-Flash-1017: ctx=1,048,576 | out=384,000 | tools, vision, tier=paid | note="Nbiish DeepSeek-V4.1-Flash-1017 own deployment (compute-billed) — id taken from the operator-verified request body 2026-11-20"
-  - nbiish--ep-deepseek-v4-1-flash-1017-server.us-west.modal.direct: ctx=1,048,576 | out=384,000 | tools, vision, tier=paid | note="Same deployment addressed by Endpoint hostname (modal.com/docs/guide/endpoint-integrations)"
+Caching note: docs/caching/modal-proxy.txt — vLLM APC on a user-owned Modal endpoint; Modal-Session-ID keeps requests on one replica
+Caching citation: docs/caching/modal-proxy.txt (Last verified: 2026-12-16)
+Sources: https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/ | https://modal.com/docs/examples/vllm_inference | https://modal.com/docs/guide/endpoint-integrations | https://modal.com/docs/guide/endpoints | https://modal.com/docs/guide/webhook-proxy-auth | https://modal.com/pricing.
+Catalog models (1):
+  - deepseek-ai/DeepSeek-V4.1-Flash-1214: ctx=1,048,576 | out=384,000 | tools, vision, tier=paid | note="User-configured Modal Shared Endpoint example (DeepSeek-V4.1-Flash-1214; set MODAL_PROXY_ENDPOINT + proxy tokens)"
 
 ### openrouter
 Endpoint: https://openrouter.ai/api/v1

@@ -120,6 +120,11 @@ import {
 } from './pqc-key-resolver';
 import { catalogProviderSummaries } from './provider-registry';
 import {
+  getModalProxyApiKey,
+  getModalProxyBaseUrl,
+  MODAL_PROXY_TEMPLATE_URL
+} from './providers/modal-proxy';
+import {
   loadCurationConfigs,
   loadRouterSettings,
   routerSettingsLocation,
@@ -1382,6 +1387,9 @@ function providerBaseUrlEnvVar(providerName: string) {
 }
 
 function providerBaseUrl(summary: ProviderSummary) {
+  if (summary.name === 'modal-proxy') {
+    return getModalProxyBaseUrl() || summary.endpoint;
+  }
   const legacyEnvVar = `FVS_PROVIDER_${summary.name.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_BASE_URL`;
   return process.env[providerBaseUrlEnvVar(summary.name)] || process.env[legacyEnvVar] || summary.endpoint;
 }
@@ -4915,8 +4923,9 @@ function loadKeysFromEnvironment(): number {
     }
   }
 
-  if (!keyStore['modal-proxy'] && process.env.MODAL_PROXY_TOKEN_ID && process.env.MODAL_PROXY_TOKEN_SECRET) {
-    keyStore['modal-proxy'] = `${process.env.MODAL_PROXY_TOKEN_ID}.${process.env.MODAL_PROXY_TOKEN_SECRET}`;
+  const modalProxyKey = getModalProxyApiKey();
+  if (!keyStore['modal-proxy'] && modalProxyKey) {
+    keyStore['modal-proxy'] = modalProxyKey;
     count++;
   }
   return count;
@@ -5098,6 +5107,13 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
         continue;
       }
       const providers = resolveProvidersForKey(fullName, allProviderSummaries());
+      const strippedModalAux = stripToolPrefix(fullName);
+      const isModalProxyAuxVar =
+        strippedModalAux === 'MODAL_PROXY_TOKEN_ID' ||
+        strippedModalAux === 'MODAL_PROXY_TOKEN_SECRET' ||
+        strippedModalAux === 'MODAL_PROXY_ENDPOINT' ||
+        strippedModalAux === 'MODAL_PROXY_URL' ||
+        strippedModalAux === 'MODAL_SESSION_ID';
       if (providers.length > 0) {
         dirProviders += 1;
         for (const provider of providers) {
@@ -5109,6 +5125,9 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
             loaded.push(provider.name);
           }
         }
+      } else if (isModalProxyAuxVar) {
+        process.env[strippedModalAux] = value;
+        process.env[localRouterEnvVarName(strippedModalAux)] = value;
       } else {
         process.env[localRouterEnvVarName(stripToolPrefix(fullName))] = value;
         if (!skipped.includes(fullName)) {
@@ -5144,9 +5163,9 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
   // provider; the health warning is about decryption, not mapping.
   if (anySuccess) pqcBundleLoaded = true;
 
-  if (process.env.MODAL_PROXY_TOKEN_ID && process.env.MODAL_PROXY_TOKEN_SECRET) {
-    const combined = `${process.env.MODAL_PROXY_TOKEN_ID}.${process.env.MODAL_PROXY_TOKEN_SECRET}`;
-    keyStore['modal-proxy'] = combined;
+  const combinedModalProxyKey = getModalProxyApiKey();
+  if (combinedModalProxyKey) {
+    keyStore['modal-proxy'] = combinedModalProxyKey;
     pqcBundleProviders.add('modal-proxy');
     if (!loaded.includes('modal-proxy')) loaded.push('modal-proxy');
   }
@@ -5516,6 +5535,12 @@ function persistPqcSecrets(): PqcPersistResult {
     if (process.env.MODAL_PROXY_TOKEN_SECRET) {
       lines.push(`MODAL_PROXY_TOKEN_SECRET=${process.env.MODAL_PROXY_TOKEN_SECRET}`);
     }
+    if (process.env.MODAL_PROXY_ENDPOINT) {
+      lines.push(`MODAL_PROXY_ENDPOINT=${process.env.MODAL_PROXY_ENDPOINT}`);
+    }
+    if (process.env.MODAL_PROXY_URL) {
+      lines.push(`MODAL_PROXY_URL=${process.env.MODAL_PROXY_URL}`);
+    }
     if (process.env.MODAL_SESSION_ID) {
       lines.push(`MODAL_SESSION_ID=${process.env.MODAL_SESSION_ID}`);
     }
@@ -5526,7 +5551,7 @@ function persistPqcSecrets(): PqcPersistResult {
     // bundle entries are never re-written, so a key added by another tool
     // survives local-router saves untouched.
     const desiredNames = new Set<string>(packedEnvVars);
-    for (const name of ['MODAL_PROXY_TOKEN_ID', 'MODAL_PROXY_TOKEN_SECRET', 'MODAL_SESSION_ID']) {
+    for (const name of ['MODAL_PROXY_TOKEN_ID', 'MODAL_PROXY_TOKEN_SECRET', 'MODAL_PROXY_ENDPOINT', 'MODAL_PROXY_URL', 'MODAL_SESSION_ID']) {
       if (process.env[name]) desiredNames.add(name);
     }
     if (desiredNames.size > 0) {
@@ -6809,6 +6834,13 @@ function providerHasConfiguredKey(providerName: string) {
     const oauthState = getOAuthStateSafe(providerName);
     if (oauthState?.accessToken) return true;
   }
+  if (providerName === 'modal-proxy') {
+    // Modal shared endpoints are workspace-specific: releases ship a
+    // placeholder template only, so modal-proxy is configured only once the
+    // user supplies BOTH their own MODAL_PROXY_ENDPOINT and a proxy token.
+    if (!getModalProxyBaseUrl()) return false;
+    return Boolean(keyStore['modal-proxy'] || getModalProxyApiKey());
+  }
   const summary = getProviderSummary(providerName);
   if (!summary) return false;
   return Boolean(keyStore[summary.name] || providerEnvKeyValue(summary.keyEnvVar));
@@ -7954,13 +7986,16 @@ async function proxyModelAttempt(
 
   const provider = await loadProvider(target.providerName);
   if (!provider || !provider.baseUrl) {
+    const missingMsg = target.providerName === 'modal-proxy'
+      ? `modal-proxy requires your own Modal Shared Endpoint URL (set MODAL_PROXY_ENDPOINT, e.g. ${MODAL_PROXY_TEMPLATE_URL}) — skipping to next stage.`
+      : `No provider for "${target.providerName}" — skipping to next stage.`;
     return {
       ok: false,
       error: {
         errorType: 'provider_not_found',
         providerName: target.providerName,
         actualModel: target.actualModel,
-        message: `No provider for "${target.providerName}" — skipping to next stage.`
+        message: missingMsg
       }
     };
   }
@@ -8589,13 +8624,16 @@ async function proxyEmbeddingAttempt(
 
   const provider = await loadProvider(target.providerName);
   if (!provider || !provider.baseUrl) {
+    const missingMsg = target.providerName === 'modal-proxy'
+      ? `modal-proxy requires your own Modal Shared Endpoint URL (set MODAL_PROXY_ENDPOINT, e.g. ${MODAL_PROXY_TEMPLATE_URL}) — skipping to next embedding stage.`
+      : `No provider for "${target.providerName}" — skipping to next embedding stage.`;
     return {
       ok: false,
       error: {
         errorType: 'provider_not_found',
         providerName: target.providerName,
         actualModel: target.actualModel,
-        message: `No provider for "${target.providerName}" — skipping to next embedding stage.`
+        message: missingMsg
       }
     };
   }
