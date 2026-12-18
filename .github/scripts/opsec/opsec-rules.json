@@ -1,6 +1,6 @@
 {
   "schema": "local-router/opsec-rules/v1",
-  "updatedAt": "2026-12-16T16:50:00Z",
+  "updatedAt": "2026-12-18T20:56:00Z",
   "rules": [
     {
       "id": "secret-modal-proxy-token",
@@ -449,6 +449,31 @@
       "replacement": "<ENV_SECRET_REDACTED>",
       "addedBy": "crawler:PR#22",
       "addedAt": "2026-12-16"
+    },
+    {
+      "id": "opsec-mac-address",
+      "category": "privacy-opsec",
+      "severity": "medium",
+      "description": "Hardware MAC address exposed in docs, logs, or PR text",
+      "pattern": "\\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\\b",
+      "flags": "gi",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "package-lock.json",
+        "src-tauri/Cargo.lock"
+      ],
+      "allowPatterns": [
+        "00:00:00:00:00:00",
+        "ff:ff:ff:ff:ff:ff",
+        "00:00:5e:"
+      ],
+      "replacement": "<mac-redacted>",
+      "addedBy": "crawler:ainish-coder#46",
+      "addedAt": "2026-12-18"
     }
   ]
 }
