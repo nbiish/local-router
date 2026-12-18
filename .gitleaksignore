@@ -18,3 +18,9 @@ dc32dbd0d6ca7de522998d153d12d7d08ab1b010:tests/wafer-discovery.test.mjs:generic-
 # Synthetic base64 JSON test fixture in bridge-tunnel.test.mjs (replaced with
 # runtime Buffer.from(...) in the follow-up commit). Triaged 2026-11-28.
 ec09f4abd868f35b35e81674a948d71f5c25245d:tests/bridge-tunnel.test.mjs:generic-api-key:135
+
+# Historical commit-pinned false positives triaged 2026-12-18 (runs 50284380724 / 50288030288):
+# - wafer-discovery.test.mjs:30: dummy 'test_wafer_persistence_key_123' test fixture
+# - 2026-11-18-11-usage-window-and-failure-rate.md:153: camelCase field name 'failureRate24h'
+4a8684709fa7b57f074c6690ae813f552364a394:tests/wafer-discovery.test.mjs:generic-api-key:30
+1816c87c9a929fefdac4633c1bfa5322ff0b612f:.agents/plans/2026-11-18-11-usage-window-and-failure-rate.md:generic-api-key:153
