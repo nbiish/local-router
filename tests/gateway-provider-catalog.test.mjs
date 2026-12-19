@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   gatewayModelAllowedForRouter,
+  gatewayModelCatalogDisplay,
   gatewayPresentedModelId,
   gatewayPresentedModelSegment,
   isGatewayRouterModel,
@@ -9,6 +10,11 @@ import {
   isClineFreeModel,
   resolveGatewayPresentedLegacyId
 } from '../build/gateway-provider-catalog.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('gateway presented segments are unique for :free models', () => {
   const a = gatewayPresentedModelSegment('openrouter/free');
@@ -65,4 +71,44 @@ test('gateway presented IDs include explicit tier suffixes', () => {
     resolveGatewayPresentedLegacyId('cline-minimax-minimax-m3'),
     'cline-minimax-minimax-m3-free'
   );
+});
+
+test('gateway catalog display preserves decimal versions, brand casing, and upstream variant labels', () => {
+  assert.equal(
+    gatewayModelCatalogDisplay('kilo', 'deepseek/deepseek-v4.1-flash-1214:tee'),
+    'kilo:DeepSeek V4.1 Flash 1214 (TEE) (paid)'
+  );
+  assert.equal(
+    gatewayModelCatalogDisplay('kilo', 'deepseek/deepseek-v4.1-flash-1214:batch'),
+    'kilo:DeepSeek V4.1 Flash 1214 (batch) (paid)'
+  );
+  assert.equal(
+    gatewayModelCatalogDisplay('kilo', 'amazon/ergo-1.0:tee'),
+    'kilo:Ergo 1.0 (TEE) (paid)'
+  );
+  assert.equal(
+    gatewayModelCatalogDisplay('kilo', 'google/gemma-4-31b-it:tee'),
+    'kilo:Gemma 4 31B IT (TEE) (paid)'
+  );
+  assert.equal(
+    gatewayModelCatalogDisplay('kilo', 'qwen/qwen3.5-27b:tee'),
+    'kilo:Qwen3.5 27B (TEE) (paid)'
+  );
+  assert.equal(
+    gatewayModelCatalogDisplay('kilo', 'stepfun/step-3.7-flash:free'),
+    'kilo:Step 3.7 Flash (free)'
+  );
+  // Presented IDs must remain unchanged for backwards compatibility with saved chains
+  assert.equal(
+    gatewayPresentedModelId('kilo', 'deepseek/deepseek-v4.1-flash-1214:tee'),
+    'kilo-deepseek-deepseek-v4.1-flash-1214-tee-paid'
+  );
+});
+
+test('providers catalog UI surfaces truthful :tee confidential badge and readable card width', () => {
+  const layoutSrc = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'pages', 'layout.ts'), 'utf8');
+  assert.ok(layoutSrc.includes('TEE · confidential'), 'UI must label :tee as confidential enclave variant');
+  assert.ok(layoutSrc.includes('NOT :free'), 'UI tooltip must clarify :tee is distinct from :free');
+  assert.ok(layoutSrc.includes('minmax(340px, 1fr)'), 'provider catalog cards must not squish to 240px');
+  assert.ok(layoutSrc.includes('model-row-actions'), 'model row actions must group cleanly with flex-wrap');
 });

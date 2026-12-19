@@ -211,14 +211,53 @@ export function gatewayPresentedModelId(providerName: string, upstreamId: string
   return `${prefix}-${segment}-${suffix}`;
 }
 
+const GATEWAY_VARIANT_LABELS: Readonly<Record<string, string>> = {
+  tee: '(TEE)',
+  batch: '(batch)',
+  fast: '(fast)',
+  thinking: '(thinking)',
+  us: '(US)',
+  cloud: '(cloud)'
+};
+
+const GATEWAY_TOKEN_LABELS: Readonly<Record<string, string>> = {
+  deepseek: 'DeepSeek',
+  minimax: 'MiniMax',
+  mimo: 'MiMo',
+  glm: 'GLM',
+  it: 'IT',
+  vl: 'VL',
+  fp8: 'FP8',
+  fp4: 'FP4',
+  bf16: 'BF16',
+  oss: 'OSS',
+  gpt: 'GPT'
+};
+
+function formatGatewayToken(part: string): string {
+  const lower = part.toLowerCase();
+  if (GATEWAY_TOKEN_LABELS[lower]) return GATEWAY_TOKEN_LABELS[lower];
+  if (/^\d+(?:\.\d+)?[bm]$/.test(lower)) return lower.toUpperCase();
+  if (/^a\d+(?:\.\d+)?[bm]$/.test(lower)) return lower.toUpperCase();
+  if (/^v\d+(?:\.\d+)*$/.test(lower)) return `V${lower.slice(1)}`;
+  return part.charAt(0).toUpperCase() + part.slice(1);
+}
+
 function formatGatewayFriendlyFallback(upstreamId: string): string {
   const tail = upstreamId.split('/').filter(Boolean).pop() || upstreamId;
-  return tail
-    .replace(/:free$/i, '')
-    .split(/[-._]+/)
+  let variantLabel = '';
+  const cleaned = tail.replace(/:([a-z0-9-]+)$/i, (_match, rawTag: string) => {
+    const tag = rawTag.toLowerCase();
+    if (tag === 'free') return '';
+    variantLabel = GATEWAY_VARIANT_LABELS[tag] || `(${rawTag})`;
+    return '';
+  });
+  const base = cleaned
+    .split(/[-_]+/)
     .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .map(formatGatewayToken)
     .join(' ');
+  return variantLabel ? `${base} ${variantLabel}`.trim() : base;
 }
 
 /** Config UI / catalog display: `cline:Nemotron Ultra 3 (free)`. */
