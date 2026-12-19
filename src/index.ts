@@ -96,6 +96,7 @@ import {
   providerHasNoLiveModelList
 } from './provider-model-registries';
 import {
+  collectDiscoveredEndpointPaths,
   formatModelVariantDisplaySuffix,
   inferModelVariant,
   isBatchOnlyEndpointList,
@@ -108,7 +109,8 @@ import {
   readPricingPer1M,
   readUpstreamNameHint,
   reconcileModelMetadata,
-  resolveBatchEndpointUrl
+  resolveBatchEndpointUrl,
+  resolveEndpointUrls
 } from './model-metadata';
 import {
   evaluateInboundAccess,
@@ -204,6 +206,8 @@ export type ProviderModel = {
   upstreamName?: string;
   /** Upstream supported endpoint paths when published (e.g. ["/api/v1/batches"]). */
   endpoints?: string[];
+  /** Every advertised upstream endpoint path resolved to its origin-safe full URL. */
+  endpointUrls?: Record<string, string>;
   /** Full upstream Batch API URL when the model supports asynchronous batch inference. */
   batchEndpoint?: string;
   /** Human-meaningful classification of opaque upstream tags (:tee, :batch, :free, etc.). */
@@ -1521,9 +1525,11 @@ function providerModelDisplay(
 }
 
 function enrichModelVariantMetadata(model: ProviderModel): ProviderModel {
+  const baseUrl = providerBaseUrlForBatch(model.provider);
   const variant = inferModelVariant(model.model, model.endpoints) ?? model.variant;
+  const endpointUrls = resolveEndpointUrls(baseUrl, model.endpoints) ?? model.endpointUrls;
   const batchEndpoint = resolveBatchEndpointUrl(
-    providerBaseUrlForBatch(model.provider),
+    baseUrl,
     model.model,
     model.endpoints
   ) ?? model.batchEndpoint;
@@ -1536,6 +1542,7 @@ function enrichModelVariantMetadata(model: ProviderModel): ProviderModel {
     ...model,
     display,
     ...(variant ? { variant } : {}),
+    ...(endpointUrls ? { endpointUrls } : {}),
     ...(batchEndpoint ? { batchEndpoint } : {})
   };
 }
@@ -3033,11 +3040,9 @@ function mapLiveRawModelsToCatalog(
       const upstreamName = rawUpstreamName ?? matchingBaseline.upstreamName;
       const pricingPer1M = rawPricingPer1M ?? matchingBaseline.pricingPer1M;
       const variant = inferModelVariant(modelId, endpoints);
-      const batchEndpoint = resolveBatchEndpointUrl(
-        providerBaseUrlForBatch(providerName),
-        modelId,
-        endpoints
-      );
+      const baseUrl = providerBaseUrlForBatch(providerName);
+      const endpointUrls = resolveEndpointUrls(baseUrl, endpoints);
+      const batchEndpoint = resolveBatchEndpointUrl(baseUrl, modelId, endpoints);
       // Live metadata wins over the registry baseline (2026-09-04): a cached
       // context/output value is only kept when upstream publishes none.
       providerModels.push({
@@ -3053,6 +3058,7 @@ function mapLiveRawModelsToCatalog(
         display: providerModelDisplay(providerName, modelId, { variant, batchEndpoint, endpoints }),
         ...(upstreamName ? { upstreamName } : {}),
         ...(endpoints ? { endpoints } : {}),
+        ...(endpointUrls ? { endpointUrls } : {}),
         ...(batchEndpoint ? { batchEndpoint } : {}),
         ...(variant ? { variant } : {}),
         ...(pricingPer1M ? { pricingPer1M } : {}),
@@ -3068,11 +3074,9 @@ function mapLiveRawModelsToCatalog(
     const rawTier = stringHint('tier') || stringHintPath('wafer.tier');
     const tier = rawTier === 'serverless_only' ? 'paid' : rawTier;
     const variant = inferModelVariant(modelId, rawEndpoints);
-    const batchEndpoint = resolveBatchEndpointUrl(
-      providerBaseUrlForBatch(providerName),
-      modelId,
-      rawEndpoints
-    );
+    const baseUrl = providerBaseUrlForBatch(providerName);
+    const endpointUrls = resolveEndpointUrls(baseUrl, rawEndpoints);
+    const batchEndpoint = resolveBatchEndpointUrl(baseUrl, modelId, rawEndpoints);
 
     providerModels.push({
       id: presentedId,
@@ -3081,6 +3085,7 @@ function mapLiveRawModelsToCatalog(
       display: providerModelDisplay(providerName, modelId, { variant, batchEndpoint, endpoints: rawEndpoints }),
       ...(rawUpstreamName ? { upstreamName: rawUpstreamName } : {}),
       ...(rawEndpoints ? { endpoints: rawEndpoints } : {}),
+      ...(endpointUrls ? { endpointUrls } : {}),
       ...(batchEndpoint ? { batchEndpoint } : {}),
       ...(variant ? { variant } : {}),
       ...(rawPricingPer1M ? { pricingPer1M: rawPricingPer1M } : {}),
@@ -3488,6 +3493,10 @@ function reconcileOverrideMetadataFromCache(providerName: string, discovered: Pr
     }
     if (fresh.endpoints && JSON.stringify(override.endpoints) !== JSON.stringify(fresh.endpoints)) {
       override.endpoints = fresh.endpoints;
+      changed = true;
+    }
+    if (fresh.endpointUrls && JSON.stringify(override.endpointUrls) !== JSON.stringify(fresh.endpointUrls)) {
+      override.endpointUrls = fresh.endpointUrls;
       changed = true;
     }
     if (fresh.batchEndpoint && override.batchEndpoint !== fresh.batchEndpoint) {
@@ -4076,8 +4085,10 @@ function openAIModelEntry(model: ProviderModel) {
     : resolveReasoningPolicy(model.provider, model.model).defaultLevel;
   const variant = model.variant ?? inferModelVariant(model.model, model.endpoints);
   const batchOnly = isBatchOnlyEndpointList(model.endpoints) || variant === 'batch';
+  const baseUrl = providerBaseUrlForBatch(model.provider);
+  const endpointUrls = model.endpointUrls ?? resolveEndpointUrls(baseUrl, model.endpoints);
   const batchEndpoint = model.batchEndpoint
-    ?? resolveBatchEndpointUrl(providerBaseUrlForBatch(model.provider), model.model, model.endpoints);
+    ?? resolveBatchEndpointUrl(baseUrl, model.model, model.endpoints);
   return {
     id: model.id,
     object: 'model',
@@ -4087,6 +4098,7 @@ function openAIModelEntry(model: ProviderModel) {
     ...(model.upstreamName ? { upstream_name: model.upstreamName } : {}),
     ...(variant ? { variant } : {}),
     ...(model.endpoints ? { endpoints: model.endpoints } : {}),
+    ...(endpointUrls ? { endpoint_urls: endpointUrls } : {}),
     ...(batchEndpoint ? { batch_endpoint: batchEndpoint } : {}),
     ...(model.pricingPer1M ? { pricing_per_1m: model.pricingPer1M } : {}),
     context_length: model.contextLength,
@@ -10062,6 +10074,132 @@ app.post(['/v1/chat/completions', '/chat/completions'], async (req: Request, res
 
 app.post(['/v1/embeddings', '/embeddings'], async (req: Request, res: Response) => {
   await handleEmbeddingRequest(req, res);
+});
+
+const BATCH_ID_SAFE_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+async function resolveBatchProxyTarget(req: Request, modelName?: string): Promise<
+  | { ok: true; providerName: string; provider: ProxyProvider; actualModel?: string; batchUrl: string; headers: Record<string, string> }
+  | { ok: false; status: number; error: string }
+> {
+  const queryProvider = String(req.query.provider || req.headers['x-local-router-provider'] || '').trim();
+  let providerName = queryProvider ? canonicalProviderSlug(queryProvider) : '';
+  let actualModel: string | undefined;
+
+  if (modelName) {
+    const resolved = resolveModelTarget(modelName);
+    if (resolved) {
+      if (!providerName) providerName = resolved.providerName;
+      actualModel = resolved.actualModel;
+    }
+  }
+  if (!providerName) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Specify a batch-capable model or ?provider=<slug> (e.g. openrouter, nous-portal).'
+    };
+  }
+  const provider = await loadProvider(providerName);
+  if (!provider || !provider.baseUrl) {
+    return { ok: false, status: 404, error: `Unknown provider "${providerName}".` };
+  }
+  const catalogMatch = modelName ? (findCatalogModel(modelName) || findProviderModel(modelName)) : undefined;
+  const batchUrl = catalogMatch?.batchEndpoint
+    ?? resolveBatchEndpointUrl(provider.baseUrl, actualModel || ':batch', catalogMatch?.endpoints);
+  if (!batchUrl || !/^https?:\/\//i.test(batchUrl)) {
+    return { ok: false, status: 400, error: `Provider "${providerName}" has no valid upstream batch URL.` };
+  }
+  try {
+    await assertSafeUpstreamUrl(batchUrl);
+  } catch (err: any) {
+    return { ok: false, status: 400, error: `Refused unsafe upstream batch URL: ${sanitizeDiagnosticText(String(err?.message || err))}` };
+  }
+  let headers: Record<string, string>;
+  try {
+    headers = provider.getHeaders();
+  } catch (err: any) {
+    return { ok: false, status: 503, error: sanitizeDiagnosticText(String(err?.message || err)) };
+  }
+  return { ok: true, providerName, provider, actualModel, batchUrl, headers };
+}
+
+async function forwardBatchProxyRequest(
+  req: Request,
+  res: Response,
+  method: 'GET' | 'POST',
+  suffix: string
+): Promise<void> {
+  const bodyModel = method === 'POST' && typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
+  const target = await resolveBatchProxyTarget(req, bodyModel);
+  if (!target.ok) {
+    res.status(target.status).json({ error: target.error });
+    return;
+  }
+  const upstreamUrl = `${target.batchUrl.replace(/\/+$/, '')}${suffix}`;
+  try {
+    const forwardBody = method === 'POST' && req.body && typeof req.body === 'object'
+      ? JSON.stringify({
+          ...req.body,
+          ...(target.actualModel ? { model: target.actualModel } : {})
+        })
+      : undefined;
+    const upstreamRes = await safeFetch(
+      upstreamUrl,
+      {
+        method,
+        headers: {
+          ...target.headers,
+          ...(forwardBody ? { 'Content-Type': 'application/json' } : {})
+        },
+        ...(forwardBody ? { body: forwardBody } : {})
+      }
+    );
+    const contentType = upstreamRes.headers.get('content-type') || 'application/json';
+    const text = await upstreamRes.text();
+    res.setHeader('x-local-router-provider', target.providerName);
+    res.setHeader('x-local-router-upstream-endpoint', '/batches');
+    res.status(upstreamRes.status).type(contentType).send(text);
+  } catch (err: any) {
+    res.status(502).json({
+      error: `Upstream batch request failed for "${target.providerName}": ${sanitizeDiagnosticText(String(err?.message || err))}`
+    });
+  }
+}
+
+app.get('/api/model-endpoints', (_req: Request, res: Response) => {
+  const endpoints = collectDiscoveredEndpointPaths(endpointModelsCache);
+  res.json({
+    totalModels: endpointModelsCache.length,
+    endpointCount: endpoints.length,
+    endpoints
+  });
+});
+
+app.post('/v1/batches', async (req: Request, res: Response) => {
+  await forwardBatchProxyRequest(req, res, 'POST', '');
+});
+
+app.get('/v1/batches', async (req: Request, res: Response) => {
+  await forwardBatchProxyRequest(req, res, 'GET', '');
+});
+
+app.get('/v1/batches/:batchId', async (req: Request, res: Response) => {
+  const batchId = String(req.params.batchId || '').trim();
+  if (!BATCH_ID_SAFE_RE.test(batchId)) {
+    res.status(400).json({ error: 'Invalid batchId format.' });
+    return;
+  }
+  await forwardBatchProxyRequest(req, res, 'GET', `/${encodeURIComponent(batchId)}`);
+});
+
+app.post('/v1/batches/:batchId/cancel', async (req: Request, res: Response) => {
+  const batchId = String(req.params.batchId || '').trim();
+  if (!BATCH_ID_SAFE_RE.test(batchId)) {
+    res.status(400).json({ error: 'Invalid batchId format.' });
+    return;
+  }
+  await forwardBatchProxyRequest(req, res, 'POST', `/${encodeURIComponent(batchId)}/cancel`);
 });
 
 function chatCompletionToAnthropicResponse(chatData: any, requestedModel?: string): any {

@@ -308,11 +308,163 @@ export function resolveBatchEndpointUrl(
   const isBatch = isBatchOnlyEndpointList(endpoints)
     || /:batch$/i.test(String(modelId || '').trim());
   if (!isBatch) return undefined;
-  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
-  if (!cleanBase) return '/api/v1/batches';
-  if (/\/batches$/i.test(cleanBase)) return cleanBase;
-  return `${cleanBase}/batches`;
+  const batchPath = Array.isArray(endpoints)
+    ? endpoints.find((ep) => BATCH_ENDPOINT_RE.test(ep))
+    : undefined;
+  return resolveEndpointUrl(baseUrl, batchPath || '/api/v1/batches') ?? '/api/v1/batches';
 }
+
+/**
+ * Resolve any provider-advertised relative endpoint path (e.g. `/api/v1/batches`,
+ * `/api/alpha/extractions`, `/api/v1/images`, `/v1/videos`, or a future path)
+ * against the provider's configured base URL without doubling `/api/v1` or `/v1`.
+ * Refuses absolute/off-origin URLs so discovery metadata can never steer keys off-box.
+ */
+export function resolveEndpointUrl(
+  baseUrl: string | undefined,
+  endpointPath: string
+): string | undefined {
+  const rawPath = String(endpointPath || '').trim();
+  if (!rawPath || !rawPath.startsWith('/') || rawPath.startsWith('//')) return undefined;
+  if (/[\\\r\n\0]/.test(rawPath)) return undefined;
+
+  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase) return rawPath;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(cleanBase);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  let joinedPath: string;
+  if (/^\/api\//i.test(rawPath)) {
+    if (/^\/api(\/|$)/i.test(basePath)) {
+      joinedPath = rawPath;
+    } else if (/^\/api\/v1(\/|$)/i.test(rawPath) && /\/v1$/i.test(basePath)) {
+      joinedPath = `${basePath}${rawPath.slice('/api/v1'.length)}`;
+    } else {
+      joinedPath = rawPath;
+    }
+  } else if (/^\/v1(\/|$)/i.test(rawPath) && /\/v1$/i.test(basePath)) {
+    joinedPath = `${basePath}${rawPath.slice('/v1'.length)}`;
+  } else if (basePath && rawPath.startsWith(`${basePath}/`)) {
+    joinedPath = rawPath;
+  } else {
+    joinedPath = `${basePath}${rawPath}`;
+  }
+
+  return `${parsed.origin}${joinedPath}`;
+}
+
+/** Resolve every advertised upstream endpoint path into a `{ [path]: fullUrl }` map. */
+export function resolveEndpointUrls(
+  baseUrl: string | undefined,
+  endpoints?: readonly string[]
+): Record<string, string> | undefined {
+  if (!Array.isArray(endpoints) || endpoints.length === 0) return undefined;
+  const out: Record<string, string> = {};
+  for (const ep of endpoints) {
+    const resolved = resolveEndpointUrl(baseUrl, ep);
+    if (resolved) out[ep] = resolved;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+const KNOWN_ENDPOINT_DESCRIPTIONS: Readonly<Record<string, string>> = {
+  '/chat/completions': 'Synchronous chat completions',
+  '/completions': 'Legacy text completions',
+  '/messages': 'Anthropic Messages wire format',
+  '/responses': 'OpenAI Responses API',
+  '/batches': 'Async Batch API (discounted, not sync chat)',
+  '/embeddings': 'Vector embeddings',
+  '/images': 'Image generation',
+  '/images/generations': 'Image generation',
+  '/videos': 'Video generation',
+  '/extractions': 'Structured extraction',
+  '/decisions': 'Typed decision models (System One)'
+};
+
+const LOCAL_ROUTER_PROXY_PATHS: readonly RegExp[] = [
+  /\/chat\/completions$/i,
+  /\/completions$/i,
+  /\/messages$/i,
+  /\/responses$/i,
+  /\/batches$/i,
+  /\/embeddings$/i,
+  /\/decisions$/i
+];
+
+export function describeEndpointPath(endpointPath: string): string {
+  const normalized = String(endpointPath || '').trim().toLowerCase().replace(/\/+$/, '');
+  const stripped = normalized.replace(/^\/(?:api\/)?(?:v\d+|alpha)(?=\/)/i, '');
+  if (KNOWN_ENDPOINT_DESCRIPTIONS[stripped]) return KNOWN_ENDPOINT_DESCRIPTIONS[stripped];
+  const lastSeg = stripped.split('/').filter(Boolean).pop() || normalized.replace(/^\/+/, '');
+  return lastSeg
+    ? `${lastSeg.charAt(0).toUpperCase()}${lastSeg.slice(1).replace(/[-_]+/g, ' ')} endpoint (discovered)`
+    : 'Discovered upstream endpoint';
+}
+
+export type DiscoveredEndpointSummary = {
+  path: string;
+  count: number;
+  description: string;
+  proxySupported: boolean;
+  providers: string[];
+};
+
+/**
+ * Build a live, sorted census of every endpoint advertised by any cached model
+ * across all providers, including newly introduced upstream endpoints.
+ */
+export function collectDiscoveredEndpointPaths(
+  models: ReadonlyArray<{ provider: string; endpoints?: readonly string[] }>
+): DiscoveredEndpointSummary[] {
+  const stats = new Map<string, { count: number; providers: Set<string> }>();
+  for (const model of models) {
+    if (!Array.isArray(model.endpoints)) continue;
+    for (const rawPath of model.endpoints) {
+      const ep = String(rawPath || '').trim();
+      if (!ep) continue;
+      let entry = stats.get(ep);
+      if (!entry) {
+        entry = { count: 0, providers: new Set<string>() };
+        stats.set(ep, entry);
+      }
+      entry.count += 1;
+      if (model.provider) entry.providers.add(model.provider);
+    }
+  }
+  return Array.from(stats.entries())
+    .map(([epPath, info]) => ({
+      path: epPath,
+      count: info.count,
+      description: describeEndpointPath(epPath),
+      proxySupported: LOCAL_ROUTER_PROXY_PATHS.some((re) => re.test(epPath)),
+      providers: Array.from(info.providers).sort()
+    }))
+    .sort((a, b) => b.count - a.count || a.path.localeCompare(b.path));
+}
+
+export type ModelDesignationEntry = {
+  tag: string;
+  label: string;
+  detail: string;
+};
+
+/** Concise reference for upstream model suffix designations surfaced in the UI. */
+export const MODEL_DESIGNATION_GLOSSARY: readonly ModelDesignationEntry[] = [
+  { tag: ':tee', label: 'Confidential Enclave (TEE)', detail: 'Hardware-encrypted, zero-retention compute; separate paid rate (NOT :free).' },
+  { tag: ':batch', label: 'Batch API only', detail: 'Async /batches endpoint (discounted); not synchronous /v1/chat/completions.' },
+  { tag: ':free', label: 'Free tier', detail: 'Upstream free-tier quota variant (may be rate-limited).' },
+  { tag: ':thinking', label: 'Thinking', detail: 'Reasoning-focused model variant.' },
+  { tag: ':us', label: 'US region', detail: 'Pinned to US-hosted inference capacity.' },
+  { tag: ':cloud', label: 'Cloud-hosted', detail: 'Remote cloud-served variant (e.g. Ollama cloud tags).' },
+  { tag: ':fast / :nitro / :floor', label: 'Routing modifiers', detail: 'Speed-, throughput-, or lowest-price-biased upstream routing variants.' }
+];
 
 /** Clear human-readable suffix explaining opaque upstream tags like `:tee` and `:batch`. */
 export function formatModelVariantDisplaySuffix(

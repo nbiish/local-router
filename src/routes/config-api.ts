@@ -1,6 +1,7 @@
 import path from "node:path";
 import express, { Request, Response } from 'express';
 import { checkUpdateStatus, applyUpdate } from "../update-checker";
+import { collectDiscoveredEndpointPaths } from "../model-metadata";
 import { ThinkingLevel } from '../reasoning';
 import { ProxyProvider } from '../types';
 import {
@@ -724,6 +725,7 @@ app.put('/api/model-source', (req: Request, res: Response) => {
 
 app.get('/api/model-curation', (req: Request, res: Response) => {
   const grouped = providerModelsGroupedByProvider(state.endpointModelsCache);
+  const discoveredEndpoints = collectDiscoveredEndpointPaths(state.endpointModelsCache);
   res.json({
     source: modelSourceConfig.source,
     curationEnabled: modelSourceConfig.curationEnabled,
@@ -731,6 +733,7 @@ app.get('/api/model-curation', (req: Request, res: Response) => {
     selectedCount: modelSourceConfig.curatedEndpointModelKeys.length,
     archivedKeys: modelSourceConfig.archivedModelKeys,
     totalModels: state.endpointModelsCache.length,
+    discoveredEndpoints,
     data: grouped
   });
 });
