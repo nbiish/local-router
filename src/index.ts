@@ -7181,6 +7181,17 @@ function shouldCascadeDirectModelToSystemFallback(modelName: string): boolean {
   if (isDecisionModelId(modelName) || (target ? isDecisionModelId(target.actualModel) : false)) {
     return false;
   }
+  // A batch-only model (:batch / endpoints:["/api/v1/batches"]) is an async
+  // Batch API target, never a synchronous chat model: return 400 pointing at
+  // the batch endpoint instead of cascading into the fallback chain.
+  const directCatalog = findCatalogModel(modelName) || findProviderModel(modelName);
+  if (
+    isBatchOnlyEndpointList(directCatalog?.endpoints)
+    || (target ? /:batch$/i.test(target.actualModel) : /:batch$/i.test(modelName))
+    || inferModelVariant(target?.actualModel || modelName, directCatalog?.endpoints) === 'batch'
+  ) {
+    return false;
+  }
   // A local backend misconfigured off-loopback is a configuration error, not an
   // availability failure: cascading would hide the reason behind a chain error.
   if (target && standardLocalBackend(target.providerName)) {
@@ -8237,7 +8248,10 @@ async function proxyModelAttempt(
   // Batch-only variants (:batch / endpoints:["/api/v1/batches"]) are async Batch
   // API endpoints, not synchronous chat completions. Fail fast with the exact
   // batch URL so callers (and fallback chains) never stall on an opaque error.
-  const targetCatalog = findCatalogModel(presentedModelName) || findCatalogModel(targetModelName) || findProviderModel(targetModelName);
+  // Look up `targetModelName` (the stage being attempted), NEVER
+  // `presentedModelName` (the original request, which would falsely classify
+  // every subsequent fallback step as batch-only).
+  const targetCatalog = findCatalogModel(targetModelName) || findProviderModel(targetModelName);
   const targetIsBatchOnly = isBatchOnlyEndpointList(targetCatalog?.endpoints)
     || /:batch$/i.test(target.actualModel)
     || inferModelVariant(target.actualModel, targetCatalog?.endpoints) === 'batch';
