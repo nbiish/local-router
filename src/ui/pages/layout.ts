@@ -2878,7 +2878,18 @@ export function renderLayout(
         }
 
         function rowSearchText(model, providerName) {
-          return [providerName, providerDisplayNameFor(providerName), model.id, model.display, model.model]
+          return [
+            providerName,
+            providerDisplayNameFor(providerName),
+            model.id,
+            model.display,
+            model.model,
+            model.upstreamName,
+            model.variant,
+            model.batchEndpoint,
+            model.variant === 'confidential-tee' ? 'confidential enclave tee encrypted zero retention' : '',
+            model.variant === 'batch' ? 'batch api async batches endpoint' : ''
+          ]
             .map(function(part) { return String(part || '').toLowerCase(); })
             .join('\\n');
         }
@@ -3115,28 +3126,47 @@ export function renderLayout(
 
         function modelVariantBadgeHtml(model) {
           const raw = String((model && model.model) || '').trim();
+          const variant = (model && model.variant) || '';
           const match = raw.match(/:([a-z0-9_-]+)$/i);
-          if (!match) return '';
-          const tag = match[1].toLowerCase();
-          if (tag === 'tee') {
-            return '<span class="variant-pill tee" title="Upstream Trusted Execution Environment (confidential enclave) variant — separate paid tier, NOT :free">TEE · confidential</span>';
+          const tag = match ? match[1].toLowerCase() : '';
+          if (variant === 'confidential-tee' || tag === 'tee') {
+            return '<span class="variant-pill tee" title="Upstream Trusted Execution Environment (hardware-encrypted confidential enclave, zero retention, separate paid rate — NOT :free)">Confidential Enclave (TEE)</span>';
           }
-          if (tag === 'free') {
+          if (variant === 'batch' || tag === 'batch') {
+            const ep = (model && model.batchEndpoint) ? String(model.batchEndpoint) : '/api/v1/batches';
+            return '<span class="variant-pill batch" title="Async Batch API only — endpoint: ' + escapeHtml(ep) + ' (not synchronous /v1/chat/completions)">Batch API only</span>';
+          }
+          if (variant === 'free' || tag === 'free') {
             return '<span class="variant-pill free" title="Upstream free-tier variant">free</span>';
           }
-          if (tag === 'batch') {
-            return '<span class="variant-pill batch" title="Upstream asynchronous batch variant">batch</span>';
-          }
-          if (tag === 'thinking') {
+          if (variant === 'thinking' || tag === 'thinking') {
             return '<span class="variant-pill other" title="Upstream thinking/reasoning variant">thinking</span>';
           }
-          if (tag === 'us') {
+          if (variant === 'us' || tag === 'us') {
             return '<span class="variant-pill other" title="Upstream US-region variant">US</span>';
           }
-          if (tag === 'cloud' || tag.endsWith('-cloud')) {
-            return '<span class="variant-pill other" title="Upstream cloud-hosted variant">' + escapeHtml(match[1]) + '</span>';
+          if (variant === 'cloud' || tag === 'cloud' || tag.endsWith('-cloud')) {
+            return '<span class="variant-pill other" title="Upstream cloud-hosted variant">' + escapeHtml(tag || 'cloud') + '</span>';
           }
           return '';
+        }
+
+        function modelMetaSublineHtml(model) {
+          const parts = [];
+          if (model && model.batchEndpoint) {
+            parts.push('Endpoint: ' + escapeHtml(model.batchEndpoint) + ' (async only — not /v1/chat/completions)');
+          } else if (model && Array.isArray(model.endpoints) && model.endpoints.length > 0) {
+            parts.push('Endpoints: ' + escapeHtml(model.endpoints.join(', ')));
+          }
+          if (model && model.pricingPer1M) {
+            const pIn = typeof model.pricingPer1M.input === 'number' ? '$' + model.pricingPer1M.input : null;
+            const pOut = typeof model.pricingPer1M.output === 'number' ? '$' + model.pricingPer1M.output : null;
+            if (pIn || pOut) {
+              parts.push('Pricing/1M: ' + [pIn ? pIn + ' in' : '', pOut ? pOut + ' out' : ''].filter(Boolean).join(' · '));
+            }
+          }
+          if (parts.length === 0) return '';
+          return '<br><span class="muted" style="font-size:11px;">' + parts.join(' · ') + '</span>';
         }
 
         function renderCurationCatalog() {
@@ -3187,7 +3217,7 @@ export function renderLayout(
               html += '<li data-search="' + escapeHtml(rowSearchText(model, group.provider)) + '" style="display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;">'
                 + '<label class="flag-toggle" style="display: flex; gap: 8px; align-items: flex-start; flex: 1 1 200px; min-width: 0;">'
                 + '<input type="checkbox" data-row-key="' + escapeHtml(key) + '"' + checked + ' onchange="toggleCatalogRow(this.dataset.rowKey, this.checked)">'
-                + '<span style="min-width: 0; overflow-wrap: anywhere;"><strong>' + escapeHtml(model.id) + '</strong>' + modelVariantBadgeHtml(model) + '<br><span class="muted">' + escapeHtml(model.display || model.model || '') + '</span></span>'
+                + '<span style="min-width: 0; overflow-wrap: anywhere;"><strong>' + escapeHtml(model.id) + '</strong>' + modelVariantBadgeHtml(model) + '<br><span class="muted">' + escapeHtml(model.display || model.model || '') + '</span>' + modelMetaSublineHtml(model) + '</span>'
                 + '</label>'
                 + '<span class="model-row-actions">'
                 + '<label class="flag-toggle" style="display: flex; gap: 4px; align-items: center; font-size: 11px; white-space: nowrap;" title="Serve toggle is the left checkbox; this one shows ' + escapeHtml(model.id) + ' in the config lists — uncheck to archive it out of the way">'

@@ -212,8 +212,8 @@ export function gatewayPresentedModelId(providerName: string, upstreamId: string
 }
 
 const GATEWAY_VARIANT_LABELS: Readonly<Record<string, string>> = {
-  tee: '(TEE)',
-  batch: '(batch)',
+  tee: '— Confidential Enclave (TEE)',
+  batch: '— Batch API only (/api/v1/batches)',
   fast: '(fast)',
   thinking: '(thinking)',
   us: '(US)',

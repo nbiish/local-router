@@ -216,3 +216,120 @@ export function reconcileModelMetadata<T extends {
 
   return { models: next, changed };
 }
+
+export type ModelVariantKind =
+  | 'confidential-tee'
+  | 'batch'
+  | 'free'
+  | 'thinking'
+  | 'us'
+  | 'cloud';
+
+export type ModelPricingPer1M = {
+  input?: number;
+  output?: number;
+};
+
+const SYNC_CHAT_ENDPOINT_RE = /\/(chat\/completions|completions|messages|responses)\/?$/i;
+const BATCH_ENDPOINT_RE = /\/batches\/?$/i;
+
+/** Read upstream `endpoints` list (e.g. `["/api/v1/batches"]`). */
+export function readEndpointsHint(raw: NumberRecord): string[] | undefined {
+  const value = raw.endpoints;
+  if (!Array.isArray(value)) return undefined;
+  const cleaned = value
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  return cleaned.length > 0 ? Array.from(new Set(cleaned)) : undefined;
+}
+
+/** Read upstream human-friendly model title (e.g. `"DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)"`). */
+export function readUpstreamNameHint(raw: NumberRecord): string | undefined {
+  const value = raw.name;
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function parsePerTokenUsdToPer1M(value: unknown): number | undefined {
+  const num = typeof value === 'number'
+    ? value
+    : typeof value === 'string' && value.trim() !== ''
+      ? Number(value)
+      : NaN;
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  // Round to 4 decimals so `$0.00000055 * 1_000_000` is cleanly `0.55`.
+  return Math.round(num * 1_000_000 * 10000) / 10000;
+}
+
+/** Read upstream per-token USD pricing converted to per-1M tokens. */
+export function readPricingPer1M(raw: NumberRecord): ModelPricingPer1M | undefined {
+  const pricing = raw.pricing;
+  if (!isRecord(pricing)) return undefined;
+  const input = parsePerTokenUsdToPer1M(pricing.prompt);
+  const output = parsePerTokenUsdToPer1M(pricing.completion);
+  if (input === undefined && output === undefined) return undefined;
+  return {
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {})
+  };
+}
+
+/** True when upstream advertises `/batches` and no synchronous chat/completion route. */
+export function isBatchOnlyEndpointList(endpoints?: readonly string[]): boolean {
+  if (!Array.isArray(endpoints) || endpoints.length === 0) return false;
+  const hasBatch = endpoints.some((ep) => BATCH_ENDPOINT_RE.test(ep));
+  const hasSync = endpoints.some((ep) => SYNC_CHAT_ENDPOINT_RE.test(ep));
+  return hasBatch && !hasSync;
+}
+
+/** Deterministic variant classification from upstream model ID and endpoint list. */
+export function inferModelVariant(modelId: string, endpoints?: readonly string[]): ModelVariantKind | undefined {
+  if (isBatchOnlyEndpointList(endpoints)) return 'batch';
+  const match = String(modelId || '').trim().match(/:([a-z0-9_-]+)$/i);
+  if (!match) return undefined;
+  const tag = match[1].toLowerCase();
+  if (tag === 'tee') return 'confidential-tee';
+  if (tag === 'batch') return 'batch';
+  if (tag === 'free') return 'free';
+  if (tag === 'thinking') return 'thinking';
+  if (tag === 'us') return 'us';
+  if (tag === 'cloud' || tag.endsWith('-cloud')) return 'cloud';
+  return undefined;
+}
+
+/** Build the full upstream Batch API URL from a provider base URL and endpoint hint. */
+export function resolveBatchEndpointUrl(
+  baseUrl: string | undefined,
+  modelId: string,
+  endpoints?: readonly string[]
+): string | undefined {
+  const isBatch = isBatchOnlyEndpointList(endpoints)
+    || /:batch$/i.test(String(modelId || '').trim());
+  if (!isBatch) return undefined;
+  const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (!cleanBase) return '/api/v1/batches';
+  if (/\/batches$/i.test(cleanBase)) return cleanBase;
+  return `${cleanBase}/batches`;
+}
+
+/** Clear human-readable suffix explaining opaque upstream tags like `:tee` and `:batch`. */
+export function formatModelVariantDisplaySuffix(
+  variant: ModelVariantKind | undefined,
+  batchEndpoint?: string
+): string {
+  if (variant === 'confidential-tee') {
+    return '— Confidential Enclave (TEE, encrypted & zero-retention, paid)';
+  }
+  if (variant === 'batch') {
+    return batchEndpoint
+      ? `— Batch API only (${batchEndpoint})`
+      : '— Batch API only (/batches)';
+  }
+  if (variant === 'free') return '— Free tier';
+  if (variant === 'thinking') return '— Thinking variant';
+  if (variant === 'us') return '— US region';
+  if (variant === 'cloud') return '— Cloud-hosted';
+  return '';
+}
