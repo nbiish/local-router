@@ -158,4 +158,29 @@ test('providers search section includes concise model suffix legend and dynamic 
   const indexSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.ts'), 'utf8');
   assert.ok(indexSrc.includes("app.get('/api/model-endpoints'"), 'must expose dynamic /api/model-endpoints census');
   assert.ok(indexSrc.includes("app.post('/v1/batches'"), 'must expose SSRF-safe /v1/batches proxy route');
+  assert.ok(indexSrc.includes("app.post(['/v1/images', '/v1/images/generations']"), 'must expose /v1/images proxy routes');
+  assert.ok(indexSrc.includes("app.post('/v1/videos'"), 'must expose /v1/videos proxy route');
+  assert.ok(indexSrc.includes("app.get('/v1/videos/:videoId/content'"), 'must expose /v1/videos/:id/content binary proxy');
+  assert.ok(indexSrc.includes("app.post(['/v1/extractions', '/api/alpha/extractions']"), 'must expose /v1/extractions proxy route');
+
+  // All 9 currently discovered upstream endpoints must be marked proxySupported: true
+  const all9 = collectDiscoveredEndpointPaths([
+    {
+      provider: 'openrouter',
+      endpoints: [
+        '/api/v1/chat/completions',
+        '/api/v1/completions',
+        '/api/v1/messages',
+        '/api/v1/responses',
+        '/api/v1/batches',
+        '/api/v1/embeddings',
+        '/api/v1/images',
+        '/api/v1/videos',
+        '/api/alpha/extractions'
+      ]
+    }
+  ]);
+  for (const ep of all9) {
+    assert.equal(ep.proxySupported, true, `expected ${ep.path} to report proxySupported: true`);
+  }
 });
