@@ -455,11 +455,16 @@ Primary implementation files:
 
 ## Hosted control plane
 
-The router is free and self-hostable forever. If you want zero-knowledge config sync across
-your machines, PQC-secured access keys, and an HTTPS bridge for tools that refuse localhost,
-there is a hosted control plane:
+The router is free and self-hostable forever. If you want built-in **FIPS 203 ML-KEM-768 + AES-256-GCM** multi-device `fallback-models` sync (zero extra passphrase, last-write-wins by most recently updated machine, zero plaintext on the server), PQC-secured custody & access keys (`/config/account`, `/api/pqc/custody`, `/api/account/sync/*`), and an HTTPS bridge for tools that refuse localhost, there is a hosted control plane:
 
 [local-router.com](https://local-router.com?utm_source=github-readme&utm_medium=readme&utm_campaign=gtm-2026-11&utm_content=hosted-section) — your local models, behind real HTTPS.
+
+### v1.2.7 Highlights
+
+- **Multi-device encrypted `fallback-models` sync (`src/fallback-cloud-sync.ts`)** — pairs each machine's ML-KEM-768 public key with your account to encrypt and sync your fallback chain end-to-end across macOS, Windows, and Linux within your tier quota (Free: 3 devices / 64 KiB, Pro: 10 / 256 KiB, Business: 50 / 1 MiB).
+- **`fallback-models` reset fixes** — added `fallbackMeta` tracking, serialized UI saves + `/api/fallback-chain/reorder`, non-destructive retention of unresolved steps on boot, loop-free file watching, and split-brain detection across checkout vs `~/.config/local-router/router-settings.json`.
+- **Product PQC custody & vault tooling** — exposed `/api/pqc/custody` and `/config/account` & `/config/fallback` sync controls, plus `pqc-secrets vault rekey [--no-mirror]` and eval-free bootstrap.
+- **Modal `DeepSeek-V4.1-Flash-1214` template & fail-closed PR OpSec CI** — `modal-proxy` ships template-only defaults (`MODAL_PROXY_ENDPOINT` + proxy tokens) and every PR runs the fail-closed OpSec/privacy/security gate with past-PR crawler feedback.
 
 ## Support
 

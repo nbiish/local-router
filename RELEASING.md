@@ -32,6 +32,7 @@ npm run build     # tsc
 - `package-lock.json` must be in sync with `package.json`. CI workflows use
   `npm ci || npm install` fallbacks, but `security-audit.yml` does not — a
   stale lockfile fails the audit. Sync with `npm install --package-lock-only`.
+- Every PR also passes the fail-closed OpSec/privacy/code-security gate (`.github/workflows/opsec-pr-gate.yml` + `.gitleaks.toml`) — never commit personal Modal endpoints, emails, local paths, MAC addresses, or secrets.
 - Never rely on shell globs in npm scripts: PowerShell (windows-latest CI legs)
   does not expand `tests/*.integration.test.mjs`. Enumerate test files
   explicitly in `test:integration`.
