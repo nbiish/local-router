@@ -76,23 +76,23 @@ test('gateway presented IDs include explicit tier suffixes', () => {
 test('gateway catalog display preserves decimal versions, brand casing, and upstream variant labels', () => {
   assert.equal(
     gatewayModelCatalogDisplay('kilo', 'deepseek/deepseek-v4.1-flash-1214:tee'),
-    'kilo:DeepSeek V4.1 Flash 1214 (TEE) (paid)'
+    'kilo:DeepSeek V4.1 Flash 1214 — Confidential Enclave (TEE) (paid)'
   );
   assert.equal(
     gatewayModelCatalogDisplay('kilo', 'deepseek/deepseek-v4.1-flash-1214:batch'),
-    'kilo:DeepSeek V4.1 Flash 1214 (batch) (paid)'
+    'kilo:DeepSeek V4.1 Flash 1214 — Batch API only (/api/v1/batches) (paid)'
   );
   assert.equal(
     gatewayModelCatalogDisplay('kilo', 'amazon/ergo-1.0:tee'),
-    'kilo:Ergo 1.0 (TEE) (paid)'
+    'kilo:Ergo 1.0 — Confidential Enclave (TEE) (paid)'
   );
   assert.equal(
     gatewayModelCatalogDisplay('kilo', 'google/gemma-4-31b-it:tee'),
-    'kilo:Gemma 4 31B IT (TEE) (paid)'
+    'kilo:Gemma 4 31B IT — Confidential Enclave (TEE) (paid)'
   );
   assert.equal(
     gatewayModelCatalogDisplay('kilo', 'qwen/qwen3.5-27b:tee'),
-    'kilo:Qwen3.5 27B (TEE) (paid)'
+    'kilo:Qwen3.5 27B — Confidential Enclave (TEE) (paid)'
   );
   assert.equal(
     gatewayModelCatalogDisplay('kilo', 'stepfun/step-3.7-flash:free'),
@@ -105,10 +105,12 @@ test('gateway catalog display preserves decimal versions, brand casing, and upst
   );
 });
 
-test('providers catalog UI surfaces truthful :tee confidential badge and readable card width', () => {
+test('providers catalog UI surfaces truthful :tee confidential and :batch endpoint badges', () => {
   const layoutSrc = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'pages', 'layout.ts'), 'utf8');
-  assert.ok(layoutSrc.includes('TEE · confidential'), 'UI must label :tee as confidential enclave variant');
+  assert.ok(layoutSrc.includes('Confidential Enclave (TEE)'), 'UI must explain :tee as Confidential Enclave (TEE)');
   assert.ok(layoutSrc.includes('NOT :free'), 'UI tooltip must clarify :tee is distinct from :free');
+  assert.ok(layoutSrc.includes('Batch API only'), 'UI must label batch-only models explicitly');
+  assert.ok(layoutSrc.includes('batchEndpoint'), 'UI must render the exact batch endpoint URL');
   assert.ok(layoutSrc.includes('minmax(340px, 1fr)'), 'provider catalog cards must not squish to 240px');
   assert.ok(layoutSrc.includes('model-row-actions'), 'model row actions must group cleanly with flex-wrap');
 });

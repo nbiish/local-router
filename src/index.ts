@@ -96,10 +96,19 @@ import {
   providerHasNoLiveModelList
 } from './provider-model-registries';
 import {
+  formatModelVariantDisplaySuffix,
+  inferModelVariant,
+  isBatchOnlyEndpointList,
+  type ModelPricingPer1M,
+  type ModelVariantKind,
   pickBaselineModel,
   readContextHint,
+  readEndpointsHint,
   readOutputHint,
-  reconcileModelMetadata
+  readPricingPer1M,
+  readUpstreamNameHint,
+  reconcileModelMetadata,
+  resolveBatchEndpointUrl
 } from './model-metadata';
 import {
   evaluateInboundAccess,
@@ -191,6 +200,16 @@ export type ProviderModel = {
   supportsReasoning: boolean;
   tier?: string;
   sourceUrl?: string;
+  /** Upstream human title (e.g. "DeepSeek: DeepSeek V4.1 Flash 1214 (TEE)"). */
+  upstreamName?: string;
+  /** Upstream supported endpoint paths when published (e.g. ["/api/v1/batches"]). */
+  endpoints?: string[];
+  /** Full upstream Batch API URL when the model supports asynchronous batch inference. */
+  batchEndpoint?: string;
+  /** Human-meaningful classification of opaque upstream tags (:tee, :batch, :free, etc.). */
+  variant?: ModelVariantKind;
+  /** Upstream per-1M token USD pricing when published. */
+  pricingPer1M?: ModelPricingPer1M;
   /**
    * Pinned decision-model row: always served while its provider key is
    * configured, never governed by curation toggles or catalog contents.
@@ -253,7 +272,7 @@ function isModelTarget(value: unknown): value is ModelTarget {
 }
 
 type AttemptFailure = {
-  errorType: 'unknown_model' | 'provider_not_found' | 'provider_config' | 'upstream_http' | 'upstream_parse_error' | 'upstream_http_quota' | 'upstream_http_payment_required' | 'upstream_http_auth' | 'upstream_http_rate_limit' | 'upstream_http_unavailable' | 'upstream_http_invalid_request' | 'upstream_route_not_found' | 'upstream_model_not_found' | 'empty_completion' | 'mid_stream_error' | 'decision_model_requires_decisions_api' | 'embedding_dimension_mismatch' | 'proxy_runtime' | 'health_cooldown';
+  errorType: 'unknown_model' | 'provider_not_found' | 'provider_config' | 'upstream_http' | 'upstream_parse_error' | 'upstream_http_quota' | 'upstream_http_payment_required' | 'upstream_http_auth' | 'upstream_http_rate_limit' | 'upstream_http_unavailable' | 'upstream_http_invalid_request' | 'upstream_route_not_found' | 'upstream_model_not_found' | 'empty_completion' | 'mid_stream_error' | 'decision_model_requires_decisions_api' | 'batch_model_requires_batch_api' | 'embedding_dimension_mismatch' | 'proxy_runtime' | 'health_cooldown';
   providerName?: string;
   actualModel?: string;
   status?: number;
@@ -1479,11 +1498,46 @@ function makeUniquePresentedModelName(
   return `${fullBase}-${suffix}`;
 }
 
-function providerModelDisplay(providerName: string, modelName: string) {
+function providerBaseUrlForBatch(providerName: string): string | undefined {
+  const summary = getProviderSummary(providerName);
+  if (!summary) return undefined;
+  return providerBaseUrl(summary);
+}
+
+function providerModelDisplay(
+  providerName: string,
+  modelName: string,
+  meta?: { variant?: ModelVariantKind; batchEndpoint?: string; endpoints?: string[] }
+) {
   if (providerName === 'kilo' || providerName === 'cline') {
     return gatewayModelCatalogDisplay(providerName, modelName);
   }
-  return `${providerPresentationPrefix(providerName)}:${modelName}`;
+  const base = `${providerPresentationPrefix(providerName)}:${modelName}`;
+  const variant = meta?.variant ?? inferModelVariant(modelName, meta?.endpoints);
+  const batchEndpoint = meta?.batchEndpoint
+    ?? resolveBatchEndpointUrl(providerBaseUrlForBatch(providerName), modelName, meta?.endpoints);
+  const suffix = formatModelVariantDisplaySuffix(variant, batchEndpoint);
+  return suffix ? `${base} ${suffix}` : base;
+}
+
+function enrichModelVariantMetadata(model: ProviderModel): ProviderModel {
+  const variant = inferModelVariant(model.model, model.endpoints) ?? model.variant;
+  const batchEndpoint = resolveBatchEndpointUrl(
+    providerBaseUrlForBatch(model.provider),
+    model.model,
+    model.endpoints
+  ) ?? model.batchEndpoint;
+  const display = providerModelDisplay(model.provider, model.model, {
+    variant,
+    batchEndpoint,
+    endpoints: model.endpoints
+  });
+  return {
+    ...model,
+    display,
+    ...(variant ? { variant } : {}),
+    ...(batchEndpoint ? { batchEndpoint } : {})
+  };
 }
 
 /**
@@ -2826,7 +2880,11 @@ function loadEndpointModelsCache(): void {
   try {
     const parsed = JSON.parse(fs.readFileSync(persistedPath, 'utf8'));
     if (Array.isArray(parsed)) {
-      endpointModelsCache = parsed;
+      endpointModelsCache = parsed.map((entry) =>
+        entry && typeof entry === 'object' && typeof entry.provider === 'string' && typeof entry.model === 'string'
+          ? enrichModelVariantMetadata(entry as ProviderModel)
+          : entry
+      );
     }
   } catch (error: any) {
     console.error('Failed to load persisted endpoint models cache:', sanitizeDiagnosticText(String(error?.message || error)));
@@ -2966,7 +3024,20 @@ function mapLiveRawModelsToCatalog(
       ?? booleanHintPath('wafer.capabilities.tools')
       ?? true;
 
+    const rawEndpoints = readEndpointsHint(raw as Record<string, unknown>);
+    const rawUpstreamName = readUpstreamNameHint(raw as Record<string, unknown>);
+    const rawPricingPer1M = readPricingPer1M(raw as Record<string, unknown>);
+
     if (matchingBaseline) {
+      const endpoints = rawEndpoints ?? matchingBaseline.endpoints;
+      const upstreamName = rawUpstreamName ?? matchingBaseline.upstreamName;
+      const pricingPer1M = rawPricingPer1M ?? matchingBaseline.pricingPer1M;
+      const variant = inferModelVariant(modelId, endpoints);
+      const batchEndpoint = resolveBatchEndpointUrl(
+        providerBaseUrlForBatch(providerName),
+        modelId,
+        endpoints
+      );
       // Live metadata wins over the registry baseline (2026-09-04): a cached
       // context/output value is only kept when upstream publishes none.
       providerModels.push({
@@ -2979,7 +3050,12 @@ function mapLiveRawModelsToCatalog(
         id: presentedId,
         provider: providerName,
         model: modelId,
-        display: providerModelDisplay(providerName, modelId),
+        display: providerModelDisplay(providerName, modelId, { variant, batchEndpoint, endpoints }),
+        ...(upstreamName ? { upstreamName } : {}),
+        ...(endpoints ? { endpoints } : {}),
+        ...(batchEndpoint ? { batchEndpoint } : {}),
+        ...(variant ? { variant } : {}),
+        ...(pricingPer1M ? { pricingPer1M } : {}),
         contextLength: readContextHint(raw) ?? matchingBaseline.contextLength ?? DEFAULT_CONTEXT_LENGTH,
         outputTokens: readOutputHint(raw) ?? matchingBaseline.outputTokens ?? DEFAULT_OUTPUT_TOKENS,
         supportsImages: resolvedSupportsImages || Boolean(matchingBaseline.supportsImages),
@@ -2991,12 +3067,23 @@ function mapLiveRawModelsToCatalog(
 
     const rawTier = stringHint('tier') || stringHintPath('wafer.tier');
     const tier = rawTier === 'serverless_only' ? 'paid' : rawTier;
+    const variant = inferModelVariant(modelId, rawEndpoints);
+    const batchEndpoint = resolveBatchEndpointUrl(
+      providerBaseUrlForBatch(providerName),
+      modelId,
+      rawEndpoints
+    );
 
     providerModels.push({
       id: presentedId,
       provider: providerName,
       model: modelId,
-      display: providerModelDisplay(providerName, modelId),
+      display: providerModelDisplay(providerName, modelId, { variant, batchEndpoint, endpoints: rawEndpoints }),
+      ...(rawUpstreamName ? { upstreamName: rawUpstreamName } : {}),
+      ...(rawEndpoints ? { endpoints: rawEndpoints } : {}),
+      ...(batchEndpoint ? { batchEndpoint } : {}),
+      ...(variant ? { variant } : {}),
+      ...(rawPricingPer1M ? { pricingPer1M: rawPricingPer1M } : {}),
       contextLength: readContextHint(raw) ?? DEFAULT_CONTEXT_LENGTH,
       outputTokens: readOutputHint(raw) ?? DEFAULT_OUTPUT_TOKENS,
       tier,
@@ -3390,6 +3477,30 @@ function reconcileOverrideMetadataFromCache(providerName: string, discovered: Pr
         override[key] = true;
         changed = true;
       }
+    }
+    if (fresh.display && override.display !== fresh.display) {
+      override.display = fresh.display;
+      changed = true;
+    }
+    if (fresh.upstreamName && override.upstreamName !== fresh.upstreamName) {
+      override.upstreamName = fresh.upstreamName;
+      changed = true;
+    }
+    if (fresh.endpoints && JSON.stringify(override.endpoints) !== JSON.stringify(fresh.endpoints)) {
+      override.endpoints = fresh.endpoints;
+      changed = true;
+    }
+    if (fresh.batchEndpoint && override.batchEndpoint !== fresh.batchEndpoint) {
+      override.batchEndpoint = fresh.batchEndpoint;
+      changed = true;
+    }
+    if (fresh.variant && override.variant !== fresh.variant) {
+      override.variant = fresh.variant;
+      changed = true;
+    }
+    if (fresh.pricingPer1M && JSON.stringify(override.pricingPer1M) !== JSON.stringify(fresh.pricingPer1M)) {
+      override.pricingPer1M = fresh.pricingPer1M;
+      changed = true;
     }
   }
 
@@ -3963,12 +4074,21 @@ function openAIModelEntry(model: ProviderModel) {
   const defaultLevel = model.provider === FALLBACK_PROVIDER_NAME
     ? 'medium'
     : resolveReasoningPolicy(model.provider, model.model).defaultLevel;
+  const variant = model.variant ?? inferModelVariant(model.model, model.endpoints);
+  const batchOnly = isBatchOnlyEndpointList(model.endpoints) || variant === 'batch';
+  const batchEndpoint = model.batchEndpoint
+    ?? resolveBatchEndpointUrl(providerBaseUrlForBatch(model.provider), model.model, model.endpoints);
   return {
     id: model.id,
     object: 'model',
     created: MODEL_ENTRY_CREATED_TIMESTAMP,
     owned_by: model.provider,
     display_name: model.display,
+    ...(model.upstreamName ? { upstream_name: model.upstreamName } : {}),
+    ...(variant ? { variant } : {}),
+    ...(model.endpoints ? { endpoints: model.endpoints } : {}),
+    ...(batchEndpoint ? { batch_endpoint: batchEndpoint } : {}),
+    ...(model.pricingPer1M ? { pricing_per_1m: model.pricingPer1M } : {}),
     context_length: model.contextLength,
     max_input_tokens: modelMaxInputTokens(model),
     max_output_tokens: modelMaxOutputTokens(model),
@@ -3994,7 +4114,9 @@ function openAIModelEntry(model: ProviderModel) {
       // Mirrored inside capabilities as well: xAI-shaped clients look here.
       ...(effortLevels.length > 0 ? { reasoning_effort: effortLevels } : {}),
       // Typed decision models are served by /api/alpha/decisions, never chat.
-      decisions: isDecisionModelId(model.model) || isDecisionModelId(model.id)
+      decisions: isDecisionModelId(model.model) || isDecisionModelId(model.id),
+      // Batch-only models (:batch / endpoints:["/api/v1/batches"]) are async only.
+      sync_chat: !batchOnly
     },
     // Top-level declared dial (StarNet's `reasoningEfforts`) plus the vendor
     // `effort.supported_levels` block it also reads. Both are the same list, so a
@@ -7349,6 +7471,8 @@ export function isRetryableAgainstSameMember(errorType: string): boolean {
   if (errorType === 'provider_not_found') return false;
   if (errorType === 'provider_config') return false;
   if (errorType === 'upstream_http_invalid_request') return false;
+  if (errorType === 'batch_model_requires_batch_api') return false;
+  if (errorType === 'decision_model_requires_decisions_api') return false;
   return true;
 }
 
@@ -8106,6 +8230,31 @@ async function proxyModelAttempt(
       error: {
         errorType: 'unknown_model',
         message: `Fallback model "${targetModelName}" cannot be nested inside another fallback route.`
+      }
+    };
+  }
+
+  // Batch-only variants (:batch / endpoints:["/api/v1/batches"]) are async Batch
+  // API endpoints, not synchronous chat completions. Fail fast with the exact
+  // batch URL so callers (and fallback chains) never stall on an opaque error.
+  const targetCatalog = findCatalogModel(presentedModelName) || findCatalogModel(targetModelName) || findProviderModel(targetModelName);
+  const targetIsBatchOnly = isBatchOnlyEndpointList(targetCatalog?.endpoints)
+    || /:batch$/i.test(target.actualModel)
+    || inferModelVariant(target.actualModel, targetCatalog?.endpoints) === 'batch';
+  if (targetIsBatchOnly) {
+    const batchUrl = targetCatalog?.batchEndpoint
+      ?? resolveBatchEndpointUrl(providerBaseUrlForBatch(target.providerName), target.actualModel, targetCatalog?.endpoints)
+      ?? '/api/v1/batches';
+    return {
+      ok: false,
+      error: {
+        errorType: 'batch_model_requires_batch_api',
+        status: 400,
+        providerName: target.providerName,
+        actualModel: target.actualModel,
+        message:
+          `"${targetModelName}" is an asynchronous Batch API model served at ${batchUrl}, not synchronous /v1/chat/completions. ` +
+          `Use the non-batch model variant for real-time chat completions.`
       }
     };
   }
@@ -9353,6 +9502,7 @@ async function handleChatCompletion(req: Request, res: Response, bodyOverrides?:
         : directModelResult.error.errorType === 'provider_config'
           ? 400
           : directModelResult.error.errorType === 'decision_model_requires_decisions_api'
+            || directModelResult.error.errorType === 'batch_model_requires_batch_api'
             ? 400
             : 500;
 
