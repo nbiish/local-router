@@ -104,7 +104,7 @@ export function renderLayout(
         a { color: var(--primary); }
         #message { margin-top: 15px; font-weight: bold; color: var(--success-text); }
         .muted { color: var(--muted); font-size: 14px; }
-        .catalog { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 16px; }
+        .catalog { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-top: 16px; }
         .provider-group { border: 1px solid var(--border); border-radius: 8px; padding: 14px; background: var(--surface-soft); }
         .provider-group h3 { margin: 0 0 8px; font-size: 16px; }
         .model-list { list-style: none; padding: 0; margin: 0; }
@@ -138,6 +138,12 @@ export function renderLayout(
         .candidate-status.ready { background: var(--success-bg); color: var(--success-text); }
         .candidate-status.no-key { background: var(--warning-bg); color: var(--warning-text); }
         .candidate-status.unavailable { background: var(--secondary-bg); color: var(--muted); }
+        .variant-pill { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; margin-left: 6px; vertical-align: middle; letter-spacing: 0.02em; white-space: nowrap; }
+        .variant-pill.tee { background: var(--primary-soft); color: var(--primary); }
+        .variant-pill.free { background: var(--success-bg); color: var(--success-text); }
+        .variant-pill.batch { background: var(--warning-bg); color: var(--warning-text); }
+        .variant-pill.other { background: var(--secondary-bg); color: var(--muted); }
+        .model-row-actions { display: inline-flex; gap: 8px; align-items: center; margin-left: auto; flex-shrink: 0; }
         .routing-info-box {
           margin-top: 14px;
           padding: 12px 14px;
@@ -3107,6 +3113,32 @@ export function renderLayout(
           refreshCurationMeta();
         }
 
+        function modelVariantBadgeHtml(model) {
+          const raw = String((model && model.model) || '').trim();
+          const match = raw.match(/:([a-z0-9_-]+)$/i);
+          if (!match) return '';
+          const tag = match[1].toLowerCase();
+          if (tag === 'tee') {
+            return '<span class="variant-pill tee" title="Upstream Trusted Execution Environment (confidential enclave) variant — separate paid tier, NOT :free">TEE · confidential</span>';
+          }
+          if (tag === 'free') {
+            return '<span class="variant-pill free" title="Upstream free-tier variant">free</span>';
+          }
+          if (tag === 'batch') {
+            return '<span class="variant-pill batch" title="Upstream asynchronous batch variant">batch</span>';
+          }
+          if (tag === 'thinking') {
+            return '<span class="variant-pill other" title="Upstream thinking/reasoning variant">thinking</span>';
+          }
+          if (tag === 'us') {
+            return '<span class="variant-pill other" title="Upstream US-region variant">US</span>';
+          }
+          if (tag === 'cloud' || tag.endsWith('-cloud')) {
+            return '<span class="variant-pill other" title="Upstream cloud-hosted variant">' + escapeHtml(match[1]) + '</span>';
+          }
+          return '';
+        }
+
         function renderCurationCatalog() {
           const catalogEl = document.getElementById('catalog');
           if (!catalogEl || !Array.isArray(curationCatalogData)) return;
@@ -3152,17 +3184,19 @@ export function renderLayout(
               // and reappear in the restore section below.
               if (curationArchivedKeys.has(key)) continue;
               const checked = curationSelectedKeys.has(key) ? ' checked' : '';
-              html += '<li data-search="' + escapeHtml(rowSearchText(model, group.provider)) + '" style="display: flex; gap: 12px; align-items: center;">'
-                + '<label class="flag-toggle" style="display: flex; gap: 8px; align-items: flex-start; flex: 1;">'
+              html += '<li data-search="' + escapeHtml(rowSearchText(model, group.provider)) + '" style="display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center;">'
+                + '<label class="flag-toggle" style="display: flex; gap: 8px; align-items: flex-start; flex: 1 1 200px; min-width: 0;">'
                 + '<input type="checkbox" data-row-key="' + escapeHtml(key) + '"' + checked + ' onchange="toggleCatalogRow(this.dataset.rowKey, this.checked)">'
-                + '<span><strong>' + escapeHtml(model.id) + '</strong><br><span class="muted">' + escapeHtml(model.display || model.model || '') + '</span></span>'
+                + '<span style="min-width: 0; overflow-wrap: anywhere;"><strong>' + escapeHtml(model.id) + '</strong>' + modelVariantBadgeHtml(model) + '<br><span class="muted">' + escapeHtml(model.display || model.model || '') + '</span></span>'
                 + '</label>'
+                + '<span class="model-row-actions">'
                 + '<label class="flag-toggle" style="display: flex; gap: 4px; align-items: center; font-size: 11px; white-space: nowrap;" title="Serve toggle is the left checkbox; this one shows ' + escapeHtml(model.id) + ' in the config lists — uncheck to archive it out of the way">'
                 + '<input type="checkbox" data-archive-key="' + escapeHtml(key) + '" checked onchange="toggleArchiveRow(this.dataset.archiveKey, this.checked)">'
                 + '<span class="muted">show</span></label>'
                 + '<button type="button" class="button-secondary" data-stage-fallback="' + escapeHtml(model.id) + '"'
                 + ' title="Stage ' + escapeHtml(model.id) + ' into the fallback-models chain — stays on this page"'
                 + ' style="padding: 1px 8px; font-size: 11px; white-space: nowrap;">+ Fallback</button>'
+                + '</span>'
                 + '</li>';
             }
             // No-match notice rides at the END of the list so real rows keep
