@@ -2816,6 +2816,19 @@ export function renderLayout(
             const toggleEl = document.getElementById('curationToggle');
             if (toggleEl) toggleEl.checked = curationEnabled;
 
+            const epSummaryEl = document.getElementById('discoveredEndpointsSummary');
+            if (epSummaryEl) {
+              const eps = Array.isArray(payload?.discoveredEndpoints) ? payload.discoveredEndpoints : [];
+              if (eps.length === 0) {
+                epSummaryEl.textContent = 'Discovered upstream endpoints: none cached yet (click Refresh All Provider Models).';
+              } else {
+                const items = eps.map(function(ep) {
+                  return ep.path + ' (' + ep.count + (ep.proxySupported ? ', proxied' : ', discovery') + ')';
+                });
+                epSummaryEl.textContent = 'Discovered upstream endpoints (' + eps.length + '): ' + items.join(' · ');
+              }
+            }
+
             countEl.innerText = servedData.length + ' models served'
               + (curationEnabled
                 ? ' (curated: ' + curationSelectedKeys.size + ' of ' + totalCurationModelCount() + ' ported)'
@@ -3153,8 +3166,12 @@ export function renderLayout(
 
         function modelMetaSublineHtml(model) {
           const parts = [];
+          const urlMap = (model && model.endpointUrls && typeof model.endpointUrls === 'object') ? model.endpointUrls : null;
           if (model && model.batchEndpoint) {
-            parts.push('Endpoint: ' + escapeHtml(model.batchEndpoint) + ' (async only — not /v1/chat/completions)');
+            parts.push('Endpoint: ' + escapeHtml(model.batchEndpoint) + ' (async Batch API — /v1/batches)');
+          } else if (urlMap && Object.keys(urlMap).length > 0) {
+            const epKeys = Object.keys(urlMap);
+            parts.push('Endpoints (' + epKeys.length + '): ' + escapeHtml(epKeys.join(', ')));
           } else if (model && Array.isArray(model.endpoints) && model.endpoints.length > 0) {
             parts.push('Endpoints: ' + escapeHtml(model.endpoints.join(', ')));
           }

@@ -207,6 +207,18 @@ export function renderProvidersPage(params: {
               <button id="catalogSearchClearBtn" type="button" class="button-secondary" onclick="clearCatalogSearch()" style="display: none;">Clear</button>
             </form>
             <div class="muted" id="catalogSearchStatus" style="margin-top: 6px; font-size: 13px;"></div>
+            <details class="endpoint-help" style="margin-top: 8px;">
+              <summary>Model suffix designations &amp; discovered upstream endpoints</summary>
+              <ul style="margin: 6px 0 6px 18px; padding: 0; font-size: 12px; line-height: 1.55;">
+                <li><code>:tee</code> — <strong>Confidential Enclave (TEE)</strong>: hardware-encrypted, zero-retention compute; separate paid rate (<em>not</em> <code>:free</code>).</li>
+                <li><code>:batch</code> — <strong>Batch API only</strong>: async <code>/batches</code> endpoint (discounted; <em>not</em> sync <code>/v1/chat/completions</code>).</li>
+                <li><code>:free</code> — Free-tier upstream variant (may be rate-limited).</li>
+                <li><code>:thinking</code> — Reasoning-focused model variant.</li>
+                <li><code>:us</code> — Pinned to US-region capacity · <code>:cloud</code> — Remote cloud-hosted tag (e.g. Ollama cloud).</li>
+                <li><code>:fast</code> / <code>:nitro</code> / <code>:floor</code> — Speed-, throughput-, or lowest-price-biased upstream routing modifiers.</li>
+              </ul>
+              <div class="muted" id="discoveredEndpointsSummary" style="font-size: 12px; margin-top: 4px;">Loading discovered upstream endpoints…</div>
+            </details>
             <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px;">
               <label class="flag-toggle">
                 <input id="filterConfiguredToggle" type="checkbox" checked onchange="setFilterConfigured(this.checked)">

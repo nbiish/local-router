@@ -4,13 +4,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  collectDiscoveredEndpointPaths,
+  describeEndpointPath,
   formatModelVariantDisplaySuffix,
   inferModelVariant,
   isBatchOnlyEndpointList,
+  MODEL_DESIGNATION_GLOSSARY,
   readEndpointsHint,
   readPricingPer1M,
   readUpstreamNameHint,
-  resolveBatchEndpointUrl
+  resolveBatchEndpointUrl,
+  resolveEndpointUrl,
+  resolveEndpointUrls
 } from '../build/model-metadata.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -94,4 +99,63 @@ test('batch guard checks stage targetModelName (not original presentedModelName)
     cascadeFn.includes("inferModelVariant(target?.actualModel || modelName, directCatalog?.endpoints) === 'batch'"),
     'direct batch-only chat requests must not cascade into the fallback chain'
   );
+});
+
+test('resolveEndpointUrl and resolveEndpointUrls handle /api/v1, /api/alpha, future paths, and reject off-origin SSRF', () => {
+  assert.equal(
+    resolveEndpointUrl('https://openrouter.ai/api/v1', '/api/v1/batches'),
+    'https://openrouter.ai/api/v1/batches'
+  );
+  assert.equal(
+    resolveEndpointUrl('https://openrouter.ai/api/v1', '/api/alpha/extractions'),
+    'https://openrouter.ai/api/alpha/extractions'
+  );
+  assert.equal(
+    resolveEndpointUrl('https://inference-api.nousresearch.com/v1', '/api/v1/batches'),
+    'https://inference-api.nousresearch.com/v1/batches'
+  );
+  assert.equal(
+    resolveEndpointUrl('https://inference-api.nousresearch.com/v1', '/api/v1/videos'),
+    'https://inference-api.nousresearch.com/v1/videos'
+  );
+  assert.equal(
+    resolveEndpointUrl('https://openrouter.ai/api/v1', '/api/v1/future-modality'),
+    'https://openrouter.ai/api/v1/future-modality'
+  );
+  // Reject absolute or protocol-relative URLs (SSRF guard)
+  assert.equal(resolveEndpointUrl('https://openrouter.ai/api/v1', 'https://evil.example/steal'), undefined);
+  assert.equal(resolveEndpointUrl('https://openrouter.ai/api/v1', '//evil.example/steal'), undefined);
+  assert.deepEqual(
+    resolveEndpointUrls('https://openrouter.ai/api/v1', ['/api/v1/batches', '/api/v1/images', '/api/alpha/extractions']),
+    {
+      '/api/v1/batches': 'https://openrouter.ai/api/v1/batches',
+      '/api/v1/images': 'https://openrouter.ai/api/v1/images',
+      '/api/alpha/extractions': 'https://openrouter.ai/api/alpha/extractions'
+    }
+  );
+});
+
+test('collectDiscoveredEndpointPaths adapts dynamically to new upstream endpoints', () => {
+  const census = collectDiscoveredEndpointPaths([
+    { provider: 'openrouter', endpoints: ['/api/v1/chat/completions', '/api/v1/batches', '/api/v1/audio-synth'] },
+    { provider: 'nous-portal', endpoints: ['/api/v1/batches', '/api/alpha/extractions'] }
+  ]);
+  const byPath = new Map(census.map((e) => [e.path, e]));
+  assert.equal(byPath.get('/api/v1/batches').count, 2);
+  assert.equal(byPath.get('/api/v1/batches').proxySupported, true);
+  assert.deepEqual(byPath.get('/api/v1/batches').providers, ['nous-portal', 'openrouter']);
+  assert.equal(byPath.get('/api/v1/audio-synth').proxySupported, false);
+  assert.equal(describeEndpointPath('/api/v1/audio-synth'), 'Audio synth endpoint (discovered)');
+  assert.equal(byPath.get('/api/alpha/extractions').description, 'Structured extraction');
+});
+
+test('providers search section includes concise model suffix legend and dynamic endpoint summary', () => {
+  const providersSrc = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'pages', 'providers.ts'), 'utf8');
+  assert.ok(providersSrc.includes('Model suffix designations'), 'search section must include concise designation legend');
+  assert.ok(providersSrc.includes('discoveredEndpointsSummary'), 'search section must include live discovered endpoint summary');
+  assert.ok(MODEL_DESIGNATION_GLOSSARY.some((e) => e.tag === ':tee'));
+  assert.ok(MODEL_DESIGNATION_GLOSSARY.some((e) => e.tag === ':batch'));
+  const indexSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.ts'), 'utf8');
+  assert.ok(indexSrc.includes("app.get('/api/model-endpoints'"), 'must expose dynamic /api/model-endpoints census');
+  assert.ok(indexSrc.includes("app.post('/v1/batches'"), 'must expose SSRF-safe /v1/batches proxy route');
 });
