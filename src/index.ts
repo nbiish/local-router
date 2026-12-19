@@ -128,13 +128,23 @@ import {
 import {
   loadCurationConfigs,
   loadRouterSettings,
+  legacyRouterSettingsPath,
   routerSettingsLocation,
   routerSettingsPath,
   saveRouterSettings,
   seedRouterSettings,
   loadAgentProxyConfig,
-  AgentProxyConfig
+  AgentProxyConfig,
+  FallbackSyncMeta
 } from './config-persistence';
+import {
+  FALLBACK_SYNC_BLOB_NAME,
+  loadSyncSettings,
+  nextFallbackSyncMeta,
+  normalizeFallbackSyncMeta,
+  syncFallbackWithAccount
+} from './fallback-cloud-sync';
+import { ensureDevicePqcIdentity } from './pqc-entitlement';
 import { describeConfigLocation } from './config-paths';
 import { normalizeGatewayChatCompletionBody } from './gateway-response';
 import {
@@ -1890,6 +1900,150 @@ export function cloneFallbackModel(model: FallbackModel): FallbackModel {
 let lastKnownSystemChain: string[] | null = null;
 /** Content snapshot of the last-applied router-settings.json (loop guard for the file watcher). */
 let lastAppliedSettingsSnapshot = '';
+/** Monotonic LWW version metadata for cross-machine PQC cloud sync. */
+let currentFallbackMeta: FallbackSyncMeta | undefined = undefined;
+/** Debounced background cloud push timer triggered by operator edits. */
+let fallbackCloudPushTimer: NodeJS.Timeout | undefined;
+let fallbackCloudSyncInFlight = false;
+
+export type PersistFallbackOptions = {
+  /** Bump fallbackMeta (revision + updatedAt + originDeviceId). Default: true. */
+  bumpMeta?: boolean;
+  /** Apply an incoming remote meta verbatim instead of bumping locally. */
+  incomingMeta?: FallbackSyncMeta;
+  /** Skip scheduling a background cloud push after this write. Default: false. */
+  skipCloudPush?: boolean;
+};
+
+function currentSyncOriginDeviceId(): string {
+  try {
+    return ensureDevicePqcIdentity().deviceId;
+  } catch {
+    return os.hostname() || 'local';
+  }
+}
+
+export function getCurrentFallbackMeta(): FallbackSyncMeta | undefined {
+  return currentFallbackMeta ? { ...currentFallbackMeta } : undefined;
+}
+
+export function detectSplitBrainRouterSettings(): {
+  splitBrain: boolean;
+  authoritativePath: string;
+  legacyPath: string;
+  authoritativeSteps: number;
+  legacySteps: number;
+  authoritativeUpdatedAt: string | null;
+  legacyUpdatedAt: string | null;
+} {
+  const authPath = path.resolve(routerSettingsPath());
+  const legacyPath = path.resolve(legacyRouterSettingsPath());
+  const countSteps = (file: string): { count: number; updatedAt: string | null; sig: string } => {
+    try {
+      if (!fs.existsSync(file)) return { count: 0, updatedAt: null, sig: '' };
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const text = typeof parsed?.fallbackModelsText === 'string' ? parsed.fallbackModelsText.trim() : '';
+      const lines = text ? text.split(/\r?\n/).map((l: string) => l.trim()).filter(Boolean) : [];
+      const updatedAt = typeof parsed?.fallbackMeta?.updatedAt === 'string' ? parsed.fallbackMeta.updatedAt : null;
+      return { count: lines.length, updatedAt, sig: lines.join('\n') };
+    } catch {
+      return { count: 0, updatedAt: null, sig: '' };
+    }
+  };
+  const a = countSteps(authPath);
+  const b = countSteps(legacyPath);
+  const differs = authPath !== legacyPath && fs.existsSync(authPath) && fs.existsSync(legacyPath) && a.sig !== b.sig;
+  return {
+    splitBrain: differs,
+    authoritativePath: authPath,
+    legacyPath,
+    authoritativeSteps: a.count,
+    legacySteps: b.count,
+    authoritativeUpdatedAt: a.updatedAt,
+    legacyUpdatedAt: b.updatedAt
+  };
+}
+
+function scheduleFallbackCloudPush(): void {
+  if (!shouldServe || process.env.LOCAL_ROUTER_CLOUD_SYNC === 'false') return;
+  const syncCfg = loadSyncSettings();
+  if (!syncCfg.autoSync) return;
+  if (fallbackCloudPushTimer) clearTimeout(fallbackCloudPushTimer);
+  fallbackCloudPushTimer = setTimeout(() => {
+    void runFallbackCloudSync('auto');
+  }, 1500);
+}
+
+async function runFallbackCloudSync(mode: 'auto' | 'push' | 'pull' = 'auto') {
+  if (fallbackCloudSyncInFlight) {
+    return { ok: false, action: 'skipped' as const, reason: 'sync_in_progress' };
+  }
+  fallbackCloudSyncInFlight = true;
+  try {
+    return await syncFallbackWithAccount({
+      mode,
+      getLocalSettings: () => {
+        const current = loadRouterSettings();
+        const sysRoute = fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID];
+        let text = current.fallbackModelsText || '';
+        if (sysRoute && Array.isArray(sysRoute.models)) {
+          const disabled = new Set(Array.isArray(sysRoute.disabledModels) ? sysRoute.disabledModels : []);
+          text = sysRoute.models.map((m) => (disabled.has(m) ? `${m} disabled` : m)).join('\n');
+        }
+        const routes = Object.values(fallbackModelStore)
+          .map((m) => cloneFallbackModel(m))
+          .sort((a, b) => a.id.localeCompare(b.id));
+        return {
+          ...current,
+          fallbackModelsText: text,
+          routes,
+          ...(currentFallbackMeta ? { fallbackMeta: { ...currentFallbackMeta } } : {})
+        };
+      },
+      applyRemoteSettings: (incoming) => {
+        const prevModels = Array.isArray(fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID]?.models)
+          ? fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID].models
+          : [];
+        if (prevModels.length > 0) {
+          snapshotFallbackChainBackup(prevModels);
+        }
+        for (const r of incoming.routes) {
+          const parsed = parseFallbackModel(r, { allowShort: true });
+          if (parsed.ok) {
+            fallbackModelStore[parsed.model.id] = cloneFallbackModel(parsed.model);
+          }
+        }
+        const parsedSys = parseFallbackModel(
+          { id: SYSTEM_FALLBACK_ROUTE_ID, modelsText: incoming.fallbackModelsText },
+          { allowShort: true }
+        );
+        if (parsedSys.ok) {
+          fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID] = cloneFallbackModel(parsedSys.model);
+        }
+        applyEmbeddingProviderOrderToStore();
+        persistFallbackModels({ incomingMeta: incoming.meta, skipCloudPush: true });
+        console.log(
+          `[sync] Applied ${FALLBACK_SYNC_BLOB_NAME} rev ${incoming.meta.revision} from ${incoming.meta.originDeviceId} ` +
+          `(${fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID]?.models?.length || 0} system chain step(s)).`
+        );
+      }
+    });
+  } finally {
+    fallbackCloudSyncInFlight = false;
+  }
+}
+
+function startFallbackCloudSyncLoop(): void {
+  if (!shouldServe || process.env.LOCAL_ROUTER_CLOUD_SYNC === 'false') return;
+  setTimeout(() => {
+    if (loadSyncSettings().autoSync) void runFallbackCloudSync('auto');
+  }, 5000);
+  const tickMs = Math.max(30, loadSyncSettings().intervalSeconds || 300) * 1000;
+  const timer = setInterval(() => {
+    if (loadSyncSettings().autoSync) void runFallbackCloudSync('auto');
+  }, tickMs);
+  if (typeof timer.unref === 'function') timer.unref();
+}
 
 function snapshotFallbackChainBackup(previousModels: string[]): void {
   try {
@@ -1913,7 +2067,7 @@ function snapshotFallbackChainBackup(previousModels: string[]): void {
   }
 }
 
-function persistFallbackModels() {
+function persistFallbackModels(options: PersistFallbackOptions = {}) {
   ensureLocalRouterConfigDir();
   const sysRouteBefore = fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID];
   const beforeModels = Array.isArray(sysRouteBefore?.models) ? sysRouteBefore.models : [];
@@ -1940,9 +2094,29 @@ function persistFallbackModels() {
         .map((m) => (disabled.has(m) ? `${m} disabled` : m))
         .join('\n');
     }
-    const merged = { ...loadRouterSettings(), fallbackModelsText: text, routes };
+    const existing = loadRouterSettings();
+    const baseMeta = currentFallbackMeta || existing.fallbackMeta;
+    let nextMeta: FallbackSyncMeta | undefined;
+    if (options.incomingMeta) {
+      nextMeta = normalizeFallbackSyncMeta(options.incomingMeta, currentSyncOriginDeviceId());
+    } else if (options.bumpMeta === false) {
+      nextMeta = baseMeta ? normalizeFallbackSyncMeta(baseMeta, currentSyncOriginDeviceId()) : undefined;
+    } else {
+      nextMeta = nextFallbackSyncMeta(baseMeta, currentSyncOriginDeviceId());
+    }
+    currentFallbackMeta = nextMeta;
+
+    const merged = {
+      ...existing,
+      fallbackModelsText: text,
+      routes,
+      ...(nextMeta ? { fallbackMeta: nextMeta } : {})
+    };
     lastAppliedSettingsSnapshot = JSON.stringify({ fallbackModelsText: text, routes });
     saveRouterSettings(merged);
+    if (!options.skipCloudPush && options.bumpMeta !== false) {
+      scheduleFallbackCloudPush();
+    }
   } catch (error: any) {
     console.error(
       '[config] failed to persist the chain to router-settings.json:',
@@ -2059,23 +2233,17 @@ function applyRouterSettingsToStore(): boolean {
       );
     }
     if (!parsedRoute.ok) continue;
-    // Drop only the steps that reference an unknown model. Discarding the whole route would make
-    // a single stale entry silently erase an operator's chain — which is how a purpose-scoped
-    // route disappeared entirely when one of its steps was not in the curated catalog.
+    // Keep ALL authored steps intact even if temporarily unresolvable on this machine
+    // (e.g., before async provider discovery completes, or after syncing from another
+    // machine with a different provider key set). Runtime routing skips unresolvable
+    // steps cleanly via findCatalogModel/findProviderModel. Never prune on load —
+    // pruning + watcher echo-write was how saved chains silently lost steps!
     const referenceCheck = validateFallbackReferences(parsedRoute.model);
     if (!referenceCheck.ok) {
-      const keep = parsedRoute.model.models.filter((entry) => !referenceCheck.unresolved.includes(entry));
-      if (keep.length === 0) {
-        console.warn(
-          `[config] Route "${parsedRoute.model.id}" has no resolvable steps and was skipped: ${referenceCheck.error}`
-        );
-        continue;
-      }
       console.warn(
-        `[config] Route "${parsedRoute.model.id}" had unresolvable step(s) removed: ` +
-          `${parsedRoute.model.models.filter((entry) => !keep.includes(entry)).join(', ')}`
+        `[config] Route "${parsedRoute.model.id}" has ${referenceCheck.unresolved.length} currently unresolved step(s) ` +
+        `(preserved, skipped at runtime until available): ${referenceCheck.unresolved.join(', ')}`
       );
-      parsedRoute = { ok: true, model: { ...parsedRoute.model, models: keep } };
     }
     fallbackModelStore[parsedRoute.model.id] = cloneFallbackModel(parsedRoute.model);
     appliedRoutes++;
@@ -2089,6 +2257,10 @@ function applyRouterSettingsToStore(): boolean {
     }
   }
 
+  if (settings.fallbackMeta) {
+    currentFallbackMeta = normalizeFallbackSyncMeta(settings.fallbackMeta, currentSyncOriginDeviceId());
+  }
+
   if (appliedRoutes === 0) return false;
   lastAppliedSettingsSnapshot = JSON.stringify({ fallbackModelsText: settings.fallbackModelsText || '', routes: declaredRoutes });
   return true;
@@ -2097,6 +2269,15 @@ function applyRouterSettingsToStore(): boolean {
 function loadPersistedRouterSettings() {
   const location = routerSettingsLocation();
   console.log(`[config] chain config: ${describeConfigLocation(location)}`);
+  const drift = detectSplitBrainRouterSettings();
+  if (drift.splitBrain) {
+    console.warn(
+      `[config] SPLIT-BRAIN WARNING: two different router-settings.json files exist on this machine!\n` +
+      `  authoritative: ${drift.authoritativePath} (${drift.authoritativeSteps} step(s))\n` +
+      `  legacy/app:    ${drift.legacyPath} (${drift.legacySteps} step(s))\n` +
+      `  Packaged desktop builds read the machine file; checkout builds read the repo file. Pair both or export/sync via /config/fallback.`
+    );
+  }
   try {
     const applied = applyRouterSettingsToStore();
     if (applied) {
@@ -2149,10 +2330,13 @@ function watchRouterSettingsFile(): void {
         });
         if (snapshot === lastAppliedSettingsSnapshot) return; // our own write
         if (applyRouterSettingsToStore()) {
-          // A hand-edited routes file can also reorder the embedding chain, so the same provider
-          // pin is re-applied here before the change is persisted.
-          enforceEmbeddingProviderOrder();
-          persistFallbackModels();
+          // Only re-persist if the embedding provider pin actually changed the order —
+          // never echo-write unchanged user edits back to disk (prevents watcher loops
+          // and keeps external sync metadata intact).
+          const pin = applyEmbeddingProviderOrderToStore();
+          if (pin.applied) {
+            persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
+          }
           const sysRoute = fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID];
           const stepCount = Array.isArray(sysRoute?.models) ? sysRoute!.models.length : 0;
           console.log(`[config] router-settings.json changed on disk — reloaded (${stepCount} system chain step(s)).`);
@@ -5796,6 +5980,9 @@ const configApiDeps = {
   modelStore,
   parseProviderModels,
   persistFallbackModels,
+  getCurrentFallbackMeta,
+  detectSplitBrainRouterSettings,
+  runFallbackCloudSync,
   persistedProviderModelOverrides,
   providerModelSource,
   resolveCatalogModels,
@@ -5991,6 +6178,7 @@ migrateLegacyFallbackModelsFile();
 loadPersistedRouterSettings();
 if (shouldServe) {
   watchRouterSettingsFile();
+  startFallbackCloudSyncLoop();
 }
 loadPersistedSystemPrompt();
 loadPersistedThinkingConfig();
@@ -6122,7 +6310,7 @@ function ensureSystemFallbackRouteExists() {
   if (fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID]) return;
   fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID] = { id: SYSTEM_FALLBACK_ROUTE_ID, models: [], disabledModels: [] };
   try {
-    persistFallbackModels();
+    persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
     console.log(`[router] Created empty system fallback chain "${SYSTEM_FALLBACK_ROUTE_ID}" (no curated steps — add your own).`);
   } catch (error: any) {
     console.error('[router] Failed to persist empty system fallback chain:', sanitizeDiagnosticText(String(error?.message || error)));
@@ -6175,7 +6363,7 @@ function ensurePurposeFallbackRoutes() {
 
   if (created > 0) {
     try {
-      persistFallbackModels();
+      persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
     } catch (error: any) {
       console.error(
         '[router] Failed to persist purpose-scoped fallback routes:',
@@ -6305,7 +6493,7 @@ function enforceEmbeddingProviderOrder(): void {
   if (!plan.applied) return;
 
   try {
-    persistFallbackModels();
+    persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
   } catch (error: any) {
     route.models = previous;
     console.error(

@@ -69,6 +69,26 @@ export function renderFallbackPage(params: {
                       <p class="muted" style="margin:10px 0 0;">This page is the only fallback chain editor. Use the <strong>+ Fallback</strong> button on any model in the Providers &amp; Models catalog to stage it here (existing chains save instantly); then drag to order. Configure provider keys — candidates light up when ready.</p>
         </div>
       </div>
+      <div class="card" id="cloudSyncCard">
+        <div class="catalog-meta">
+          <div>
+            <h3>Account Fallback Sync (PQC Multi-Device)</h3>
+            <p class="muted">Keep all machines connected to your account on the most recently updated <code>fallback-models</code> order. Encrypted client-side per paired device with FIPS 203 <code>ML-KEM-768</code> + <code>AES-256-GCM</code> (zero plaintext on server, no extra passphrase, fits Free/Pro/Business quotas). API keys never leave each machine in this blob.</p>
+          </div>
+          <span class="pill catalog" id="fallbackSyncPill">checking&hellip;</span>
+        </div>
+        <div id="fallbackSplitBrainWarn" class="routing-info-box" style="display:none; margin-top:10px; border-color:#d97706;"></div>
+        <div id="fallbackSyncMeta" class="muted" style="font-size:12px; margin-top:8px;">Loading PQC sync status&hellip;</div>
+        <div class="button-row" style="margin-top:12px; align-items:center;">
+          <button type="button" onclick="triggerFallbackCloudSync('now')">Sync Now</button>
+          <button class="button-secondary" type="button" onclick="triggerFallbackCloudSync('push')">Push Local</button>
+          <button class="button-secondary" type="button" onclick="triggerFallbackCloudSync('pull')">Pull Latest</button>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+            <input type="checkbox" id="fallbackAutoSyncToggle" onchange="toggleFallbackAutoSync(this.checked)"> Auto-sync
+          </label>
+          <span id="fallbackSyncMsg" class="muted" style="font-size:12px;"></span>
+        </div>
+      </div>
       <div class="card" id="portableConfigCard">
         <h3>Portable configuration</h3>
         <p class="muted">Save the fallback chain to a versioned JSON file you can carry to another machine. Import shows a preview before anything is written. Provider keys and catalog selection never travel — each machine keeps its own credentials.</p>
@@ -84,6 +104,81 @@ export function renderFallbackPage(params: {
         </div>
       </div>
       <script>
+        async function loadFallbackSyncStatus() {
+          var pill = document.getElementById('fallbackSyncPill');
+          var meta = document.getElementById('fallbackSyncMeta');
+          var toggle = document.getElementById('fallbackAutoSyncToggle');
+          var warn = document.getElementById('fallbackSplitBrainWarn');
+          try {
+            var res = await fetch('/api/account/sync/status');
+            var data = await res.json().catch(function() { return {}; });
+            var acct = data.custody && data.custody.account ? data.custody.account : {};
+            var s = data.syncSettings || {};
+            if (toggle) toggle.checked = s.autoSync !== false;
+            if (pill) {
+              pill.textContent = !acct.paired ? 'unpaired' : (!acct.valid ? (acct.reason || 'lease expired') : (s.lastSyncAction || 'ready'));
+            }
+            var parts = [];
+            if (data.fallbackMeta) {
+              parts.push('Local rev ' + data.fallbackMeta.revision + ' · ' + data.fallbackMeta.updatedAt + ' · origin ' + data.fallbackMeta.originDeviceId);
+            } else {
+              parts.push('Local revision: not yet stamped (save once to stamp)');
+            }
+            if (acct.entitlements) {
+              parts.push('Tier: ' + String(acct.tier || 'free').toUpperCase() + ' (' + acct.entitlements.maxDevices + ' devices · ' + acct.entitlements.maxBlobs + ' blobs · ' + Math.round((acct.entitlements.maxBlobBytes || 0) / 1024) + ' KB/blob)');
+            }
+            if (s.lastSyncAt) {
+              parts.push('Last sync: ' + s.lastSyncAt + ' (' + (s.lastSyncAction || 'ok') + (s.lastSyncError ? ': ' + s.lastSyncError : (s.lastSyncDetail ? ': ' + s.lastSyncDetail : '')) + ')');
+            }
+            if (meta) meta.textContent = parts.join(' — ');
+            if (warn) {
+              if (data.splitBrain && data.splitBrain.splitBrain) {
+                warn.style.display = 'block';
+                warn.innerHTML = '<strong>Split-brain config detected:</strong> this build reads <code>' + portableEscape(data.splitBrain.authoritativePath) + '</code> (' + data.splitBrain.authoritativeSteps + ' steps), while <code>' + portableEscape(data.splitBrain.legacyPath) + '</code> has ' + data.splitBrain.legacySteps + ' different steps.';
+              } else {
+                warn.style.display = 'none';
+              }
+            }
+          } catch (e) {
+            if (meta) meta.textContent = 'Sync status unavailable: ' + (e && e.message ? e.message : e);
+          }
+        }
+
+        async function triggerFallbackCloudSync(action) {
+          var msg = document.getElementById('fallbackSyncMsg');
+          if (msg) msg.textContent = 'Syncing (' + action + ')…';
+          try {
+            var res = await fetch('/api/account/sync/' + action, { method: 'POST' });
+            var data = await res.json().catch(function() { return {}; });
+            if (!res.ok || data.ok === false) {
+              if (msg) msg.textContent = data.error || data.reason || ('HTTP ' + res.status);
+            } else {
+              if (msg) msg.textContent = (data.action || 'ok') + (data.reason ? ' — ' + data.reason : '');
+              if (data.action === 'pulled' && typeof loadFallbackRoutes === 'function') {
+                await loadFallbackRoutes({ force: true });
+              }
+            }
+            await loadFallbackSyncStatus();
+          } catch (e) {
+            if (msg) msg.textContent = 'Error: ' + (e && e.message ? e.message : e);
+          }
+        }
+
+        async function toggleFallbackAutoSync(enabled) {
+          await fetch('/api/account/sync/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoSync: Boolean(enabled) })
+          }).catch(function() {});
+          await loadFallbackSyncStatus();
+        }
+
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', loadFallbackSyncStatus);
+        } else {
+          loadFallbackSyncStatus();
+        }
+
         var pendingFallbackConfigText = '';
 
         function portableEscape(value) {

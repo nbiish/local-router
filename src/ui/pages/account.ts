@@ -61,6 +61,24 @@ export function renderAccountPage(params: {
         </div>
       </div>
 
+      <div class="card" id="acctPqcCustodyCard">
+        <div class="catalog-meta">
+          <div>
+            <h2>Built-In PQC Secrets &amp; Device Custody</h2>
+            <p class="muted">
+              Every Local Router installation ships its own self-contained post-quantum identity (<code>ML-KEM-768</code> + <code>ML-DSA-65</code> + <code>AES-256-GCM</code> + <code>SHA3-256</code>).
+              Your API keys stay encrypted locally on this machine; shared <code>fallback-models</code> order syncs across paired machines with zero plaintext on our servers.
+            </p>
+          </div>
+          <span class="pill catalog" id="acctPqcCustodyPill">checking&hellip;</span>
+        </div>
+        <div id="acctPqcCustodyMeta" class="muted" style="font-size:12px;margin-top:10px;line-height:1.5;">Loading device PQC custody &amp; key-store status&hellip;</div>
+        <div class="button-row" style="margin-top:12px;align-items:center;">
+          <a class="button-secondary" href="/config/fallback#cloudSyncCard" style="text-decoration:none;padding:9px 14px;border-radius:4px;font-size:14px;">Manage Fallback Sync</a>
+          <button class="button-secondary" type="button" onclick="loadPqcCustodySummary()">Refresh Custody</button>
+        </div>
+      </div>
+
       <div class="card" id="acctConnectionsCard">
         <div class="catalog-meta">
           <div>
@@ -605,10 +623,36 @@ export function renderAccountPage(params: {
             }
           };
 
+          async function loadPqcCustodySummary() {
+            const pill = document.getElementById('acctPqcCustodyPill');
+            const meta = document.getElementById('acctPqcCustodyMeta');
+            try {
+              const res = await fetch('/api/pqc/custody');
+              const data = await res.json().catch(() => ({}));
+              const dev = data.device || {};
+              const ks = data.localKeyStore || {};
+              const ent = (data.account && data.account.entitlements) || null;
+              if (pill) pill.textContent = ks.available ? 'PQC Active' : 'Device Identity Ready';
+              if (meta) {
+                const lines = [
+                  'Suites: ' + (data.algorithm || 'ML-KEM-768 + ML-DSA-65 + AES-256-GCM'),
+                  'Device ID: ' + (dev.deviceId || 'unknown') + ' · Pub hash: ' + (dev.devicePubHash ? dev.devicePubHash.slice(0, 16) + '…' : 'n/a'),
+                  'Local key store: ' + (ks.available ? ((typeof ks.keyCount === 'number' ? ks.keyCount + ' key(s)' : 'connected') + (ks.bundlePath ? ' (' + ks.bundlePath + ')' : '')) : 'no local bundle yet'),
+                  ent ? ('Tier sync quota: ' + ent.maxDevices + ' devices · ' + ent.maxBlobs + ' encrypted blobs · ' + Math.round((ent.maxBlobBytes || 0) / 1024) + ' KB/blob') : 'Tier sync quota: pair this machine to unlock account sync'
+                ];
+                meta.textContent = lines.join(' | ');
+              }
+            } catch (err) {
+              if (meta) meta.textContent = 'PQC custody status unavailable.';
+            }
+          }
+          window.loadPqcCustodySummary = loadPqcCustodySummary;
+
           if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', loadAccountStatus);
+            document.addEventListener('DOMContentLoaded', function() { loadAccountStatus(); loadPqcCustodySummary(); });
           } else {
             loadAccountStatus();
+            loadPqcCustodySummary();
           }
         })();
       </script>
