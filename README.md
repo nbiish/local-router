@@ -459,6 +459,12 @@ The router is free and self-hostable forever. If you want built-in **FIPS 203 ML
 
 [local-router.com](https://local-router.com?utm_source=github-readme&utm_medium=readme&utm_campaign=gtm-2026-11&utm_content=hosted-section) — your local models, behind real HTTPS.
 
+### v1.2.8 Highlights
+
+- **Full-modality provider aggregator (9/9 discovered endpoints proxied)** — added SSRF-safe proxy routes for `/v1/batches`, `/v1/images` (`/generations`, `/edits`, `/models`), `/v1/videos` (`/models`, `/:id`, `/:id/content` binary MP4), and `/v1/extractions` (`/api/alpha/extractions`), alongside dynamic endpoint discovery (`GET /api/model-endpoints` + `endpoint_urls` in `GET /v1/models`).
+- **Clear model suffix labels & search-section legend** — explained `:tee` as **Confidential Enclave (TEE)** (encrypted, zero-retention, separate paid rate — not `:free`), labeled `:batch` as **Batch API only**, fixed Kilo/Cline decimal & brand casing, widened provider cards, and added a compact suffix glossary + live endpoint census right under `#catalogSearchForm`.
+- **Non-cascading batch guard** — direct synchronous `/v1/chat/completions` calls to batch-only models return HTTP `400` pointing straight to the upstream batch endpoint URL instead of cascading.
+
 ### v1.2.7 Highlights
 
 - **Multi-device encrypted `fallback-models` sync (`src/fallback-cloud-sync.ts`)** — pairs each machine's ML-KEM-768 public key with your account to encrypt and sync your fallback chain end-to-end across macOS, Windows, and Linux within your tier quota (Free: 3 devices / 64 KiB, Pro: 10 / 256 KiB, Business: 50 / 1 MiB).
