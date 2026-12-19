@@ -1,12 +1,12 @@
 {
   "format": "ainish-coder/rules-deploy/v1",
   "source_repo": "/Users/nbiish/code/ainish-coder",
-  "source_commit": "7487ec604bb790c1f1c434f9ed187f2ab400ed17",
+  "source_commit": "9ecc2c3a7be9a5c363affa0bbae5488850e87737",
   "source_agents_sha256": "3adb0a7308cb4fc2149edcba6a0a87fdd9bfe59194c1569fed11c19bc0ce8827",
   "source_pack_sha256": "9ecde237e7be1ce2dc9dcd323a11edf88bfb18e64e39dba137456f25820b5605",
   "source_mandatory_skills_sha256": "9d6e39c5469d53db2701eed883fdba18caec7f3b1e706bbfe6310b8d0d21b098",
-  "source_opsec_ci_sha256": "14b5c5d7c418188738e0f2d5d126f047d928eddf20e998546c0a9de22dc251fa",
-  "deployed_at": "2026-12-19T01:57:45Z",
+  "source_opsec_ci_sha256": "a63a59a9af32b38160953c7c340794ddc0ee6ae14e7c5180eeaa7ff96c73c8ce",
+  "deployed_at": "2026-12-17T19:13:54Z",
   "auto_sync": true,
   "managed_paths": [
     "AGENTS.md",
