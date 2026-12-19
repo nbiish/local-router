@@ -395,6 +395,9 @@ const LOCAL_ROUTER_PROXY_PATHS: readonly RegExp[] = [
   /\/responses$/i,
   /\/batches$/i,
   /\/embeddings$/i,
+  /\/images(?:\/generations|\/edits)?$/i,
+  /\/videos$/i,
+  /\/extractions$/i,
   /\/decisions$/i
 ];
 

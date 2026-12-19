@@ -110,6 +110,7 @@ import {
   readUpstreamNameHint,
   reconcileModelMetadata,
   resolveBatchEndpointUrl,
+  resolveEndpointUrl,
   resolveEndpointUrls
 } from './model-metadata';
 import {
@@ -10076,93 +10077,147 @@ app.post(['/v1/embeddings', '/embeddings'], async (req: Request, res: Response) 
   await handleEmbeddingRequest(req, res);
 });
 
-const BATCH_ID_SAFE_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const JOB_ID_SAFE_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
-async function resolveBatchProxyTarget(req: Request, modelName?: string): Promise<
-  | { ok: true; providerName: string; provider: ProxyProvider; actualModel?: string; batchUrl: string; headers: Record<string, string> }
+async function resolveModalityProxyTarget(
+  req: Request,
+  options: {
+    endpointPath: string;
+    modelName?: string;
+    fallbackPath?: string;
+    requireApiKey?: boolean;
+  }
+): Promise<
+  | { ok: true; providerName: string; provider: ProxyProvider; actualModel?: string; targetUrl: string; headers: Record<string, string> }
   | { ok: false; status: number; error: string }
 > {
   const queryProvider = String(req.query.provider || req.headers['x-local-router-provider'] || '').trim();
   let providerName = queryProvider ? canonicalProviderSlug(queryProvider) : '';
   let actualModel: string | undefined;
 
-  if (modelName) {
-    const resolved = resolveModelTarget(modelName);
-    if (resolved) {
+  if (options.modelName) {
+    const resolved = resolveModelTarget(options.modelName);
+    if (resolved && (!providerName || resolved.providerName === providerName)) {
       if (!providerName) providerName = resolved.providerName;
       actualModel = resolved.actualModel;
+    } else if (providerName) {
+      // Explicit ?provider= with a raw upstream "vendor/model" id (e.g. models
+      // published only on /images/models or /videos/models): preserve verbatim.
+      actualModel = options.modelName;
     }
   }
   if (!providerName) {
     return {
       ok: false,
       status: 400,
-      error: 'Specify a batch-capable model or ?provider=<slug> (e.g. openrouter, nous-portal).'
+      error: `Specify a model or ?provider=<slug> (e.g. openrouter, nous-portal) for ${options.endpointPath}.`
     };
   }
   const provider = await loadProvider(providerName);
   if (!provider || !provider.baseUrl) {
     return { ok: false, status: 404, error: `Unknown provider "${providerName}".` };
   }
-  const catalogMatch = modelName ? (findCatalogModel(modelName) || findProviderModel(modelName)) : undefined;
-  const batchUrl = catalogMatch?.batchEndpoint
-    ?? resolveBatchEndpointUrl(provider.baseUrl, actualModel || ':batch', catalogMatch?.endpoints);
-  if (!batchUrl || !/^https?:\/\//i.test(batchUrl)) {
-    return { ok: false, status: 400, error: `Provider "${providerName}" has no valid upstream batch URL.` };
+  const catalogMatch = options.modelName
+    ? (findCatalogModel(options.modelName) || findProviderModel(options.modelName))
+    : undefined;
+  const resolvedFromCatalog = catalogMatch?.endpointUrls?.[options.endpointPath]
+    ?? (catalogMatch?.endpoints?.find((ep) => ep.toLowerCase().endsWith(options.endpointPath.replace(/^\/api\/(?:v1|alpha)/i, '').toLowerCase()))
+      ? resolveEndpointUrl(
+          provider.baseUrl,
+          catalogMatch.endpoints.find((ep) => ep.toLowerCase().endsWith(options.endpointPath.replace(/^\/api\/(?:v1|alpha)/i, '').toLowerCase()))!
+        )
+      : undefined);
+  const targetUrl = resolvedFromCatalog
+    ?? resolveEndpointUrl(provider.baseUrl, options.fallbackPath || options.endpointPath);
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+    return { ok: false, status: 400, error: `Provider "${providerName}" has no valid upstream URL for ${options.endpointPath}.` };
   }
   try {
-    await assertSafeUpstreamUrl(batchUrl);
+    await assertSafeUpstreamUrl(targetUrl);
   } catch (err: any) {
-    return { ok: false, status: 400, error: `Refused unsafe upstream batch URL: ${sanitizeDiagnosticText(String(err?.message || err))}` };
+    return { ok: false, status: 400, error: `Refused unsafe upstream URL: ${sanitizeDiagnosticText(String(err?.message || err))}` };
   }
-  let headers: Record<string, string>;
-  try {
-    headers = provider.getHeaders();
-  } catch (err: any) {
-    return { ok: false, status: 503, error: sanitizeDiagnosticText(String(err?.message || err)) };
+  let headers: Record<string, string> = {};
+  if (options.requireApiKey !== false) {
+    try {
+      headers = provider.getHeaders();
+    } catch (err: any) {
+      return { ok: false, status: 503, error: sanitizeDiagnosticText(String(err?.message || err)) };
+    }
+  } else {
+    try {
+      headers = provider.getHeaders();
+    } catch {
+      headers = {};
+    }
   }
-  return { ok: true, providerName, provider, actualModel, batchUrl, headers };
+  return { ok: true, providerName, provider, actualModel, targetUrl, headers };
 }
 
-async function forwardBatchProxyRequest(
+async function forwardModalityProxyRequest(
   req: Request,
   res: Response,
-  method: 'GET' | 'POST',
-  suffix: string
+  options: {
+    method: 'GET' | 'POST';
+    endpointPath: string;
+    suffix?: string;
+    fallbackPath?: string;
+    binaryResponse?: boolean;
+    requireApiKey?: boolean;
+    modelName?: string;
+    /** Optional query string keys forwarded upstream (allowlisted). */
+    forwardQueryKeys?: string[];
+  }
 ): Promise<void> {
-  const bodyModel = method === 'POST' && typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
-  const target = await resolveBatchProxyTarget(req, bodyModel);
+  const modelName = options.modelName
+    ?? (options.method === 'POST' && typeof req.body?.model === 'string' ? req.body.model.trim() : undefined);
+  const target = await resolveModalityProxyTarget(req, {
+    endpointPath: options.endpointPath,
+    modelName,
+    fallbackPath: options.fallbackPath,
+    requireApiKey: options.requireApiKey
+  });
   if (!target.ok) {
     res.status(target.status).json({ error: target.error });
     return;
   }
-  const upstreamUrl = `${target.batchUrl.replace(/\/+$/, '')}${suffix}`;
+  const urlObj = new URL(`${target.targetUrl.replace(/\/+$/, '')}${options.suffix || ''}`);
+  if (options.forwardQueryKeys) {
+    for (const key of options.forwardQueryKeys) {
+      const val = req.query[key];
+      if (typeof val === 'string' && val.length > 0 && val.length <= 256) {
+        urlObj.searchParams.set(key, val);
+      }
+    }
+  }
   try {
-    const forwardBody = method === 'POST' && req.body && typeof req.body === 'object'
+    const forwardBody = options.method === 'POST' && req.body && typeof req.body === 'object'
       ? JSON.stringify({
           ...req.body,
           ...(target.actualModel ? { model: target.actualModel } : {})
         })
       : undefined;
-    const upstreamRes = await safeFetch(
-      upstreamUrl,
-      {
-        method,
-        headers: {
-          ...target.headers,
-          ...(forwardBody ? { 'Content-Type': 'application/json' } : {})
-        },
-        ...(forwardBody ? { body: forwardBody } : {})
-      }
-    );
+    const upstreamRes = await safeFetch(urlObj.toString(), {
+      method: options.method,
+      headers: {
+        ...target.headers,
+        ...(forwardBody ? { 'Content-Type': 'application/json' } : {})
+      },
+      ...(forwardBody ? { body: forwardBody } : {})
+    });
     const contentType = upstreamRes.headers.get('content-type') || 'application/json';
-    const text = await upstreamRes.text();
     res.setHeader('x-local-router-provider', target.providerName);
-    res.setHeader('x-local-router-upstream-endpoint', '/batches');
+    res.setHeader('x-local-router-upstream-endpoint', options.endpointPath);
+    if (options.binaryResponse || /^(video|image|audio|application\/octet-stream)/i.test(contentType)) {
+      const buf = Buffer.from(await upstreamRes.arrayBuffer());
+      res.status(upstreamRes.status).type(contentType).send(buf);
+      return;
+    }
+    const text = await upstreamRes.text();
     res.status(upstreamRes.status).type(contentType).send(text);
   } catch (err: any) {
     res.status(502).json({
-      error: `Upstream batch request failed for "${target.providerName}": ${sanitizeDiagnosticText(String(err?.message || err))}`
+      error: `Upstream ${options.endpointPath} request failed for "${target.providerName}": ${sanitizeDiagnosticText(String(err?.message || err))}`
     });
   }
 }
@@ -10176,30 +10231,133 @@ app.get('/api/model-endpoints', (_req: Request, res: Response) => {
   });
 });
 
+// ---- Batches API (async /api/v1/batches) ----
 app.post('/v1/batches', async (req: Request, res: Response) => {
-  await forwardBatchProxyRequest(req, res, 'POST', '');
+  await forwardModalityProxyRequest(req, res, { method: 'POST', endpointPath: '/api/v1/batches' });
 });
 
 app.get('/v1/batches', async (req: Request, res: Response) => {
-  await forwardBatchProxyRequest(req, res, 'GET', '');
+  await forwardModalityProxyRequest(req, res, {
+    method: 'GET',
+    endpointPath: '/api/v1/batches',
+    forwardQueryKeys: ['limit', 'after']
+  });
 });
 
 app.get('/v1/batches/:batchId', async (req: Request, res: Response) => {
   const batchId = String(req.params.batchId || '').trim();
-  if (!BATCH_ID_SAFE_RE.test(batchId)) {
+  if (!JOB_ID_SAFE_RE.test(batchId)) {
     res.status(400).json({ error: 'Invalid batchId format.' });
     return;
   }
-  await forwardBatchProxyRequest(req, res, 'GET', `/${encodeURIComponent(batchId)}`);
+  await forwardModalityProxyRequest(req, res, {
+    method: 'GET',
+    endpointPath: '/api/v1/batches',
+    suffix: `/${encodeURIComponent(batchId)}`
+  });
 });
 
 app.post('/v1/batches/:batchId/cancel', async (req: Request, res: Response) => {
   const batchId = String(req.params.batchId || '').trim();
-  if (!BATCH_ID_SAFE_RE.test(batchId)) {
+  if (!JOB_ID_SAFE_RE.test(batchId)) {
     res.status(400).json({ error: 'Invalid batchId format.' });
     return;
   }
-  await forwardBatchProxyRequest(req, res, 'POST', `/${encodeURIComponent(batchId)}/cancel`);
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/batches',
+    suffix: `/${encodeURIComponent(batchId)}/cancel`
+  });
+});
+
+// ---- Images API (/v1/images, /v1/images/generations, /v1/images/edits, /v1/images/models) ----
+app.get('/v1/images/models', async (req: Request, res: Response) => {
+  if (typeof req.query.provider === 'string' && req.query.provider.trim()) {
+    await forwardModalityProxyRequest(req, res, {
+      method: 'GET',
+      endpointPath: '/api/v1/images/models',
+      requireApiKey: false
+    });
+    return;
+  }
+  const data = endpointModelsCache
+    .filter((m) => Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/images(\/|$)/i.test(ep)))
+    .map((m) => openAIModelEntry(m));
+  res.json({ object: 'list', data });
+});
+
+app.post(['/v1/images', '/v1/images/generations'], async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/images',
+    binaryResponse: false
+  });
+});
+
+app.post('/v1/images/edits', async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/images/edits',
+    fallbackPath: '/api/v1/images'
+  });
+});
+
+// ---- Videos API (/v1/videos, /v1/videos/models, /v1/videos/:videoId, /v1/videos/:videoId/content) ----
+app.get('/v1/videos/models', async (req: Request, res: Response) => {
+  if (typeof req.query.provider === 'string' && req.query.provider.trim()) {
+    await forwardModalityProxyRequest(req, res, {
+      method: 'GET',
+      endpointPath: '/api/v1/videos/models',
+      requireApiKey: false
+    });
+    return;
+  }
+  const data = endpointModelsCache
+    .filter((m) => Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/videos(\/|$)/i.test(ep)))
+    .map((m) => openAIModelEntry(m));
+  res.json({ object: 'list', data });
+});
+
+app.post('/v1/videos', async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/videos'
+  });
+});
+
+app.get('/v1/videos/:videoId', async (req: Request, res: Response) => {
+  const videoId = String(req.params.videoId || '').trim();
+  if (!JOB_ID_SAFE_RE.test(videoId)) {
+    res.status(400).json({ error: 'Invalid videoId format.' });
+    return;
+  }
+  await forwardModalityProxyRequest(req, res, {
+    method: 'GET',
+    endpointPath: '/api/v1/videos',
+    suffix: `/${encodeURIComponent(videoId)}`
+  });
+});
+
+app.get('/v1/videos/:videoId/content', async (req: Request, res: Response) => {
+  const videoId = String(req.params.videoId || '').trim();
+  if (!JOB_ID_SAFE_RE.test(videoId)) {
+    res.status(400).json({ error: 'Invalid videoId format.' });
+    return;
+  }
+  await forwardModalityProxyRequest(req, res, {
+    method: 'GET',
+    endpointPath: '/api/v1/videos',
+    suffix: `/${encodeURIComponent(videoId)}/content`,
+    binaryResponse: true
+  });
+});
+
+// ---- Extractions API (/v1/extractions, /api/alpha/extractions — legacy; prefer /v1/decisions Value Questions) ----
+app.post(['/v1/extractions', '/api/alpha/extractions'], async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/alpha/extractions'
+  });
 });
 
 function chatCompletionToAnthropicResponse(chatData: any, requestedModel?: string): any {
