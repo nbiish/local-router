@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   formatModelVariantDisplaySuffix,
   inferModelVariant,
@@ -9,6 +12,8 @@ import {
   readUpstreamNameHint,
   resolveBatchEndpointUrl
 } from '../build/model-metadata.js';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 test('readEndpointsHint, readUpstreamNameHint, and readPricingPer1M extract upstream OpenRouter shapes', () => {
   const rawTee = {
@@ -69,4 +74,24 @@ test('formatModelVariantDisplaySuffix explains confidential TEE and batch-only e
     '— Batch API only (https://openrouter.ai/api/v1/batches)'
   );
   assert.equal(formatModelVariantDisplaySuffix(undefined), '');
+});
+
+test('batch guard checks stage targetModelName (not original presentedModelName) and skips cascade', () => {
+  const indexSrc = fs.readFileSync(path.join(ROOT, 'src', 'index.ts'), 'utf8');
+  assert.ok(
+    !indexSrc.includes('const targetCatalog = findCatalogModel(presentedModelName) || findCatalogModel(targetModelName)'),
+    'batch guard must not look up original presentedModelName when checking a fallback stage'
+  );
+  assert.ok(
+    indexSrc.includes('const targetCatalog = findCatalogModel(targetModelName) || findProviderModel(targetModelName);'),
+    'batch guard must look up the stage targetModelName'
+  );
+  const cascadeFn = indexSrc.slice(
+    indexSrc.indexOf('function shouldCascadeDirectModelToSystemFallback'),
+    indexSrc.indexOf('function shouldCascadeDirectModelToSystemFallback') + 1400
+  );
+  assert.ok(
+    cascadeFn.includes("inferModelVariant(target?.actualModel || modelName, directCatalog?.endpoints) === 'batch'"),
+    'direct batch-only chat requests must not cascade into the fallback chain'
+  );
 });
