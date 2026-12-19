@@ -38,7 +38,13 @@ import {
   STREAM_IDLE_TIMEOUT_MS,
   NON_STREAM_TIMEOUT_MS
 } from '../index';
-import type { RouterSettings, AgentProxyConfig } from '../config-persistence';
+import type { RouterSettings, AgentProxyConfig, FallbackSyncMeta } from '../config-persistence';
+import {
+  FALLBACK_SYNC_BLOB_NAME,
+  loadSyncSettings,
+  saveSyncSettings,
+  type SyncResult
+} from '../fallback-cloud-sync';
 import {
   loadCurationConfigs,
   loadRouterSettings,
@@ -212,7 +218,18 @@ export interface ConfigApiDeps {
   findCatalogModel: (modelName: string) => ProviderModel | undefined;
   modelStore: Record<string, ProviderModel[]>;
   parseProviderModels: (provider: string, payload: any) => ProviderModelParseResult;
-  persistFallbackModels: () => void;
+  persistFallbackModels: (options?: { bumpMeta?: boolean; incomingMeta?: FallbackSyncMeta; skipCloudPush?: boolean }) => void;
+  getCurrentFallbackMeta?: () => FallbackSyncMeta | undefined;
+  detectSplitBrainRouterSettings?: () => {
+    splitBrain: boolean;
+    authoritativePath: string;
+    legacyPath: string;
+    authoritativeSteps: number;
+    legacySteps: number;
+    authoritativeUpdatedAt: string | null;
+    legacyUpdatedAt: string | null;
+  };
+  runFallbackCloudSync?: (mode?: 'auto' | 'push' | 'pull') => Promise<SyncResult>;
   persistedProviderModelOverrides: Set<string>;
   providerModelSource: (providerName: string) => string;
   resolveCatalogModels: (options?: any) => Promise<ProviderModel[]>;
@@ -302,6 +319,9 @@ export function registerConfigApiRoutes(app: express.Express, deps: ConfigApiDep
     modelStore,
     parseProviderModels,
     persistFallbackModels,
+    getCurrentFallbackMeta,
+    detectSplitBrainRouterSettings,
+    runFallbackCloudSync,
     persistedProviderModelOverrides,
     providerModelSource,
     resolveCatalogModels,
@@ -1745,9 +1765,13 @@ app.get('/api/router-settings', (req: Request, res: Response) => {
     fallbackText = sysRoute.models.map((m) => (disabled.has(m) ? `${m} disabled` : m)).join('\n');
   }
   const routes = Object.values(fallbackModelStore).map((model) => cloneFallbackModel(model));
+  const fallbackMeta = getCurrentFallbackMeta ? getCurrentFallbackMeta() : settings.fallbackMeta;
+  const splitBrain = detectSplitBrainRouterSettings ? detectSplitBrainRouterSettings() : undefined;
   return res.json({
     fallbackModelsText: fallbackText,
-    routes
+    routes,
+    ...(fallbackMeta ? { fallbackMeta } : {}),
+    ...(splitBrain ? { splitBrain } : {})
   });
 });
 
@@ -2594,6 +2618,101 @@ app.delete('/api/account/devices/:id', async (req: Request, res: Response) => {
       ...(err?.code ? { code: String(err.code) } : {})
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Built-In PQC Custody & Multi-Device Fallback Sync API (loopback-only)
+// ---------------------------------------------------------------------------
+
+function buildPqcCustodyPayload() {
+  const identity = ensureDevicePqcIdentity();
+  const lease = evaluateAccountLeaseStatus();
+  const pqcReport = typeof pqcStatusReport === 'function' ? pqcStatusReport() : null;
+  return {
+    algorithm: 'ML-KEM-768 + ML-DSA-65 + AES-256-GCM + SHA3-256',
+    device: {
+      deviceId: identity.deviceId,
+      devicePubHash: identity.devicePubHash,
+      machineIdHash: lease.machineIdHash,
+      appMachineHash: lease.appMachineHash,
+      pqcBindingHash: lease.pqcBindingHash,
+      createdAt: identity.createdAt
+    },
+    account: {
+      paired: lease.paired,
+      valid: lease.valid,
+      reason: lease.reason,
+      tier: lease.tier,
+      email: lease.email,
+      provider: lease.provider,
+      leaseExpiresAt: lease.leaseExpiresAt,
+      entitlements: lease.entitlements
+    },
+    localKeyStore: pqcReport
+      ? {
+          available: Boolean(pqcReport.available ?? true),
+          keyCount: typeof pqcReport.keyCount === 'number' ? pqcReport.keyCount : (Array.isArray(pqcReport.keys) ? pqcReport.keys.length : undefined),
+          bundlePath: pqcReport.bundle || pqcReport.store || null
+        }
+      : { available: false }
+  };
+}
+
+app.get('/api/pqc/custody', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(buildPqcCustodyPayload());
+});
+
+app.get('/api/account/sync/status', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const syncSettings = loadSyncSettings();
+  const fallbackMeta = getCurrentFallbackMeta ? getCurrentFallbackMeta() : loadRouterSettings().fallbackMeta;
+  const splitBrain = detectSplitBrainRouterSettings ? detectSplitBrainRouterSettings() : null;
+  res.json({
+    blobName: FALLBACK_SYNC_BLOB_NAME,
+    syncSettings,
+    fallbackMeta: fallbackMeta || null,
+    splitBrain,
+    custody: buildPqcCustodyPayload()
+  });
+});
+
+app.put('/api/account/sync/settings', (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object') ? req.body : {};
+  const cur = loadSyncSettings();
+  const next = {
+    ...cur,
+    ...(typeof body.autoSync === 'boolean' ? { autoSync: body.autoSync } : {}),
+    ...(typeof body.intervalSeconds === 'number' && Number.isFinite(body.intervalSeconds)
+      ? { intervalSeconds: Math.min(86400, Math.max(30, Math.floor(body.intervalSeconds))) }
+      : {})
+  };
+  saveSyncSettings(next);
+  res.json({ success: true, syncSettings: next });
+});
+
+app.post('/api/account/sync/now', async (_req: Request, res: Response) => {
+  if (!runFallbackCloudSync) {
+    return res.status(503).json({ ok: false, error: 'Cloud sync is not initialized.' });
+  }
+  const result = await runFallbackCloudSync('auto');
+  res.status(result.ok ? 200 : 409).json(result);
+});
+
+app.post('/api/account/sync/push', async (_req: Request, res: Response) => {
+  if (!runFallbackCloudSync) {
+    return res.status(503).json({ ok: false, error: 'Cloud sync is not initialized.' });
+  }
+  const result = await runFallbackCloudSync('push');
+  res.status(result.ok ? 200 : 409).json(result);
+});
+
+app.post('/api/account/sync/pull', async (_req: Request, res: Response) => {
+  if (!runFallbackCloudSync) {
+    return res.status(503).json({ ok: false, error: 'Cloud sync is not initialized.' });
+  }
+  const result = await runFallbackCloudSync('pull');
+  res.status(result.ok ? 200 : 409).json(result);
 });
 
 // ---------------------------------------------------------------------------

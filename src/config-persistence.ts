@@ -46,10 +46,21 @@ export function seedRouterSettings(): boolean {
   return seedPortableConfigFile(ROUTER_SETTINGS_FILE);
 }
 
+export type FallbackSyncMeta = {
+  /** ISO-8601 UTC timestamp of the last operator/sync change to fallback chains. */
+  updatedAt: string;
+  /** Strictly monotonic revision counter for deterministic tie-breaking. */
+  revision: number;
+  /** Device ID (from DevicePqcIdentity or hostname) that authored this version. */
+  originDeviceId: string;
+};
+
 export type RouterSettings = {
   fallbackModelsText?: string;
   /** Named chain routes (single-source mirror of the runtime chain set). */
   routes?: Array<{ id: string; models: string[]; disabledModels?: string[] }>;
+  /** Monotonic LWW version metadata used by cross-machine PQC cloud sync. */
+  fallbackMeta?: FallbackSyncMeta;
   /**
    * Federated catalog curation (2026-11-12): which models tools may see
    * (`curatedKeys` = `provider::model`) and which providers the operator

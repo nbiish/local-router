@@ -1211,13 +1211,27 @@ export function renderLayout(
           });
         }
 
-        async function loadFallbackRoutes() {
+        // Monotonic edit & request sequence guards (prevents rapid drags/toggles
+        // from letting an older /api/fallback-models response revert a newer order).
+        var fallbackEditGen = 0;
+        var fallbackLoadSeq = 0;
+        var fallbackSaveInFlight = false;
+        var fallbackSaveQueued = false;
+
+        async function loadFallbackRoutes(opts) {
+          var forceApply = Boolean(opts && opts.force);
+          var reqSeq = ++fallbackLoadSeq;
+          var genAtStart = fallbackEditGen;
           const res = await fetch('/api/fallback-models');
           const payload = await res.json().catch(() => ({}));
+          if (reqSeq !== fallbackLoadSeq) return;
+          if (!forceApply && (fallbackSaveInFlight || fallbackSaveQueued || genAtStart !== fallbackEditGen)) return;
           fallbackRoutes = Array.isArray(payload?.data) ? payload.data : [];
           mergeChainDetailsIntoInfo(fallbackRoutes);
           const modelIds = fallbackRoutes.flatMap((route) => Array.isArray(route.models) ? route.models : []);
           await refreshModelAvailability(modelIds);
+          if (reqSeq !== fallbackLoadSeq) return;
+          if (!forceApply && (fallbackSaveInFlight || fallbackSaveQueued || genAtStart !== fallbackEditGen)) return;
           renderFallbackRoutes();
           if (!activeFallbackRouteId && fallbackRoutes.some((r) => r.id === 'local-router/fallback-models')) {
             activeFallbackRouteId = 'local-router/fallback-models';
@@ -1260,25 +1274,41 @@ export function renderLayout(
         }
 
         async function autoSaveFallbackRoute() {
+          fallbackEditGen += 1;
           syncFallbackCandidatesToTextarea();
           const target = currentFallbackEditTarget();
           const id = target.mode === 'existing' ? target.id : '';
           if (!id) return;
-          const modelsText = (document.getElementById('fallbackModelsText')?.value || '').trim();
+          if (fallbackSaveInFlight) {
+            fallbackSaveQueued = true;
+            return;
+          }
+          fallbackSaveInFlight = true;
           try {
-            const res = await fetch('/api/fallback-models', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id, modelsText, allowShort: true, origin: 'ui', force: true })
-            });
-            if (res.ok) {
-              await loadFallbackRoutes();
-            } else {
-              const payload = await res.json().catch(() => ({}));
-              setMessage('Chain auto-save failed: ' + (payload?.error || ('HTTP ' + res.status)), 'error');
-            }
+            do {
+              fallbackSaveQueued = false;
+              const curTarget = currentFallbackEditTarget();
+              const curId = curTarget.mode === 'existing' ? curTarget.id : '';
+              if (!curId) break;
+              syncFallbackCandidatesToTextarea();
+              const modelsText = (document.getElementById('fallbackModelsText')?.value || '').trim();
+              const genSent = fallbackEditGen;
+              const res = await fetch('/api/fallback-models', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: curId, modelsText, allowShort: true, origin: 'ui', force: true })
+              });
+              if (!res.ok) {
+                const payload = await res.json().catch(() => ({}));
+                setMessage('Chain auto-save failed: ' + (payload?.error || ('HTTP ' + res.status)), 'error');
+              } else if (!fallbackSaveQueued && genSent === fallbackEditGen) {
+                await loadFallbackRoutes({ force: true });
+              }
+            } while (fallbackSaveQueued);
           } catch (e) {
             setMessage('Chain auto-save failed: ' + (e?.message || e), 'error');
+          } finally {
+            fallbackSaveInFlight = false;
           }
         }
 
@@ -1421,18 +1451,35 @@ export function renderLayout(
           e.dataTransfer.dropEffect = 'move';
         }
 
-        function candidateDrop(e) {
+        async function candidateDrop(e) {
           e.preventDefault();
           var targetEl = e.target.closest('[data-candidate-index]');
           if (!targetEl || dragSourceIndex < 0) return;
           var targetIndex = parseInt(targetEl.getAttribute('data-candidate-index'), 10);
           if (targetIndex === dragSourceIndex) return;
+          fallbackEditGen += 1;
           var moved = fallbackCandidateStore.splice(dragSourceIndex, 1)[0];
           fallbackCandidateStore.splice(targetIndex, 0, moved);
+          dragSourceIndex = -1;
           renderFallbackCandidateList();
           syncFallbackCandidatesToTextarea();
+          var target = currentFallbackEditTarget();
+          var orderedIds = fallbackCandidateStore.map(function(c) { return c.model; }).filter(Boolean);
+          if (target.mode === 'existing' && target.id && orderedIds.length > 0 && !fallbackSaveInFlight) {
+            var routeSlug = target.id.indexOf('local-router/') === 0 ? target.id.substring('local-router/'.length) : target.id;
+            try {
+              var res = await fetch('/api/fallback-chain/reorder', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ routeId: routeSlug, orderedIds: orderedIds })
+              });
+              if (res.ok) {
+                setMessage('Fallback order saved.', 'success');
+                return;
+              }
+            } catch (err) { /* fall through to queued full save */ }
+          }
           autoSaveFallbackRoute();
-          dragSourceIndex = -1;
         }
 
         function candidateDragEnd(e) {

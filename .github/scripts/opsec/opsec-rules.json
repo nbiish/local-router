@@ -1,6 +1,6 @@
 {
   "schema": "local-router/opsec-rules/v1",
-  "updatedAt": "2026-12-18T20:56:00Z",
+  "updatedAt": "2026-12-17T21:29:14.995Z",
   "rules": [
     {
       "id": "secret-modal-proxy-token",
@@ -472,8 +472,8 @@
         "00:00:5e:"
       ],
       "replacement": "<mac-redacted>",
-      "addedBy": "crawler:ainish-coder#46",
-      "addedAt": "2026-12-18"
+      "addedBy": "crawler:PR#40",
+      "addedAt": "2026-12-17"
     }
   ]
 }
