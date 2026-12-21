@@ -463,6 +463,12 @@ The router is free and self-hostable forever. If you want built-in **FIPS 203 ML
 
 [local-router.com](https://local-router.com?utm_source=github-readme&utm_medium=readme&utm_campaign=gtm-2026-11&utm_content=hosted-section) — your local models, behind real HTTPS.
 
+### v1.2.9 Highlights
+
+- **End-to-end `lrk_` account API key verification (`src/inbound-auth.ts`, `src/pqc-entitlement.ts`)** — verifies the control plane's `accountInferenceKeyHash` embedded inside your machine's signed ML-DSA-65 lease (timing-safe SHA3-256 compare, gated on `remoteBridgeEntitled`), so Warp CLI, Cursor, Cline, Continue, and OpenAI SDKs connect to `https://inference.local-router.com/v1` with your dashboard `lrk_` key without manually copying it into `LOCAL_ROUTER_ACCESS_KEY`.
+- **Clearer Free-tier & lease refresh guidance** — distinguishes `remote_bridge_not_entitled` on validly paired Free-tier leases and adds a reminder on `/config/account` to click **Refresh Tier & Lease** after generating or rotating an `lrk_` key.
+- **PQC hero media & README polish** — added seamless pulse hero media and sharp post-quantum key-custody positioning.
+
 ### v1.2.8 Highlights
 
 - **Full-modality provider aggregator (9/9 discovered endpoints proxied)** — added SSRF-safe proxy routes for `/v1/batches`, `/v1/images` (`/generations`, `/edits`, `/models`), `/v1/videos` (`/models`, `/:id`, `/:id/content` binary MP4), and `/v1/extractions` (`/api/alpha/extractions`), alongside dynamic endpoint discovery (`GET /api/model-endpoints` + `endpoint_urls` in `GET /v1/models`).
