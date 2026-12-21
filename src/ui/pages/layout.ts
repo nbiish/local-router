@@ -4075,15 +4075,19 @@ export function renderLayout(
                 if (!res.ok) throw new Error(payload?.error || 'Login failed');
 
                 if (payload.authUrl) {
-                  const popup = window.open(payload.authUrl, '_blank', 'noopener,noreferrer');
-                  if (!popup) {
-                    const messageEl = document.getElementById('message');
-                    const linkText = 'Click here to open the login page in a new tab';
-                    messageEl.innerHTML = 'Popup blocked. <a href="' + escapeHtml(payload.authUrl) + '" target="_blank" rel="noopener noreferrer">' + linkText + '</a>';
-                    messageEl.className = 'message info';
-                    messageEl.style.display = 'block';
+                  if (openExternalUrlInDesktopShell(payload.authUrl)) {
+                    setMessage('Opened login page in your system browser. Complete the flow there.', 'success');
                   } else {
-                    setMessage('Opened login page in a new tab. Complete the flow in your browser.', 'success');
+                    const popup = window.open(payload.authUrl, '_blank', 'noopener,noreferrer');
+                    if (!popup) {
+                      const messageEl = document.getElementById('message');
+                      const linkText = 'Click here to open the login page in a new tab';
+                      messageEl.innerHTML = 'Popup blocked. <a href="' + escapeHtml(payload.authUrl) + '" target="_blank" rel="noopener noreferrer">' + linkText + '</a>';
+                      messageEl.className = 'message info';
+                      messageEl.style.display = 'block';
+                    } else {
+                      setMessage('Opened login page in a new tab. Complete the flow in your browser.', 'success');
+                    }
                   }
                 }
 
@@ -4092,7 +4096,9 @@ export function renderLayout(
                     navigator.clipboard.writeText(payload.userCode).catch(() => {});
                   }
                   const targetUri = payload.verificationUri || 'https://github.com/login/device';
-                  window.open(targetUri, '_blank', 'noopener,noreferrer');
+                  if (!openExternalUrlInDesktopShell(targetUri)) {
+                    window.open(targetUri, '_blank', 'noopener,noreferrer');
+                  }
                   const messageEl = document.getElementById('message');
                   const linkHtml = '<a href="' + escapeHtml(targetUri) + '" target="_blank" rel="noopener noreferrer" style="font-weight:bold;text-decoration:underline;">' + escapeHtml(targetUri) + '</a>';
                   const codeHtml = '<code style="font-size:1.15em;font-weight:bold;padding:2px 6px;background:var(--bg-card);border:1px solid var(--border);border-radius:4px;margin:0 4px;">' + escapeHtml(payload.userCode) + '</code>';
@@ -4407,6 +4413,47 @@ export function renderLayout(
             renderAppUpdateStatus(lastAppUpdateInfo || { label: 'Update failed' }, true);
             if (typeof setMessage === 'function') setMessage('Update install failed.', 'error');
           }
+        }
+
+        function isDesktopShell() {
+          return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+        }
+
+        function resolveExternalBrowserUrl(rawHref) {
+          if (!rawHref) return null;
+          try {
+            const parsed = new URL(rawHref, window.location.href);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+            const isSameDashboard =
+              (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+              parsed.origin === window.location.origin;
+            return isSameDashboard ? null : parsed.href;
+          } catch {
+            return null;
+          }
+        }
+
+        function openExternalUrlInDesktopShell(rawHref) {
+          if (!isDesktopShell()) return false;
+          const safeUrl = resolveExternalBrowserUrl(rawHref);
+          if (!safeUrl) return false;
+          // Inside Tauri, top-level navigation triggers on_navigation in
+          // src-tauri/src/window.rs, which opens the OS browser and keeps this
+          // window on the dashboard — works even on desktop builds predating on_new_window.
+          window.location.assign(safeUrl);
+          return true;
+        }
+
+        if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+          document.addEventListener('click', (event) => {
+            if (!isDesktopShell()) return;
+            const target = event.target;
+            const anchor = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
+            if (!anchor) return;
+            if (openExternalUrlInDesktopShell(anchor.getAttribute('href'))) {
+              event.preventDefault();
+            }
+          }, true);
         }
 
         safeInit('hydrateAppUpdateStatus', hydrateAppUpdateStatus);
