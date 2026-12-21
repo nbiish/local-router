@@ -68,6 +68,7 @@ export interface AppEntitlementLease {
   appId?: string;
   machineIdHash?: string;
   appMachineHash?: string;
+  accountInferenceKeyHash?: string;
   tier: string;
   tierExpiresAt: string | null;
   entitlements: LeaseEntitlements;
@@ -134,6 +135,7 @@ export interface AccountLeaseStatus {
   devicePubHash: string | null;
   machineIdHash: string;
   appMachineHash: string | null;
+  accountInferenceKeyHash: string | null;
   pqcBindingHash: string | null;
   email: string | null;
   provider: string | null;
@@ -607,6 +609,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
       devicePubHash,
       machineIdHash,
       appMachineHash,
+      accountInferenceKeyHash: null,
       pqcBindingHash: null,
       email: null,
       provider: null,
@@ -635,6 +638,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
       devicePubHash: null,
       machineIdHash,
       appMachineHash: null,
+      accountInferenceKeyHash: null,
       pqcBindingHash: persisted.lease?.pqcBindingHash || null,
       email: persisted.email || null,
       provider: persisted.provider || null,
@@ -665,6 +669,8 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
   });
 
   const remoteBridgeEntitled = verified.valid && Boolean(persisted.lease?.entitlements?.remoteBridge);
+  const rawAccountKeyHash = verified.valid ? String(persisted.lease?.accountInferenceKeyHash || '').trim().toLowerCase() : '';
+  const accountInferenceKeyHash = SHA3_HEX_RE.test(rawAccountKeyHash) ? rawAccountKeyHash : null;
   return {
     paired: true,
     valid: verified.valid,
@@ -675,6 +681,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
     devicePubHash: localIdentity.devicePubHash,
     machineIdHash,
     appMachineHash,
+    accountInferenceKeyHash,
     pqcBindingHash: persisted.lease?.pqcBindingHash || null,
     email: persisted.email,
     provider: persisted.provider,

@@ -79,6 +79,7 @@ function signTestLease(signingKeys, overrides = {}) {
     deviceId,
     devicePubHash,
     pqcBindingHash,
+    ...(overrides.accountInferenceKeyHash ? { accountInferenceKeyHash: overrides.accountInferenceKeyHash } : {}),
     tier: overrides.tier || 'pro',
     tierExpiresAt: overrides.tierExpiresAt ?? '2027-01-01T00:00:00.000Z',
     entitlements: {
@@ -367,6 +368,100 @@ test('internal per-machine PQC bridge key: deterministic in memory, zero plainte
       process.env.LOCAL_ROUTER_ACCESS_KEY = 'env-key-override-456';
       assert.equal(inboundAuth.getConfiguredAccessKeySource(), 'env');
       assert.equal(inboundAuth.getConfiguredAccessKey(), 'env-key-override-456');
+    } finally {
+      inboundAuth.noteMachineAccessKey('');
+      inboundAuth.noteVaultAccessKey('');
+      delete process.env.LOCAL_ROUTER_ACCESS_KEY;
+    }
+  });
+});
+
+test('accountInferenceKeyHash in signed ML-DSA-65 lease authorizes forwarded lrk_ key end-to-end and fails closed otherwise', async () => {
+  await withTempConfigDir(async () => {
+    const signingKeys = ml_dsa65.keygen();
+    const identity = pqcEnt.ensureDevicePqcIdentity();
+    const accountKey = `lrk_${'a1b2c3d4'.repeat(8)}`;
+    const accountKeyHash = pqcEnt.bridgeKeyHash(accountKey);
+    const wrongKey = `lrk_${'deadbeef'.repeat(8)}`;
+
+    const saveSigned = (signed) => {
+      pqcEnt.savePersistedAccountLease({
+        schema: 1,
+        controlPlaneUrl: 'https://local-router.com',
+        deviceId: identity.deviceId,
+        email: signed.email,
+        provider: 'google',
+        algorithm: 'ML-DSA-65',
+        lease: signed.lease,
+        signatureB64: signed.signatureB64,
+        signingPublicKeyB64: signed.signingPublicKeyB64,
+        signingKeyFingerprint: signed.signingKeyFingerprint,
+        pairedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      });
+    };
+
+    const reqWithKey = (key, reqPath = '/v1/chat/completions', headerStyle = 'bearer') => ({
+      path: reqPath,
+      headers: {
+        'cf-connecting-ip': '203.0.113.42',
+        ...(headerStyle === 'bearer' ? { authorization: `Bearer ${key}` } : { 'x-api-key': key })
+      },
+      socket: { remoteAddress: '127.0.0.1' }
+    });
+
+    try {
+      // 1. Valid Pro lease with accountInferenceKeyHash authorizes with NO LOCAL_ROUTER_ACCESS_KEY
+      const proSigned = signTestLease(signingKeys, {
+        tier: 'pro',
+        remoteBridge: true,
+        accountInferenceKeyHash: accountKeyHash
+      });
+      saveSigned(proSigned);
+      assert.equal(pqcEnt.evaluateAccountLeaseStatus().accountInferenceKeyHash, accountKeyHash);
+      assert.deepEqual(inboundAuth.evaluateInboundAccess(reqWithKey(accountKey, '/v1/chat/completions', 'bearer')), { allow: true });
+      assert.deepEqual(inboundAuth.evaluateInboundAccess(reqWithKey(accountKey, '/v1/models', 'x-api-key')), { allow: true });
+
+      // Wrong key -> 401; admin path with valid key -> 403
+      assert.equal(inboundAuth.evaluateInboundAccess(reqWithKey(wrongKey)).status, 401);
+      assert.equal(inboundAuth.evaluateInboundAccess(reqWithKey(accountKey, '/config')).status, 403);
+
+      // 2. Also authorizes alongside a different machine-derived PQC bridge key
+      const machineKey = pqcEnt.deriveMachineBridgeAccessKey(identity);
+      inboundAuth.noteMachineAccessKey(machineKey.accessKey);
+      assert.deepEqual(inboundAuth.evaluateInboundAccess(reqWithKey(accountKey)), { allow: true });
+      assert.deepEqual(inboundAuth.evaluateInboundAccess(reqWithKey(machineKey.accessKey)), { allow: true });
+      inboundAuth.noteMachineAccessKey('');
+
+      // 3. Valid Free-tier lease with accountInferenceKeyHash -> fails closed 403
+      const freeSigned = signTestLease(signingKeys, {
+        tier: 'free',
+        remoteBridge: false,
+        accountInferenceKeyHash: accountKeyHash
+      });
+      saveSigned(freeSigned);
+      const freeVerdict = inboundAuth.evaluateInboundAccess(reqWithKey(accountKey));
+      assert.equal(freeVerdict.allow, false);
+      assert.equal(freeVerdict.status, 403);
+
+      // 4. Expired lease -> never exposes accountInferenceKeyHash and fails closed 503 (no local key)
+      const expiredSigned = signTestLease(signingKeys, {
+        tier: 'pro',
+        remoteBridge: true,
+        accountInferenceKeyHash: accountKeyHash,
+        expiresAt: new Date(Date.now() - 60_000).toISOString()
+      });
+      saveSigned(expiredSigned);
+      assert.equal(pqcEnt.evaluateAccountLeaseStatus().accountInferenceKeyHash, null);
+      assert.equal(inboundAuth.evaluateInboundAccess(reqWithKey(accountKey)).status, 503);
+
+      // 5. Tampered lease -> never exposes accountInferenceKeyHash and fails closed 503
+      saveSigned(proSigned);
+      const tampered = pqcEnt.loadPersistedAccountLease();
+      tampered.lease.accountInferenceKeyHash = pqcEnt.bridgeKeyHash(wrongKey);
+      pqcEnt.savePersistedAccountLease(tampered);
+      assert.equal(pqcEnt.evaluateAccountLeaseStatus().accountInferenceKeyHash, null);
+      assert.equal(inboundAuth.evaluateInboundAccess(reqWithKey(wrongKey)).status, 503);
     } finally {
       inboundAuth.noteMachineAccessKey('');
       inboundAuth.noteVaultAccessKey('');
