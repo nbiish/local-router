@@ -121,7 +121,9 @@ if (isWin) {
 
   for (const b of ["local-router", "localrouter", "pqc-secrets"]) {
     const targetLink = path.join(userBin, b);
-    const sourceBin = b === "local-router" || b === "localrouter" ? path.join(binDir, "local-router.js") : path.join(binDir, b);
+    const sourceBin = b === "local-router"
+      ? path.join(binDir, "local-router.js")
+      : (b === "localrouter" ? path.join(binDir, "localrouter.js") : path.join(binDir, b));
     try {
       if (fs.existsSync(targetLink)) fs.unlinkSync(targetLink);
       fs.symlinkSync(sourceBin, targetLink);

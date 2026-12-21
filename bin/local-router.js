@@ -77,6 +77,9 @@ function usage() {
     '  local-router route status',
     '  local-router check-update [--port 11434] [--host 127.0.0.1]',
     '  local-router update [--no-gui | --gui-only] [--force-gui]',
+    '  local-router account <status|pair|refresh|unpair> [options]',
+    '  local-router bridge-key [options]',
+    '  local-router bridge <status|start|stop> [options]',
     '',
     'Behavior:',
     '  - start: launches proxy only when nothing else is listening on the target port.',
@@ -2059,6 +2062,21 @@ async function main() {
       return;
     }
     throw new Error(`Unknown route subcommand: ${subcommand}`);
+  }
+
+  if (command === 'account' || command === 'bridge-key' || command === 'bridge') {
+    // Delegate account pairing, bridge-key, and bridge subcommands to the
+    // dedicated localrouter CLI so both `localrouter` and `local-router`
+    // (including legacy symlinks pointing here) handle them identically.
+    const delegateScript = path.join(__dirname, 'localrouter.js');
+    const result = spawnSync(process.execPath, [delegateScript, ...argv], {
+      stdio: 'inherit'
+    });
+    if (result.error) {
+      throw result.error;
+    }
+    process.exitCode = typeof result.status === 'number' ? result.status : 1;
+    return;
   }
 
   const options = parseOptions(argv.slice(1));
