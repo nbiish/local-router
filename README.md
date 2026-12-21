@@ -465,6 +465,18 @@ The router is free and self-hostable forever. If you want built-in **FIPS 203 ML
 - **Clear model suffix labels & search-section legend** — explained `:tee` as **Confidential Enclave (TEE)** (encrypted, zero-retention, separate paid rate — not `:free`), labeled `:batch` as **Batch API only**, fixed Kilo/Cline decimal & brand casing, widened provider cards, and added a compact suffix glossary + live endpoint census right under `#catalogSearchForm`.
 - **Non-cascading batch guard** — direct synchronous `/v1/chat/completions` calls to batch-only models return HTTP `400` pointing straight to the upstream batch endpoint URL instead of cascading.
 
+#### Live-verified full-modality routes (`127.0.0.1:11434`)
+
+| Modality | Route(s) | Notes |
+|---|---|---|
+| **Batches (async)** | `POST /v1/batches`, `GET /v1/batches/:id?provider=<slug>`, `POST /v1/batches/:id/cancel?provider=<slug>` | Pass `model` (e.g. `openrouter-deepseek-v4.1-flash-1214-batch`) and inline `requests`. Expect `202` → `in_progress` → `completed`. |
+| **Images** | `GET /v1/images/models[?provider=<slug>]`, `POST /v1/images` (`/generations`, `/edits`) | Returns JSON (`b64_json` + `media_type`) or image binary pass-through. |
+| **Videos (async)** | `GET /v1/videos/models[?provider=<slug>]`, `POST /v1/videos`, `GET /v1/videos/:id?provider=<slug>`, `GET /v1/videos/:id/content?provider=<slug>` | Some models (e.g. `tbc/mischief-1`) require `frame_images` (`image_url` data URL / URL) for image-to-video; `/content` streams `video/mp4`. |
+| **Extractions** | `POST /v1/extractions` (alias: `/api/alpha/extractions`) | Legacy alpha route expects `{ model, state, fields: { ... } }` (not `input`/`schema`). Prefer `POST /v1/decisions` (Value Questions) for new integrations. |
+| **Endpoint census** | `GET /api/model-endpoints` | Dynamic list of every endpoint path advertised by any cached provider (`proxySupported`, counts, offering providers). |
+
+> **Provider caveat:** Nous Portal mirrors OpenRouter's `/v1/models` `endpoints` array verbatim, but live probes confirmed `https://inference-api.nousresearch.com/v1/batches` and `/v1/images` currently return `HTTP 404 Not Found`.
+
 ### v1.2.7 Highlights
 
 - **Multi-device encrypted `fallback-models` sync (`src/fallback-cloud-sync.ts`)** — pairs each machine's ML-KEM-768 public key with your account to encrypt and sync your fallback chain end-to-end across macOS, Windows, and Linux within your tier quota (Free: 3 devices / 64 KiB, Pro: 10 / 256 KiB, Business: 50 / 1 MiB).
