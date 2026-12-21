@@ -1,10 +1,14 @@
 # Local Router
 
-One localhost port. Every model.
+![Local Router — One localhost port. Every model. Post-quantum key security.](docs/media/local-router-hero.jpg)
 
-Local Router is a local Ollama-compatible and OpenAI-compatible model router for VS Code, Copilot Chat, Continue, Cline, Roo Code, and any AI tool that can point at `localhost`.
+One localhost port. Every model. **Post-quantum secured for every provider.**
 
-It runs on Ollama's default port, exposes OpenAI-compatible and Ollama-compatible endpoints, and routes requests to your configured provider models or fallback chains.
+Local Router is a local Ollama-compatible and OpenAI-compatible model router for VS Code, Copilot Chat, Continue, Cline, Roo Code, Claude Code, Codex, Hermes, pi, and any AI tool that can point at `localhost`.
+
+It runs on Ollama's default port (`http://127.0.0.1:11434`), proxies **9/9 discovered upstream modalities** (chat, responses, messages, completions, embeddings, decisions, batches, images, videos, and extractions) across **23+ providers**, and seals every provider API key inside a local **FIPS 203 ML-KEM-768 + AES-256-GCM** post-quantum vault — never plaintext in `.env`, git, or cloud servers.
+
+> **Why it matters:** AI agents juggle dozens of provider keys across machines. With harvest-now, decrypt-later threats escalating in the post-quantum era, Local Router pairs **ML-KEM-768 + AES-256-GCM** key custody with **FIPS 204 ML-DSA-65** signed device leases and **SHA3-256** account binding — free on localhost forever, with optional zero-knowledge multi-device sync and managed HTTPS bridges at [local-router.com](https://local-router.com?utm_source=github-readme&utm_medium=readme&utm_campaign=pqc-2026-12&utm_content=top-banner).
 
 ## Vision
 

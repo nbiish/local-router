@@ -116,6 +116,9 @@ scrolls-lab/output/
 **/*.jpg
 **/*.mp4
 **/*.vtt
+# Intentional promotional documentation assets
+!docs/media/*.jpg
+!docs/media/*.mp4
 providers.txt
 **/providers.txt
 providers**.txt
