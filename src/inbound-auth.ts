@@ -44,7 +44,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import { bridgeKeyFingerprint, evaluateAccountLeaseStatus } from './pqc-entitlement';
+import { bridgeKeyFingerprint, bridgeKeyHash, evaluateAccountLeaseStatus } from './pqc-entitlement';
 
 /** env var / vault name that carries the inbound access key at runtime. */
 export const ACCESS_KEY_ENV_VAR = 'LOCAL_ROUTER_ACCESS_KEY';
@@ -215,8 +215,13 @@ function presentedAccessKey(req: Request): string[] {
 /**
  * Pure gate decision. Loopback always passes. Public requests: unknown paths are
  * 403 before the key is even considered (the admin surface stays closed
- * "regardless of key"); inference paths then require a configured key (503 when
- * none is configured — fail closed) that timing-safe matches (401 otherwise).
+ * "regardless of key"); inference paths then require either:
+ *   - a configured access key (`env` > `pqc-vault` > `machine-pqc`) matched via
+ *     timing-safe compare, OR
+ *   - the account-level `lrk_` inference key whose SHA3-256 hash
+ *     (`accountInferenceKeyHash`) is embedded in this machine's verified
+ *     ML-DSA-65 signed account lease (requires valid `remoteBridgeEntitled`).
+ * When neither is present, fail closed with 503.
  */
 export function evaluateInboundAccess(req: Request): InboundVerdict {
   if (classifyRequest(req) === 'loopback') return { allow: true };
@@ -227,19 +232,31 @@ export function evaluateInboundAccess(req: Request): InboundVerdict {
     return { allow: false, status: 403, body: BODY_LOCAL_ONLY };
   }
   const configured = getConfiguredAccessKey();
-  if (!configured) {
+  const leaseStatus = evaluateAccountLeaseStatus();
+  const trustedAccountKeyHash = leaseStatus.valid ? leaseStatus.accountInferenceKeyHash : null;
+  if (!configured && !trustedAccountKeyHash) {
     return { allow: false, status: 503, body: BODY_NOT_CONFIGURED };
   }
   for (const candidate of presentedAccessKey(req)) {
-    if (timingSafeKeyMatch(candidate, configured)) {
+    if (configured && timingSafeKeyMatch(candidate, configured)) {
       // Tier-gated PQC lease enforcement for remote HTTPS bridge traffic:
       // - If LOCAL_ROUTER_REQUIRE_LEASE=1, a valid ML-DSA-65 lease bound to
       //   this machine's ML-KEM-768 identity + verified account is mandatory.
       // - If this machine IS paired, an expired/tampered/mismatched/revoked
       //   lease fails closed immediately (no silent downgrade).
-      const leaseStatus = evaluateAccountLeaseStatus();
       if ((leaseStatus.requireLease || leaseStatus.paired) && !leaseStatus.remoteBridgeEntitled) {
-        const reason = leaseStatus.reason || 'lease_invalid';
+        const reason = leaseStatus.reason || (leaseStatus.valid ? 'remote_bridge_not_entitled' : 'lease_invalid');
+        return {
+          allow: false,
+          status: 403,
+          body: `valid PQC-bound account lease required for remote bridge (${reason})`
+        };
+      }
+      return { allow: true };
+    }
+    if (trustedAccountKeyHash && timingSafeKeyMatch(bridgeKeyHash(candidate), trustedAccountKeyHash)) {
+      if (!leaseStatus.remoteBridgeEntitled) {
+        const reason = leaseStatus.reason || 'remote_bridge_not_entitled';
         return {
           allow: false,
           status: 403,

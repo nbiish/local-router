@@ -46,8 +46,8 @@ export function renderAccountPage(params: {
           <div style="font-weight:600;">Hosted Inference (for agents and other machines)</div>
           <div id="acctServingLine" class="muted" style="font-size:12px;margin-top:4px;">Checking which machine serves your account&hellip;</div>
           <div class="muted" style="font-size:12px;margin-top:6px;line-height:1.5;">
-            Create or rotate the <code>lrk_</code> API key on <a href="https://local-router.com/dashboard" target="_blank" rel="noopener">local-router.com/dashboard</a>.
-            Configure agents with <code>Base URL: https://inference.local-router.com/v1</code>, <code>Model: fallback-models</code>, and that key.
+            Create or rotate the <code>lrk_</code> API key on <a href="https://local-router.com/dashboard" target="_blank" rel="noopener">local-router.com/dashboard</a>, then click <strong>Refresh Tier &amp; Lease</strong> below so this machine&rsquo;s signed lease verifies it automatically.
+            Configure Warp, Cursor, Cline, or any OpenAI-compatible tool with <code>Base URL: https://inference.local-router.com/v1</code>, <code>Model: fallback-models</code> (or any ID from <code>GET /v1/models</code>), and that key.
             The <strong>★ Primary</strong> machine serves all requests using its enabled providers and fallback chain.
           </div>
         </div>
