@@ -34,3 +34,54 @@ for (const page of pages) {
     assert.ok(count >= 2, `${page.name} page should contain at least 2 script blocks`);
   });
 }
+
+test('rendered account page includes desktop shell external link interceptor for dashboard/pricing links', async () => {
+  const mod = await import('../build/ui/pages/account.js');
+  const html = mod.renderAccountPage({ defaultFallbackModelsText: 'modal-proxy-a' });
+  assert.ok(html.includes('id="acctWebDashboardLink"'), 'account page must include dashboard button');
+  assert.ok(html.includes('id="acctUpgradeLink"'), 'account page must include upgrade button');
+  assert.ok(html.includes('function openExternalUrlInDesktopShell'), 'layout must route external links through desktop navigation handler');
+  assert.ok(html.includes("document.addEventListener('click'"), 'layout must intercept target=_blank clicks inside Tauri');
+
+  const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  const scripts = [...html.matchAll(scriptRegex)].map((m) => m[1]);
+  const layoutScript = scripts.find((s) => s.includes('function openExternalUrlInDesktopShell'));
+  assert.ok(layoutScript, 'layout script block must exist');
+
+  // Execute the external-link interceptor snippet in a sandboxed VM for both Tauri and plain browser contexts
+  const start = layoutScript.indexOf('function isDesktopShell()');
+  const end = layoutScript.indexOf("safeInit('hydrateAppUpdateStatus'", start);
+  assert.ok(start >= 0 && end > start, 'external link handler block must exist before hydrateAppUpdateStatus');
+  const snippet = layoutScript.slice(start, end);
+
+  const assigned = [];
+  let clickHandler = null;
+  const runCase = (isTauri, href) => {
+    assigned.length = 0;
+    clickHandler = null;
+    const ctx = vm.createContext({
+      window: {
+        location: { href: 'http://127.0.0.1:11434/config/account', origin: 'http://127.0.0.1:11434', assign: (u) => assigned.push(u) },
+        ...(isTauri ? { __TAURI_INTERNALS__: { invoke: async () => ({}) } } : {})
+      },
+      document: {
+        addEventListener: (type, fn) => { if (type === 'click') clickHandler = fn; }
+      },
+      URL
+    });
+    new vm.Script(snippet).runInContext(ctx);
+    assert.equal(typeof clickHandler, 'function', 'click listener must register');
+    let prevented = false;
+    clickHandler({
+      target: { closest: () => ({ getAttribute: () => href }) },
+      preventDefault: () => { prevented = true; }
+    });
+    return { prevented, assigned: [...assigned] };
+  };
+
+  assert.deepEqual(runCase(true, 'https://local-router.com/dashboard'), { prevented: true, assigned: ['https://local-router.com/dashboard'] });
+  assert.deepEqual(runCase(true, 'https://local-router.com/pricing'), { prevented: true, assigned: ['https://local-router.com/pricing'] });
+  assert.deepEqual(runCase(true, '/config/providers'), { prevented: false, assigned: [] });
+  assert.deepEqual(runCase(true, 'javascript:alert(1)'), { prevented: false, assigned: [] });
+  assert.deepEqual(runCase(false, 'https://local-router.com/dashboard'), { prevented: false, assigned: [] });
+});
