@@ -243,3 +243,17 @@ test('local-router CLI documents update flags and rejects mutually exclusive --n
   assert.equal(conflict.status, 1);
   assert.match(conflict.stderr, /Cannot combine --no-gui and --gui-only/);
 });
+
+test('local-router CLI delegates account pair --code to localrouter.js and setup-platform symlinks cleanly', () => {
+  const help = spawnSync(process.execPath, ['bin/local-router.js', '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /local-router account <status\|pair\|refresh\|unpair>/);
+
+  const pair = spawnSync(process.execPath, ['bin/local-router.js', 'account', 'pair', '--code', 'invalid_prefix'], { encoding: 'utf8' });
+  assert.equal(pair.status, 1);
+  assert.doesNotMatch(pair.stderr + pair.stdout, /Unknown option: --code/);
+  assert.match(pair.stderr + pair.stdout, /pairingCode must start with lrp_/);
+
+  const setupSrc = fs.readFileSync('scripts/setup-platform.mjs', 'utf8');
+  assert.match(setupSrc, /b === "localrouter" \? path\.join\(binDir, "localrouter\.js"\)/);
+});
