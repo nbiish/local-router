@@ -77,6 +77,35 @@ const ALLOW = [
       'contract permits. This is a legal identity, not decoration.',
   },
   {
+    path: 'LICENSE',
+    scripts: ['CanadianSyllabics'],
+    reason:
+      'Canonical legal instrument from nbiish/license-for-all-works (byte-identical CI gate); ' +
+      'carries the steward legal name, lineage, and sacred site names in Anishinaabemowin ' +
+      'syllabics with English glosses.',
+  },
+  {
+    path: 'LICENSE-OPEN-FAIR-SHARE.md',
+    scripts: ['CanadianSyllabics'],
+    reason:
+      'Canonical Open Fair-Share License (OFSL 1.0.0) from nbiish/license-for-all-works; carries ' +
+      'the steward legal name and Legacy Trust name in Anishinaabemowin syllabics with English glosses.',
+  },
+  {
+    path: 'CONTRIBUTING-OPEN.md',
+    scripts: ['CanadianSyllabics'],
+    reason:
+      'Canonical Open Contribution Agreement (OCA 1.0.0) from nbiish/license-for-all-works; ' +
+      'carries the steward legal name in Anishinaabemowin syllabics with an English gloss.',
+  },
+  {
+    path: 'README.md',
+    scripts: ['CanadianSyllabics'],
+    reason:
+      'Required critical.md § 2 BibTeX citation and § 5 copyright notice carrying the steward ' +
+      'legal name in Anishinaabemowin syllabics with English glosses.',
+  },
+  {
     path: '.agents/skills/pqc-secrets/scripts/pqc_secrets.py',
     scripts: ['Han'],
     reason:
