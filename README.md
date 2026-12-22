@@ -10,6 +10,26 @@ It runs on Ollama's default port (`http://127.0.0.1:11434`), proxies **9/9 disco
 
 > **Why it matters:** AI agents juggle dozens of provider keys across machines. With harvest-now, decrypt-later threats escalating in the post-quantum era, Local Router pairs **ML-KEM-768 + AES-256-GCM** key custody with **FIPS 204 ML-DSA-65** signed device leases and **SHA3-256** account binding — free on localhost forever, with optional zero-knowledge multi-device sync and managed HTTPS bridges at [local-router.com](https://local-router.com?utm_source=github-readme&utm_medium=readme&utm_campaign=pqc-2026-12&utm_content=top-banner).
 
+<div align="center">
+  <hr width="50%">
+  <h3>Support This Project</h3>
+  <table style="border: none; border-collapse: collapse;">
+    <tr style="border: none;">
+      <td align="center" style="border: none; vertical-align: middle; padding: 20px;">
+        <h4>Stripe</h4>
+        <img src="assets/qr-stripe-donation.png" alt="Scan to donate" width="180"/>
+        <p><a href="https://raw.githubusercontent.com/nbiish/license-for-all-works/8e9b73b269add9161dc04bbdd79f818c40fca14e/qr-stripe-donation.png">Donate via Stripe</a></p>
+      </td>
+      <td align="center" style="border: none; vertical-align: middle; padding: 20px;">
+        <a href="https://www.buymeacoffee.com/nbiish">
+          <img src="assets/buy-me-a-coffee.svg" alt="Buy me a coffee" />
+        </a>
+      </td>
+    </tr>
+  </table>
+  <hr width="50%">
+</div>
+
 ## Vision
 
 Local Router is an Ollama-compatible drop-in replacement proxy with open routing logic. The goal is not to copy Ollama's code or brand; the goal is to keep the same local-first ease: point tools at `http://127.0.0.1:11434`, keep your workflows, and let Local Router route across explicit provider models, fallback chains, and transparent local router policies.
@@ -496,8 +516,7 @@ The router is free and self-hostable forever. If you want built-in **FIPS 203 ML
 
 ## Support
 
-Local Router is open source (ISC) and free forever. If it saves you time, you can support
-development:
+Local Router is governed by the dual-tier **[Open Fair-Share License (OFSL 1.0.0)](./LICENSE-OPEN-FAIR-SHARE.md)** (`LicenseRef-OFSL-1.0`, free at or below **$50,000/year** revenue; Fair-Share Crossover Exhibit A above that threshold funding the Waabanimikii-Kinawaabakizi Legacy Trust) and the **[Comprehensive Restricted Use License for Indigenous Creations](./LICENSE)** (Master License), with contributions under the **[Open Contribution Agreement (OCA 1.0.0)](./CONTRIBUTING-OPEN.md)**. Canonical source: [`nbiish/license-for-all-works`](https://github.com/nbiish/license-for-all-works).
 
 [![GitHub Sponsors](https://img.shields.io/github/sponsors/nbiish?style=flat-square)](https://github.com/sponsors/nbiish?utm_source=github-readme&utm_medium=readme&utm_campaign=gtm-2026-11&utm_content=readme)
 
@@ -510,4 +529,22 @@ development:
 | $15/mo — Early access | Pre-release builds and changelogs before public |
 | $50/mo — Priority support | Priority issue triage + a direct support channel |
 
-Sponsoring never unlocks features — everything stays free and self-hostable.
+Sponsoring never unlocks features — everything stays free on localhost under OFSL 1.0.0 (≤ $50,000/yr revenue).
+
+## License & Citation
+
+```bibtex
+@misc{local-router2026,
+  author/creator/steward = {ᓂᐲᔥ ᐙᐸᓂᒥᑮ-ᑭᓇᐙᐸᑭᓯ (Nbiish Waabanimikii-Kinawaabakizi), also known legally as JUSTIN PAUL KENWABIKISE, professionally documented as Nbiish-Justin Paul Kenwabikise, Anishinaabek Dodem (Anishinaabe Clan): Animikii (Thunder), descendant of Chief ᑭᓇᐙᐸᑭᓯ (Kinwaabakizi) of the Beaver Island Band and enrolled member of the sovereign Grand Traverse Band of Ottawa and Chippewa Indians},
+  title/description = {local-router},
+  type_of_work = {Indigenous digital creation/software incorporating traditional knowledge and cultural expressions},
+  year = {2026},
+  publisher/source/event = {GitHub repository under tribal sovereignty protections},
+  howpublished = {\url{https://github.com/nbiish/local-router}},
+  note = {Authored and stewarded by ᓂᐲᔥ ᐙᐸᓂᒥᑮ-ᑭᓇᐙᐸᑭᓯ (Nbiish Waabanimikii-Kinawaabakizi), also known legally as JUSTIN PAUL KENWABIKISE, professionally documented as Nbiish-Justin Paul Kenwabikise, Anishinaabek Dodem (Anishinaabe Clan): Animikii (Thunder), descendant of Chief ᑭᓇᐙᐸᑭᓯ (Kinwaabakizi) of the Beaver Island Band and enrolled member of the sovereign Grand Traverse Band of Ottawa and Chippewa Indians. This work embodies Indigenous intellectual property, traditional knowledge systems (TK), traditional cultural expressions (TCEs), and associated data protected under tribal law, federal Indian law, treaty rights, Indigenous Data Sovereignty principles, and international indigenous rights frameworks including UNDRIP. All usage, benefit-sharing, and data governance are governed by the COMPREHENSIVE RESTRICTED USE LICENSE FOR INDIGENOUS CREATIONS WITH TRIBAL SOVEREIGNTY, DATA SOVEREIGNTY, AND WEALTH RECLAMATION PROTECTIONS.}
+}
+```
+
+## Copyright
+
+Copyright © 2026 ᓂᐲᔥ ᐙᐸᓂᒥᑮ-ᑭᓇᐙᐸᑭᓯ (Nbiish Waabanimikii-Kinawaabakizi), also known legally as JUSTIN PAUL KENWABIKISE, professionally documented as Nbiish-Justin Paul Kenwabikise, Anishinaabek Dodem (Anishinaabe Clan): Animikii (Thunder), a descendant of Chief ᑭᓇᐙᐸᑭᓯ (Kinwaabakizi) of the Beaver Island Band, and an enrolled member of the sovereign Grand Traverse Band of Ottawa and Chippewa Indians. This work embodies Traditional Knowledge and Traditional Cultural Expressions. All rights reserved.
