@@ -348,6 +348,13 @@ export const PROVIDER_POLICIES: Record<string, ProviderPolicy> = {
     })
   },
 
+  deepseek: {
+    reasoning: effortPolicy(EFFORT_FIVE, 'docs/caching/deepseek.txt; measured 2026-11-07 on DeepSeek V4 family — reasoning_effort controls thinking depth'),
+    caching: implicitCache('docs/caching/deepseek.txt — automatic server-side context caching on disk; hit tokens billed at steep discount ($0.003/M off-peak on deepseek-flash)', {
+      stickyKey: 'prompt_cache_key'
+    })
+  },
+
   'nvidia-nim': {
     reasoning: booleanThinking('llms.txt §Thinking (Nemotron/Qwen/DeepSeek family); NIM serves via TRT-LLM [INFERENCE]'),
     caching: implicitCache('docs/caching/nvidia-nim.txt — hosted NIM is a vLLM-backed OpenAI API (API reference 2026-11): automatic prefix cache runs server-side, nothing client-side to mark [INFERENCE: hosted docs never state APC explicitly]')

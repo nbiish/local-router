@@ -1,0 +1,41 @@
+DeepSeek Direct API (api.deepseek.com, api-docs.deepseek.com) — Prompt Caching
+Last verified: 2026-12-22
+
+Overview
+  The direct DeepSeek API exposes an OpenAI-compatible endpoint at
+  https://api.deepseek.com/v1 (and Anthropic-compatible at
+  https://api.deepseek.com/anthropic). Active V4 models are deepseek-flash
+  (DeepSeek-V4.1-Flash, multimodal + thinking) and deepseek-v4-pro
+  (DeepSeek-V4-Pro, text-only). Legacy deepseek-chat and deepseek-reasoner ids
+  are retired upstream.
+
+Mechanism
+  Automatic server-side Context Caching on disk — enabled by default with zero
+  extra cache creation calls or TTL configuration. Repeated prompt prefixes
+  (system instructions, tool definitions, repo context) hit the cache and are
+  billed at a steep discount compared to cache-miss input tokens.
+
+Limits & thresholds
+  - Context window: 1,000,000 tokens (deepseek-flash, deepseek-v4-pro).
+  - Max output tokens: 384,000 tokens.
+  - DeepSeek bills peak (01:00-04:00 & 06:00-10:00 UTC, Mon-Fri, excl. Chinese
+    public holidays) at 2x off-peak rates.
+
+Pricing (per 1M tokens, USD)
+  - deepseek-flash:
+      cache hit:  $0.003 off-peak / $0.006 peak
+      cache miss: $0.15  off-peak / $0.30  peak
+      output:     $0.60  off-peak / $1.20  peak
+  - deepseek-v4-pro:
+      cache hit:  $0.022 off-peak / $0.044 peak
+      cache miss: $0.66  off-peak / $1.32  peak
+      output:     $1.98  off-peak / $3.96  peak
+
+Local-router integration
+  Configured via DEEPSEEK_API_KEY (stored in pqc-secrets / config UI).
+  Live GET https://api.deepseek.com/v1/models refreshes available ids once a
+  key is set; keep prompt prefixes stable so automatic context caching engages
+  and pass prompt_cache_key where honoured.
+
+Sources
+  https://api-docs.deepseek.com

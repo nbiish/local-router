@@ -47,6 +47,22 @@ export const BASELINE_PROVIDER_PRICING: Record<string, ProviderPricingEntry> = {
     label: 'Wafer serverless DeepSeek V4.1 Flash (ZDR enhanced inference, 2026-09-18)',
     sourceUrl: 'https://pass.wafer.ai/v1/models'
   },
+  'deepseek-deepseek-flash': {
+    inputPricePerM: 0.15,
+    outputPricePerM: 0.60,
+    cacheReadPricePerM: 0.003,
+    label: 'Direct DeepSeek deepseek-flash (off-peak rate; peak 01-04 & 06-10 UTC Mon-Fri is 2x)',
+    sourceUrl: 'https://api-docs.deepseek.com',
+    updatedAt: '2026-12-22'
+  },
+  'deepseek-deepseek-v4-pro': {
+    inputPricePerM: 0.66,
+    outputPricePerM: 1.98,
+    cacheReadPricePerM: 0.022,
+    label: 'Direct DeepSeek deepseek-v4-pro (off-peak rate; peak 01-04 & 06-10 UTC Mon-Fri is 2x)',
+    sourceUrl: 'https://api-docs.deepseek.com',
+    updatedAt: '2026-12-22'
+  },
   'zenmux-minimax-m3': {
     inputPricePerM: 0.3,
     outputPricePerM: 1.2,

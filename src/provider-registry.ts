@@ -33,6 +33,12 @@ export const PROVIDER_REGISTRY: readonly ProviderRegistryEntry[] = [
     note: 'Token Factory region-pinned gateway (us-north1). Same credential as `nebius`; serves a subset of the global catalog (8 of 24, measured 2026-11-20)'
   },
   { name: 'moonshot', endpoint: 'https://api.moonshot.ai/v1', keyEnvVar: 'MOONSHOT_API_KEY' },
+  {
+    name: 'deepseek',
+    endpoint: 'https://api.deepseek.com/v1',
+    keyEnvVar: 'DEEPSEEK_API_KEY',
+    note: 'Direct DeepSeek API (OpenAI-compatible at /v1; Anthropic-compatible at https://api.deepseek.com/anthropic). Active V4 models: deepseek-flash, deepseek-v4-pro.'
+  },
   { name: 'nvidia-nim', endpoint: 'https://integrate.api.nvidia.com/v1', keyEnvVar: 'NVIDIA_NIM_API_KEY' },
   {
     name: 'modal',
