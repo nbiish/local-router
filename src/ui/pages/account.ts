@@ -42,13 +42,26 @@ export function renderAccountPage(params: {
         </div>
 
         <div id="acctHostedInferenceGuide" class="routing-info-box" style="margin-top:12px;">
-
-          <div style="font-weight:600;">Hosted Inference (for agents and other machines)</div>
+          <div style="font-weight:600;">Account Inference API Key (<code>lrk_...</code>) &amp; Hosted Routing</div>
           <div id="acctServingLine" class="muted" style="font-size:12px;margin-top:4px;">Checking which machine serves your account&hellip;</div>
+          <div id="acctInfKeyStatus" class="muted" style="font-size:12px;margin-top:4px;">Pair this machine to generate or rotate your account <code>lrk_</code> API key here or on <a href="https://local-router.com/dashboard" target="_blank" rel="noopener">local-router.com/dashboard</a>.</div>
           <div class="muted" style="font-size:12px;margin-top:6px;line-height:1.5;">
-            Create or rotate the <code>lrk_</code> API key on <a href="https://local-router.com/dashboard" target="_blank" rel="noopener">local-router.com/dashboard</a>, then click <strong>Refresh Tier &amp; Lease</strong> below so this machine&rsquo;s signed lease verifies it automatically.
-            Configure Warp, Cursor, Cline, or any OpenAI-compatible tool with <code>Base URL: https://inference.local-router.com/v1</code>, <code>Model: fallback-models</code> (or any ID from <code>GET /v1/models</code>), and that key.
-            The <strong>★ Primary</strong> machine serves all requests using its enabled providers and fallback chain.
+            Configure Warp, Cursor, Cline, or any OpenAI-compatible tool with <code>Base URL: https://inference.local-router.com/v1</code>, <code>Model: fallback-models</code> (or any ID from <code>GET /v1/models</code>), and your <code>lrk_</code> API key.
+            Traffic routes strictly to your account&rsquo;s <strong>★ Primary</strong> machine. Generating or rotating here automatically refreshes this machine&rsquo;s signed ML-DSA-65 lease.
+          </div>
+          <div class="button-row" style="margin-top:10px;align-items:center;">
+            <button type="button" id="acctGenInfKeyBtn" onclick="generateAccountApiKey()" style="display:none;">Generate API Key (lrk_)</button>
+            <button class="button-secondary" type="button" id="acctRevokeInfKeyBtn" onclick="revokeAccountApiKey()" style="display:none;">Revoke Key</button>
+            <span id="acctInfKeyMsg" class="muted" style="font-size:12px;"></span>
+          </div>
+          <div id="acctInfKeyResult" style="display:none;margin-top:10px;">
+            <div style="font-size:12px;font-weight:600;color:#7ee2b8;">New account API key (shown once — save it now):</div>
+            <pre id="acctInfKeyVal" style="margin:6px 0;padding:8px 10px;border-radius:6px;background:var(--log-bg);color:var(--log-text);font-size:12px;overflow-x:auto;user-select:all;"></pre>
+            <div class="button-row" style="align-items:center;">
+              <button type="button" id="acctCopyInfKeyBtn" onclick="copyAccountApiKey()">Copy API Key</button>
+              <button class="button-secondary" type="button" onclick="hideAccountApiKey()">I saved it</button>
+              <span id="acctCopyInfKeyMsg" class="muted" style="font-size:12px;"></span>
+            </div>
           </div>
         </div>
         <div class="button-row" style="margin-top:14px;align-items:center;">
@@ -82,9 +95,9 @@ export function renderAccountPage(params: {
       <div class="card" id="acctConnectionsCard">
         <div class="catalog-meta">
           <div>
-            <h2>Connections &amp; PQC Bridge</h2>
+            <h2>Per-Machine Bridge &amp; Tunnel</h2>
             <p class="muted">
-              Local apps always connect to <code>http://localhost:11434/v1</code> (zero sign-up). Remote agentic harnesses and Business employee chats connect over HTTPS using this machine's built-in PQC bridge key.
+              Local apps always connect to <code>http://localhost:11434/v1</code> (zero sign-up). Prefer the account <code>lrk_</code> API key above for <code>https://inference.local-router.com/v1</code> so traffic follows your ★ Primary machine; the key below is this machine&rsquo;s local fallback bridge key.
             </p>
           </div>
           <span class="pill catalog" id="acctBridgePill">checking&hellip;</span>
@@ -332,6 +345,10 @@ export function renderAccountPage(params: {
                 if (refreshBtn) refreshBtn.style.display = 'none';
                 if (relinkBtn) relinkBtn.style.display = 'none';
                 if (unpairBtn) unpairBtn.style.display = 'none';
+                const genInfBtn = document.getElementById('acctGenInfKeyBtn');
+                const revInfBtn = document.getElementById('acctRevokeInfKeyBtn');
+                if (genInfBtn) genInfBtn.style.display = 'none';
+                if (revInfBtn) revInfBtn.style.display = 'none';
                 if (pairHeading) pairHeading.textContent = 'Sign In & Pair This Machine';
                 if (pairCard) pairCard.style.display = 'block';
                 renderUnpairedTable();
@@ -367,11 +384,136 @@ export function renderAccountPage(params: {
               if (!s.valid) showRelinkCard('Local lease is ' + (s.reason || 'invalid') + ' — paste a new pairing code to re-link this machine.');
 
               await loadTiedMachines();
+              await loadAccountInferenceKey();
             } catch (err) {
               if (pill) pill.textContent = 'Unavailable';
               if (summary) summary.textContent = 'Could not load local account status: ' + (err && err.message ? err.message : String(err));
             }
           }
+
+          let acctInfKeyConfigured = false;
+
+          async function loadAccountInferenceKey() {
+            const statusEl = document.getElementById('acctInfKeyStatus');
+            const genBtn = document.getElementById('acctGenInfKeyBtn');
+            const revBtn = document.getElementById('acctRevokeInfKeyBtn');
+            if (!currentStatus || !currentStatus.paired) {
+              if (genBtn) genBtn.style.display = 'none';
+              if (revBtn) revBtn.style.display = 'none';
+              return;
+            }
+            if (genBtn) genBtn.style.display = 'inline-block';
+            try {
+              const res = await fetch('/api/account/inference-key');
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+              acctInfKeyConfigured = Boolean(data.configured);
+              if (genBtn) genBtn.textContent = acctInfKeyConfigured ? 'Rotate API Key (lrk_)' : 'Generate API Key (lrk_)';
+              if (revBtn) revBtn.style.display = acctInfKeyConfigured ? 'inline-block' : 'none';
+              if (statusEl) {
+                if (data.configured) {
+                  const created = data.createdAt ? (' · created ' + String(data.createdAt).slice(0, 19).replace('T', ' ') + 'Z') : '';
+                  const tierNote = data.remoteBridgeEntitled ? ' · HTTPS routing active' : ' · Free tier (upgrade to Pro/Business for managed HTTPS; localhost stays free)';
+                  statusEl.textContent = 'Configured: ' + (data.prefix || 'lrk_…') + created + tierNote;
+                } else {
+                  statusEl.textContent = data.remoteBridgeEntitled
+                    ? 'No account API key yet. Click Generate API Key (lrk_) to mint one for inference.local-router.com.'
+                    : 'No account API key yet. You can pre-generate one now; managed HTTPS routing activates on Pro or Business.';
+                }
+              }
+            } catch (err) {
+              if (statusEl) statusEl.textContent = 'Could not load account API key status: ' + (err && err.message ? err.message : String(err));
+            }
+          }
+
+          window.generateAccountApiKey = async function generateAccountApiKey() {
+            if (acctInfKeyConfigured && !confirm('Rotate the account lrk_ API key? Any tool using the previous key will stop working immediately.')) return;
+            const genBtn = document.getElementById('acctGenInfKeyBtn');
+            const msg = document.getElementById('acctInfKeyMsg');
+            const resultBox = document.getElementById('acctInfKeyResult');
+            const valEl = document.getElementById('acctInfKeyVal');
+            if (genBtn) genBtn.disabled = true;
+            if (msg) msg.textContent = 'Generating account lrk_ key & refreshing ML-DSA-65 lease…';
+            try {
+              const res = await fetch('/api/account/inference-key', { method: 'POST' });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok || !data.inferenceKey) throw new Error(data.error || ('HTTP ' + res.status));
+              if (valEl) valEl.textContent = data.inferenceKey;
+              if (resultBox) resultBox.style.display = 'block';
+              if (msg) {
+                msg.textContent = data.leaseRefreshed
+                  ? '✓ Generated and synced into this machine’s ML-DSA-65 lease.'
+                  : ('Generated, but lease refresh failed: ' + (data.leaseRefreshError || 'click Refresh Tier & Lease'));
+              }
+              await loadAccountInferenceKey();
+            } catch (err) {
+              if (msg) msg.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+            } finally {
+              if (genBtn) genBtn.disabled = false;
+            }
+          };
+
+          window.revokeAccountApiKey = async function revokeAccountApiKey() {
+            if (!confirm('Revoke the account lrk_ API key? All tools using it will stop working immediately.')) return;
+            const msg = document.getElementById('acctInfKeyMsg');
+            const resultBox = document.getElementById('acctInfKeyResult');
+            const valEl = document.getElementById('acctInfKeyVal');
+            if (msg) msg.textContent = 'Revoking account lrk_ key…';
+            try {
+              const res = await fetch('/api/account/inference-key', { method: 'DELETE' });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+              if (valEl) valEl.textContent = '';
+              if (resultBox) resultBox.style.display = 'none';
+              if (msg) msg.textContent = data.leaseRefreshed ? '✓ Revoked and synced locally.' : 'Revoked remotely (click Refresh Tier & Lease to sync).';
+              await loadAccountInferenceKey();
+            } catch (err) {
+              if (msg) msg.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+            }
+          };
+
+          window.copyAccountApiKey = async function copyAccountApiKey() {
+            const val = (document.getElementById('acctInfKeyVal') || {}).textContent || '';
+            const msg = document.getElementById('acctCopyInfKeyMsg');
+            if (!val) return;
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(val);
+                if (msg) msg.textContent = 'Copied!';
+              } else {
+                if (msg) msg.textContent = 'Select and copy the key manually.';
+              }
+            } catch {
+              if (msg) msg.textContent = 'Select and copy the key manually.';
+            }
+          };
+
+          window.hideAccountApiKey = function hideAccountApiKey() {
+            const valEl = document.getElementById('acctInfKeyVal');
+            const resultBox = document.getElementById('acctInfKeyResult');
+            const msg = document.getElementById('acctCopyInfKeyMsg');
+            if (valEl) valEl.textContent = '';
+            if (resultBox) resultBox.style.display = 'none';
+            if (msg) msg.textContent = '';
+          };
+
+          window.setPrimaryMachine = async function setPrimaryMachine(deviceId) {
+            const msg = document.getElementById('acctMachinesMsg');
+            if (msg) msg.textContent = 'Setting ' + deviceId + ' as ★ Primary…';
+            try {
+              const res = await fetch('/api/account/primary', {
+                method: 'PUT',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ deviceId })
+              });
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+              if (msg) msg.textContent = '★ ' + deviceId + ' is now your primary serving machine.';
+              await loadTiedMachines();
+            } catch (err) {
+              if (msg) msg.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+            }
+          };
 
           function renderUnpairedTable() {
             const tbody = document.getElementById('acctMachinesBody');
@@ -543,6 +685,18 @@ export function renderAccountPage(params: {
                   if (msg) msg.textContent = r.ok ? ('Deleted ' + d.deviceId + ' and freed quota slot.') : ('Error: ' + (body.error || r.status));
                   await loadAccountStatus();
                 };
+
+                const isPrimary = Boolean(d.isPrimary || (primaryId && d.deviceId === primaryId));
+                if (!isPrimary) {
+                  const primaryBtn = document.createElement('button');
+                  primaryBtn.type = 'button';
+                  primaryBtn.className = 'button-secondary';
+                  primaryBtn.style.padding = '4px 10px';
+                  primaryBtn.style.marginRight = '6px';
+                  primaryBtn.textContent = 'Set Primary';
+                  primaryBtn.onclick = function() { window.setPrimaryMachine(d.deviceId); };
+                  tdAct.appendChild(primaryBtn);
+                }
 
                 tdAct.appendChild(renameBtn);
                 tdAct.appendChild(delBtn);
