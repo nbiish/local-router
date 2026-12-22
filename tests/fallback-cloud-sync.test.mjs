@@ -196,3 +196,34 @@ test('syncFallbackWithAccount handles push, empty-chain guard, and tier blob cap
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('fetchWithSyncRetry retries transient 503 once and never retries 401', async () => {
+  const { fetchWithSyncRetry } = require('../build/fallback-cloud-sync.js');
+  let calls = 0;
+  const okAfter503 = await fetchWithSyncRetry(
+    async () => {
+      calls += 1;
+      return calls === 1
+        ? new Response(JSON.stringify({ error: 'busy' }), { status: 503 })
+        : new Response(JSON.stringify({ blobs: [] }), { status: 200 });
+    },
+    'https://local-router.com/api/v1/sync/config',
+    { method: 'GET' },
+    { retryDelayMs: 5 }
+  );
+  assert.equal(okAfter503.status, 200);
+  assert.equal(calls, 2);
+
+  let authCalls = 0;
+  const unauth = await fetchWithSyncRetry(
+    async () => {
+      authCalls += 1;
+      return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
+    },
+    'https://local-router.com/api/v1/sync/config',
+    { method: 'GET' },
+    { retryDelayMs: 5 }
+  );
+  assert.equal(unauth.status, 401);
+  assert.equal(authCalls, 1);
+});
