@@ -57,7 +57,7 @@
     "model-router"
   ],
   "author": "",
-  "license": "ISC",
+  "license": "LicenseRef-OFSL-1.0",
   "type": "commonjs",
   "dependencies": {
     "@noble/post-quantum": "^0.5.4",
