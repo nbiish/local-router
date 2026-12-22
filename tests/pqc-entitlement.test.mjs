@@ -469,3 +469,130 @@ test('accountInferenceKeyHash in signed ML-DSA-65 lease authorizes forwarded lrk
     }
   });
 });
+
+test('orchestrated account lrk_ key generate/revoke auto-refreshes ML-DSA-65 lease and switches primary without storing plaintext key', async () => {
+  await withTempConfigDir(async () => {
+    const signingKeys = ml_dsa65.keygen();
+    const renewSecret = 'renew-secret-orch-0123456789abcdef';
+    const keyV1 = `lrk_${'1'.repeat(64)}`;
+    const hashV1 = pqcEnt.bridgeKeyHash(keyV1);
+    let currentKeyHash = null;
+    const calls = [];
+
+    const mockFetch = async (url, init) => {
+      const u = String(url);
+      const method = String(init?.method || 'GET').toUpperCase();
+      calls.push(`${method} ${new URL(u).pathname}`);
+      const reqBody = init?.body ? JSON.parse(String(init.body)) : {};
+
+      if (u.endsWith('/api/v1/devices/pair')) {
+        const signed = signTestLease(signingKeys, { tier: 'pro', remoteBridge: true, maxDevices: 10 });
+        return new Response(JSON.stringify({
+          paired: true,
+          deviceId: reqBody.deviceId,
+          provider: 'google',
+          email: signed.email,
+          pqcBindingHash: signed.lease.pqcBindingHash,
+          algorithm: 'ML-DSA-65',
+          lease: signed.lease,
+          signatureB64: signed.signatureB64,
+          signingPublicKeyB64: signed.signingPublicKeyB64,
+          signingKeyFingerprint: signed.signingKeyFingerprint,
+          delivery: 'ml-kem-768-wrapped',
+          wrappedAccessSecret: wrapSecretForTest(reqBody.mlKemPublicKey, renewSecret)
+        }), { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      assert.equal(init?.headers?.authorization, `Bearer ${renewSecret}`);
+      if (u.endsWith('/api/v1/inference-key') && method === 'POST') {
+        currentKeyHash = hashV1;
+        return new Response(JSON.stringify({
+          inferenceKey: keyV1,
+          prefix: 'lrk_111111…1111',
+          createdAt: new Date().toISOString(),
+          primaryDeviceId: 'dev-a',
+          inferenceEndpoint: 'https://inference.local-router.com/v1',
+          recommendedModel: 'fallback-models',
+          tier: 'pro',
+          remoteBridgeEntitled: true
+        }), { status: 201, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.endsWith('/api/v1/inference-key') && method === 'DELETE') {
+        currentKeyHash = null;
+        return new Response(JSON.stringify({ revoked: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.endsWith('/api/v1/inference-key') && method === 'GET') {
+        return new Response(JSON.stringify({
+          configured: Boolean(currentKeyHash),
+          prefix: currentKeyHash ? 'lrk_111111…1111' : null,
+          inferenceEndpoint: 'https://inference.local-router.com/v1',
+          recommendedModel: 'fallback-models',
+          tier: 'pro',
+          remoteBridgeEntitled: true
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.endsWith('/api/v1/devices/lease') && method === 'POST') {
+        const signed = signTestLease(signingKeys, {
+          tier: 'pro',
+          remoteBridge: true,
+          maxDevices: 10,
+          ...(currentKeyHash ? { accountInferenceKeyHash: currentKeyHash } : {})
+        });
+        return new Response(JSON.stringify({
+          renewed: true,
+          deviceId: reqBody.deviceId,
+          provider: 'google',
+          pqcBindingHash: signed.lease.pqcBindingHash,
+          algorithm: 'ML-DSA-65',
+          lease: signed.lease,
+          signatureB64: signed.signatureB64,
+          signingPublicKeyB64: signed.signingPublicKeyB64,
+          signingKeyFingerprint: signed.signingKeyFingerprint
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u.endsWith('/api/v1/devices/primary') && method === 'PUT') {
+        return new Response(JSON.stringify({
+          updated: true,
+          primaryDeviceId: reqBody.deviceId,
+          label: 'Primary Rig',
+          tunnelHostname: 't-primary-0123456789.local-router.com'
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ error: 'unexpected' }), { status: 404 });
+    };
+
+    await pqcEnt.pairWithControlPlane({
+      pairingCode: 'lrp_orch_test_1234567890',
+      controlPlaneUrl: 'https://local-router.com',
+      fetchImpl: mockFetch
+    });
+
+    const created = await pqcEnt.generateAccountInferenceKey({ fetchImpl: mockFetch });
+    assert.equal(created.inferenceKey, keyV1);
+    assert.equal(created.leaseRefreshed, true);
+    assert.equal(pqcEnt.evaluateAccountLeaseStatus().accountInferenceKeyHash, hashV1);
+    const diskLease = fs.readFileSync(pqcEnt.accountLeasePath(), 'utf8');
+    assert.equal(diskLease.includes(keyV1), false, 'plaintext lrk_ key must never be stored in account-lease.json');
+
+    const status = await pqcEnt.getAccountInferenceKeyStatus({ fetchImpl: mockFetch });
+    assert.equal(status.configured, true);
+
+    const switched = await pqcEnt.setPrimaryAccountDevice('wsl-box-2', { fetchImpl: mockFetch });
+    assert.equal(switched.primaryDeviceId, 'wsl-box-2');
+    await assert.rejects(() => pqcEnt.setPrimaryAccountDevice('../bad'), /invalid deviceId/);
+
+    const revoked = await pqcEnt.revokeAccountInferenceKey({ fetchImpl: mockFetch });
+    assert.equal(revoked.revoked, true);
+    assert.equal(revoked.leaseRefreshed, true);
+    assert.equal(pqcEnt.evaluateAccountLeaseStatus().accountInferenceKeyHash, null);
+
+    assert.deepEqual(calls, [
+      'POST /api/v1/devices/pair',
+      'POST /api/v1/inference-key',
+      'POST /api/v1/devices/lease',
+      'GET /api/v1/inference-key',
+      'PUT /api/v1/devices/primary',
+      'DELETE /api/v1/inference-key',
+      'POST /api/v1/devices/lease'
+    ]);
+  });
+});

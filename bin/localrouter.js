@@ -45,6 +45,10 @@ Usage:
   localrouter account pair --code <lrp_...> [--email <addr>] [--label <name>] [--control-plane <url>] [--json]
                                        Pair this running instance with your Google/Apple/Microsoft account on local-router.com
   localrouter account refresh [--json] Renew this machine's ML-DSA-65 entitlement lease
+  localrouter account api-key [--generate|--rotate|--revoke] [--copy] [--raw] [--json]
+                                       Manage your account-wide lrk_ API key for inference.local-router.com (auto-refreshes lease)
+  localrouter account primary <device-id> [--json]
+                                       Choose which paired machine serves inference.local-router.com for your lrk_ key
   localrouter account unpair [--json]  Remove this machine's local account lease
   localrouter bridge-key [--copy] [--raw] [--rotate] [--inject-pqc] [--json]
                                        Inspect, copy (zero-echo), rotate, or inject this machine's PQC bridge key into pqc-secrets
@@ -123,6 +127,14 @@ function parseGlobalOptions(argv) {
     }
     if (token === '--rotate') {
       options.rotate = true;
+      continue;
+    }
+    if (token === '--generate') {
+      options.generate = true;
+      continue;
+    }
+    if (token === '--revoke') {
+      options.revoke = true;
       continue;
     }
     if (token === '--inject-pqc') {
@@ -734,7 +746,63 @@ async function main() {
         });
         return 0;
       }
-      throw new Error('Unknown account subcommand. Use: status | pair | refresh | unpair');
+      if (action === 'api-key') {
+        const doRevoke = Boolean(options.revoke);
+        const doGenerate = Boolean(options.generate || options.rotate);
+        const doCopy = Boolean(options.copy);
+        const doRaw = Boolean(options.raw);
+        if (doRevoke) {
+          const out = await pqcEnt.revokeAccountInferenceKey();
+          emitOrJson(options, out, (r) => {
+            console.log(`Account lrk_ API key revoked (leaseRefreshed=${r.leaseRefreshed}).`);
+          });
+          return 0;
+        }
+        if (doGenerate) {
+          const out = await pqcEnt.generateAccountInferenceKey();
+          if (doCopy) {
+            const copyCmd = process.platform === 'darwin'
+              ? { bin: 'pbcopy', args: [] }
+              : process.platform === 'win32'
+                ? { bin: 'clip', args: [] }
+                : { bin: 'xclip', args: ['-selection', 'clipboard'] };
+            const copied = spawnSync(copyCmd.bin, copyCmd.args, { input: out.inferenceKey, stdio: ['pipe', 'ignore', 'ignore'] });
+            if (copied.status !== 0) {
+              throw new Error(`Clipboard copy failed (${copyCmd.bin}); re-run with --raw to print once.`);
+            }
+          }
+          if (options.json) {
+            const safeOut = doRaw ? out : { ...out, inferenceKey: '[copied-or-redacted; pass --raw to emit]' };
+            console.log(JSON.stringify(safeOut, null, 2));
+          } else {
+            console.log(`Generated account lrk_ API key (${out.prefix}) · endpoint=${out.inferenceEndpoint}`);
+            console.log(`Lease refreshed: ${out.leaseRefreshed}${out.leaseRefreshError ? ` (${out.leaseRefreshError})` : ''}`);
+            if (doCopy) console.log('Copied to clipboard (not echoed). Save it now — shown once.');
+            else if (doRaw) console.log(out.inferenceKey);
+            else console.log('Pass --copy (recommended) or --raw when generating to retrieve the secret once.');
+          }
+          return 0;
+        }
+        const status = await pqcEnt.getAccountInferenceKeyStatus();
+        emitOrJson(options, status, (s) => {
+          console.log(`Account lrk_ API key: ${s.configured ? `configured (${s.prefix})` : 'not configured'}`);
+          console.log(`Endpoint: ${s.inferenceEndpoint} · Model: ${s.recommendedModel}`);
+          console.log(`Tier: ${s.tier} · Managed HTTPS entitled: ${s.remoteBridgeEntitled}`);
+          if (s.primaryDeviceId) console.log(`Primary machine: ${s.primaryDeviceId}`);
+          if (s.createdAt) console.log(`Created: ${s.createdAt}`);
+        });
+        return 0;
+      }
+      if (action === 'primary') {
+        const deviceId = args[1];
+        if (!deviceId) throw new Error('Usage: localrouter account primary <device-id> [--json]');
+        const out = await pqcEnt.setPrimaryAccountDevice(deviceId);
+        emitOrJson(options, out, (r) => {
+          console.log(`Primary serving machine set to ${r.primaryDeviceId}${r.label ? ` (${r.label})` : ''}.`);
+        });
+        return 0;
+      }
+      throw new Error('Unknown account subcommand. Use: status | pair | refresh | api-key | primary | unpair');
     }
 
     if (command === 'bridge-key') {

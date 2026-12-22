@@ -995,3 +995,184 @@ export async function revokeAccountDevice(
   }
   return { revoked: true, deviceId: cleanId, unpairedLocal };
 }
+
+export interface AccountInferenceKeyStatus {
+  configured: boolean;
+  prefix: string | null;
+  createdAt: string | null;
+  primaryDeviceId: string | null;
+  inferenceEndpoint: string;
+  recommendedModel: string;
+  tier: string;
+  remoteBridgeEntitled: boolean;
+}
+
+export interface AccountInferenceKeyCreated extends AccountInferenceKeyStatus {
+  inferenceKey: string;
+  note?: string;
+  leaseRefreshed: boolean;
+  leaseRefreshError?: string;
+  leaseStatus?: AccountLeaseStatus;
+}
+
+/** Read account-level `lrk_` inference API key status (never returns plaintext). */
+export async function getAccountInferenceKeyStatus(
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<AccountInferenceKeyStatus> {
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const fetchFn = options.fetchImpl || fetch;
+  const res = await fetchFn(`${baseUrl}/api/v1/inference-key`, {
+    method: 'GET',
+    headers: { authorization: `Bearer ${bearerSecret}` }
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to load inference key status (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  return {
+    configured: Boolean(body.configured),
+    prefix: typeof body.prefix === 'string' ? body.prefix : null,
+    createdAt: typeof body.createdAt === 'string' ? body.createdAt : null,
+    primaryDeviceId: typeof body.primaryDeviceId === 'string' ? body.primaryDeviceId : null,
+    inferenceEndpoint: typeof body.inferenceEndpoint === 'string' && body.inferenceEndpoint.trim()
+      ? body.inferenceEndpoint.trim()
+      : 'https://inference.local-router.com/v1',
+    recommendedModel: typeof body.recommendedModel === 'string' ? body.recommendedModel : 'fallback-models',
+    tier: typeof body.tier === 'string' ? body.tier : 'free',
+    remoteBridgeEntitled: Boolean(body.remoteBridgeEntitled)
+  };
+}
+
+/**
+ * Generate or rotate the account-level `lrk_` inference API key via the control
+ * plane, then immediately refresh this machine's ML-DSA-65 signed lease so the
+ * new `accountInferenceKeyHash` verifies end-to-end without manual clicks.
+ * The plaintext `lrk_` key is returned ONCE to the caller and never persisted.
+ */
+export async function generateAccountInferenceKey(
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<AccountInferenceKeyCreated> {
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const fetchFn = options.fetchImpl || fetch;
+  const res = await fetchFn(`${baseUrl}/api/v1/inference-key`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${bearerSecret}`
+    },
+    body: '{}'
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok || typeof body.inferenceKey !== 'string' || !body.inferenceKey.startsWith('lrk_')) {
+    const err = new Error(String(body.error || `failed to generate inference key (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+
+  let leaseRefreshed = false;
+  let leaseRefreshError: string | undefined;
+  let leaseStatus: AccountLeaseStatus | undefined;
+  try {
+    leaseStatus = await refreshLeaseFromControlPlane({ fetchImpl: fetchFn });
+    leaseRefreshed = true;
+  } catch (err: any) {
+    leaseRefreshError = String(err?.message || 'lease refresh failed');
+  }
+
+  return {
+    inferenceKey: body.inferenceKey,
+    configured: true,
+    prefix: typeof body.prefix === 'string' ? body.prefix : null,
+    createdAt: typeof body.createdAt === 'string' ? body.createdAt : null,
+    primaryDeviceId: typeof body.primaryDeviceId === 'string' ? body.primaryDeviceId : null,
+    inferenceEndpoint: typeof body.inferenceEndpoint === 'string' && body.inferenceEndpoint.trim()
+      ? body.inferenceEndpoint.trim()
+      : 'https://inference.local-router.com/v1',
+    recommendedModel: typeof body.recommendedModel === 'string' ? body.recommendedModel : 'fallback-models',
+    tier: typeof body.tier === 'string' ? body.tier : 'free',
+    remoteBridgeEntitled: Boolean(body.remoteBridgeEntitled),
+    ...(typeof body.note === 'string' ? { note: body.note } : {}),
+    leaseRefreshed,
+    ...(leaseRefreshError ? { leaseRefreshError } : {}),
+    ...(leaseStatus ? { leaseStatus } : {})
+  };
+}
+
+/**
+ * Revoke the account-level `lrk_` inference API key and immediately refresh
+ * this machine's ML-DSA-65 lease so the revoked hash stops verifying locally.
+ */
+export async function revokeAccountInferenceKey(
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<{ revoked: true; leaseRefreshed: boolean; leaseRefreshError?: string; leaseStatus?: AccountLeaseStatus }> {
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const fetchFn = options.fetchImpl || fetch;
+  const res = await fetchFn(`${baseUrl}/api/v1/inference-key`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${bearerSecret}` }
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to revoke inference key (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+
+  let leaseRefreshed = false;
+  let leaseRefreshError: string | undefined;
+  let leaseStatus: AccountLeaseStatus | undefined;
+  try {
+    leaseStatus = await refreshLeaseFromControlPlane({ fetchImpl: fetchFn });
+    leaseRefreshed = true;
+  } catch (err: any) {
+    leaseRefreshError = String(err?.message || 'lease refresh failed');
+  }
+
+  return {
+    revoked: true,
+    leaseRefreshed,
+    ...(leaseRefreshError ? { leaseRefreshError } : {}),
+    ...(leaseStatus ? { leaseStatus } : {})
+  };
+}
+
+/** Select which paired machine serves `https://inference.local-router.com/v1` for the account `lrk_` key. */
+export async function setPrimaryAccountDevice(
+  deviceId: string,
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<{ updated: true; primaryDeviceId: string; label: string | null; tunnelHostname: string | null }> {
+  const cleanId = String(deviceId || '').trim();
+  if (!/^[a-zA-Z0-9._:-]{3,64}$/.test(cleanId)) {
+    const err = new Error('invalid deviceId') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const fetchFn = options.fetchImpl || fetch;
+  const res = await fetchFn(`${baseUrl}/api/v1/devices/primary`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${bearerSecret}`
+    },
+    body: JSON.stringify({ deviceId: cleanId })
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to set primary device (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  return {
+    updated: true,
+    primaryDeviceId: cleanId,
+    label: typeof body.label === 'string' ? body.label : null,
+    tunnelHostname: typeof body.tunnelHostname === 'string' ? body.tunnelHostname : null
+  };
+}

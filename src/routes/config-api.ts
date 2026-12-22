@@ -85,13 +85,17 @@ import {
   deriveMachineBridgeAccessKey,
   ensureDevicePqcIdentity,
   evaluateAccountLeaseStatus,
+  generateAccountInferenceKey,
+  getAccountInferenceKeyStatus,
   getHardwareMachineIdHash,
   listAccountDevices,
   pairWithControlPlane,
   refreshLeaseFromControlPlane,
   renameAccountDevice,
   revokeAccountDevice,
+  revokeAccountInferenceKey,
   rotateMachineBridgeAccessKey,
+  setPrimaryAccountDevice,
   unpairLocalAccount
 } from '../pqc-entitlement';
 import {
@@ -2618,6 +2622,63 @@ app.delete('/api/account/devices/:id', async (req: Request, res: Response) => {
     const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
     res.status(code).json({
       error: String(err?.message || 'failed to delete tied device'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.get('/api/account/inference-key', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await getAccountInferenceKeyStatus();
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to load inference API key status'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.post('/api/account/inference-key', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await generateAccountInferenceKey();
+    res.status(201).json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to generate inference API key'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.delete('/api/account/inference-key', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await revokeAccountInferenceKey();
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to revoke inference API key'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.put('/api/account/primary', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const result = await setPrimaryAccountDevice(String(body.deviceId || ''));
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to set primary machine'),
       ...(err?.code ? { code: String(err.code) } : {})
     });
   }
