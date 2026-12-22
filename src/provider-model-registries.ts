@@ -18,6 +18,7 @@
  * - zai: coding-plan /models (live w/ key; specs from docs.z.ai model pages)
  * - cline: NO models API (404 verified) — curated chat-proven set + docs examples
  * - moonshot: https://platform.kimi.ai/docs/models
+ * - deepseek: https://api-docs.deepseek.com (active V4 lineup: deepseek-flash, deepseek-v4-pro)
  * - xiaomi-mimo: https://mimo.mi.com/docs (Token Plan: all 6 models, all tiers)
  * - nebius: models.dev + tokenfactory deprecation notices
  * - modal / modal-proxy: models.dev + modal.com/docs/guide/endpoint-integrations
@@ -588,6 +589,12 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     // hostname; configure MODAL_PROXY_ENDPOINT with your unique *.modal.direct/v1
     // URL and authenticate with MODAL_PROXY_TOKEN_ID.MODAL_PROXY_TOKEN_SECRET.
     { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', contextLength: 1048576, outputTokens: 384000, supportsTools: true, supportsImages: true, supportsReasoning: true, tier: 'paid', note: 'User-configured Modal Shared Endpoint example (DeepSeek-V4.1-Flash-1214; set MODAL_PROXY_ENDPOINT + proxy tokens)' },
+  ],
+  'deepseek': [
+    // Official direct DeepSeek API (https://api.deepseek.com/v1), verified 2026-12-22 via api-docs.deepseek.com.
+    // Legacy `deepseek-chat` and `deepseek-reasoner` aliases are retired upstream; live /v1/models overlays any new ids once DEEPSEEK_API_KEY is set.
+    { id: 'deepseek-flash', contextLength: 1000000, outputTokens: 384000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'paid', sourceUrl: 'https://api-docs.deepseek.com', note: 'DeepSeek-V4.1-Flash (thinking + non-thinking); off-peak $0.003 hit / $0.15 miss / $0.60 out per 1M; peak 2x' },
+    { id: 'deepseek-v4-pro', contextLength: 1000000, outputTokens: 384000, supportsTools: true, supportsCache: true, supportsReasoning: true, tier: 'paid', sourceUrl: 'https://api-docs.deepseek.com', note: 'DeepSeek-V4-Pro (text-only, no vision); off-peak $0.022 hit / $0.66 miss / $1.98 out per 1M; peak 2x' },
   ],
   'moonshot': [
     { id: 'kimi-k3', contextLength: 1048576, outputTokens: 131072, supportsTools: true, supportsImages: true, tier: 'paid', note: '$0.30 cache-hit / $3 cache-miss / $15 out per 1M' },
