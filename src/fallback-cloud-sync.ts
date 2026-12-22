@@ -495,6 +495,32 @@ function buildVerifiedRecipients(
  * Synchronize this machine's `fallback-models` config with all connected
  * machines on the paired account using encrypted ML-KEM-768 blobs.
  */
+const TRANSIENT_SYNC_STATUSES = new Set([502, 503, 504]);
+
+/**
+ * Fetch helper that retries once on transient gateway/KV contention errors
+ * (502/503/504) after a short delay (>1s so Cloudflare KV per-key write limits
+ * clear). Never retries 4xx auth/validation responses.
+ */
+export async function fetchWithSyncRetry(
+  fetchFn: typeof fetch,
+  url: string,
+  init: RequestInit,
+  options: { maxRetries?: number; retryDelayMs?: number } = {}
+): Promise<Response> {
+  const maxRetries = options.maxRetries ?? 1;
+  const retryDelayMs = options.retryDelayMs ?? 1100;
+  let attempt = 0;
+  for (;;) {
+    const res = await fetchFn(url, init);
+    if (!TRANSIENT_SYNC_STATUSES.has(res.status) || attempt >= maxRetries) {
+      return res;
+    }
+    attempt += 1;
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+  }
+}
+
 export async function syncFallbackWithAccount(options: {
   mode?: 'auto' | 'push' | 'pull';
   getLocalSettings: () => RouterSettings;
@@ -549,11 +575,15 @@ export async function syncFallbackWithAccount(options: {
   }
 
   try {
-    // 1. Discover sibling devices and existing sync blobs.
-    const [deviceList, blobsRes] = await Promise.all([
-      listAccountDevices({ fetchImpl: fetchFn }),
-      fetchFn(`${baseUrl}/api/v1/sync/config`, { method: 'GET', headers: authHeaders })
-    ]);
+    // 1. Discover sibling devices and existing sync blobs sequentially so we do
+    //    not issue two concurrent KV rate-limit writes to the same per-key
+    //    bucket inside Cloudflare KV (which can trigger transient HTTP 503).
+    const deviceList = await listAccountDevices({ fetchImpl: fetchFn });
+    const blobsRes = await fetchWithSyncRetry(
+      fetchFn,
+      `${baseUrl}/api/v1/sync/config`,
+      { method: 'GET', headers: authHeaders }
+    );
     const blobsBody = (await blobsRes.json().catch(() => ({}))) as Record<string, any>;
     if (!blobsRes.ok) {
       return recordSyncOutcome({
