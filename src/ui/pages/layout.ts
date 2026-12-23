@@ -241,6 +241,8 @@ export function renderLayout(
         body {
           margin: 0;
           padding: 0;
+          max-width: none;
+          width: 100%;
           height: 100vh;
           overflow: hidden;
           background: var(--app-bg);
@@ -250,19 +252,26 @@ export function renderLayout(
         .layout-container {
           display: flex;
           height: 100vh;
-          width: 100vw;
+          width: 100%;
+          overflow: hidden;
         }
         .sidebar {
           width: 240px;
+          min-width: 240px;
+          height: 100%;
           background: var(--surface);
           border-right: 1px solid var(--border);
           display: flex;
           flex-direction: column;
           flex-shrink: 0;
+          position: relative;
+          z-index: 30;
+          overflow: hidden;
         }
         .sidebar-header {
           padding: 20px;
           border-bottom: 1px solid var(--border);
+          flex-shrink: 0;
         }
         .sidebar-header h2 {
           margin: 0 0 4px;
@@ -270,7 +279,8 @@ export function renderLayout(
         }
         .sidebar-nav {
           padding: 15px 10px;
-          flex: 1;
+          flex: 1 1 auto;
+          min-height: 0;
           display: flex;
           flex-direction: column;
           gap: 6px;
@@ -299,8 +309,11 @@ export function renderLayout(
           display: flex;
           flex-direction: column;
           gap: 10px;
+          flex-shrink: 0;
           min-width: 0;
-          overflow: hidden;
+          position: relative;
+          z-index: 31;
+          overflow: visible;
         }
         .sidebar-support-link {
           display: inline-flex;
@@ -368,8 +381,46 @@ export function renderLayout(
           padding: 4px 8px;
           font-size: 12px;
         }
+        .main-column {
+          flex: 1 1 auto;
+          min-width: 0;
+          height: 100%;
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+          position: relative;
+          z-index: 1;
+        }
+        .app-update-banner {
+          flex-shrink: 0;
+          position: relative;
+          z-index: 40;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          padding: 10px 24px;
+          background: var(--primary-soft);
+          color: var(--text);
+          border-bottom: 1px solid var(--border-strong);
+          font-size: 13px;
+          font-weight: 600;
+        }
+        .app-update-banner.mismatch {
+          background: var(--warning-bg);
+          color: var(--warning-text);
+        }
+        .app-update-banner-actions {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
         .main-content {
-          flex: 1;
+          flex: 1 1 auto;
+          min-height: 0;
+          min-width: 0;
           padding: 30px 40px;
           overflow-y: auto;
         }
@@ -667,10 +718,13 @@ export function renderLayout(
         </div>
       </div>
     </aside>
-    <main class="main-content">
-      <div id="message" style="margin-top:0; margin-bottom:20px; display:none; padding:10px 14px; border-radius:4px; font-weight:bold;"></div>
-      ${bodyHtml}
-    </main>
+    <div class="main-column">
+      <div id="appUpdateBanner" class="app-update-banner" style="display:none;" role="status" aria-live="polite"></div>
+      <main class="main-content">
+        <div id="message" style="margin-top:0; margin-bottom:20px; display:none; padding:10px 14px; border-radius:4px; font-weight:bold;"></div>
+        ${bodyHtml}
+      </main>
+    </div>
     <script>
     // Server-side parameters
     const params = {
@@ -4222,6 +4276,8 @@ export function renderLayout(
         var lastAppUpdateDesktop = false;
         var appUpdateBusyState = null;
         var appUpdateInstallPollTimer = null;
+        var appUpdateBannerDismissedVersion = null;
+        var daemonVersionMismatch = null;
 
         function isDesktopShellForUpdates() {
           return typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__) &&
@@ -4238,6 +4294,98 @@ export function renderLayout(
           return '<button type="button" class="app-update-btn"' +
             (disabled ? ' disabled' : '') +
             ' onclick="installAppUpdate()">' + escapeHtml(label || 'Install') + '</button>';
+        }
+
+        function dismissAppUpdateBanner() {
+          if (lastAppUpdateInfo && lastAppUpdateInfo.available_version) {
+            appUpdateBannerDismissedVersion = String(lastAppUpdateInfo.available_version);
+          } else {
+            appUpdateBannerDismissedVersion = '__dismissed__';
+          }
+          renderAppUpdateBanner();
+        }
+
+        async function restartDesktopDaemonFromBanner() {
+          if (!isDesktopShellForUpdates()) return;
+          if (typeof setMessage === 'function') setMessage('Restarting Local Router server onto the matching desktop version…', 'success');
+          try {
+            await window.__TAURI_INTERNALS__.invoke('restart_daemon');
+            setTimeout(function () {
+              if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                window.location.reload();
+              }
+            }, 2200);
+          } catch (error) {
+            if (typeof setMessage === 'function') setMessage('Server restart failed — try Restart Server from the tray menu.', 'error');
+          }
+        }
+
+        function renderAppUpdateBanner() {
+          var banner = document.getElementById('appUpdateBanner');
+          if (!banner) return;
+          if (daemonVersionMismatch) {
+            banner.className = 'app-update-banner mismatch';
+            banner.style.display = 'flex';
+            banner.innerHTML =
+              '<span>Desktop app v' + escapeHtml(daemonVersionMismatch.desktopVersion) +
+              ' is connected to an older Local Router server (' + escapeHtml(daemonVersionMismatch.serverVersion) +
+              '). Restart the server so every page and feature matches.</span>' +
+              '<div class="app-update-banner-actions">' +
+              '<button type="button" class="app-update-btn" onclick="restartDesktopDaemonFromBanner()">Restart Server</button>' +
+              '</div>';
+            return;
+          }
+          var info = lastAppUpdateInfo;
+          var showInstalling = lastAppUpdateDesktop && appUpdateBusyState === 'installing';
+          var availVer = info && info.available_version ? String(info.available_version) : '';
+          var showAvailable = Boolean(
+            lastAppUpdateDesktop &&
+            info &&
+            info.update_available &&
+            appUpdateBannerDismissedVersion !== availVer
+          );
+          if (!showInstalling && !showAvailable) {
+            banner.style.display = 'none';
+            banner.innerHTML = '';
+            return;
+          }
+          banner.className = 'app-update-banner';
+          banner.style.display = 'flex';
+          if (showInstalling) {
+            banner.innerHTML =
+              '<span>Installing signed update' + (availVer ? ' v' + escapeHtml(availVer) : '') + '…</span>' +
+              '<div class="app-update-banner-actions">' +
+              updateInstallButton(true, 'Installing…') +
+              '</div>';
+            return;
+          }
+          banner.innerHTML =
+            '<span>Signed desktop update v' + escapeHtml(availVer) + ' is ready to install.</span>' +
+            '<div class="app-update-banner-actions">' +
+            updateInstallButton(false, 'Install v' + availVer + ' & Restart') +
+            '<button type="button" class="button-secondary app-update-btn" onclick="dismissAppUpdateBanner()">Dismiss</button>' +
+            '</div>';
+        }
+
+        async function checkDaemonVersionParity(desktopVersion) {
+          if (!desktopVersion || typeof fetch !== 'function') return;
+          try {
+            var res = await fetch('/api/health');
+            if (!res.ok) return;
+            var health = await res.json();
+            var serverVer = health && typeof health.appVersion === 'string' && health.appVersion.trim()
+              ? health.appVersion.trim()
+              : 'legacy (<1.2.12)';
+            if (serverVer !== String(desktopVersion).trim()) {
+              daemonVersionMismatch = {
+                desktopVersion: String(desktopVersion).trim(),
+                serverVersion: serverVer
+              };
+            } else {
+              daemonVersionMismatch = null;
+            }
+            renderAppUpdateBanner();
+          } catch (e) {}
         }
 
         function renderAppUpdateStatus(info, desktop) {
@@ -4286,6 +4434,7 @@ export function renderLayout(
           el.innerHTML =
             '<div class="' + textClass + '">' + text + '</div>' +
             '<div class="app-update-actions">' + buttons + '</div>';
+          renderAppUpdateBanner();
         }
 
         async function renderSourceUpdateStatus() {
@@ -4310,6 +4459,9 @@ export function renderLayout(
           try {
             var info = await window.__TAURI_INTERNALS__.invoke('update_status');
             renderAppUpdateStatus(info, true);
+            if (info && info.current_version) {
+              checkDaemonVersionParity(info.current_version);
+            }
             if (!info.update_available && String(info.label || '') === 'Check for Updates') {
               setTimeout(async function () {
                 if (appUpdateBusyState || !isDesktopShellForUpdates()) return;

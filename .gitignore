@@ -73,6 +73,7 @@ secrets/
 
 # Rust
 target/
+src-tauri/resources/server/
 
 # Python
 __pycache__/

@@ -1,6 +1,6 @@
 {
   "name": "local-router",
-  "version": "1.2.11",
+  "version": "1.2.12",
   "description": "A local Ollama-compatible and OpenAI-compatible model router for VS Code and localhost AI tooling.",
   "main": "index.js",
   "bin": {
@@ -25,6 +25,7 @@
     "dev": "tsx watch src/index.ts",
     "dev:once": "tsx src/index.ts",
     "build": "tsc",
+    "build:desktop-server": "node scripts/bundle-desktop-server.mjs",
     "build:watch": "tsc --watch",
     "postinstall": "node scripts/setup-bin-shims.mjs",
     "cli": "node bin/local-router.js",

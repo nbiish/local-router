@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import express, { Request, Response } from 'express';
 import { checkUpdateStatus, applyUpdate } from "../update-checker";
@@ -2479,6 +2480,35 @@ app.get('/api/version', async (req: Request, res: Response) => {
  * forever. Reporting `repeats` turns "survived quietly" into "survived, and it
  * has happened 40 times", which is actionable.
  */
+let cachedAppVersion: string | null = null;
+function resolveLocalRouterAppVersion(): string {
+  if (cachedAppVersion) return cachedAppVersion;
+  const bundled = String(process.env.LOCAL_ROUTER_BUNDLED_VERSION || '').trim();
+  if (bundled) {
+    cachedAppVersion = bundled;
+    return cachedAppVersion;
+  }
+  try {
+    let dir = __dirname;
+    for (let i = 0; i < 5; i += 1) {
+      const candidate = path.join(dir, 'package.json');
+      if (fs.existsSync(candidate)) {
+        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'));
+        if (parsed?.name === 'local-router' && typeof parsed.version === 'string' && parsed.version.trim()) {
+          const versionStr = parsed.version.trim();
+          cachedAppVersion = versionStr;
+          return versionStr;
+        }
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch { /* ignore */ }
+  cachedAppVersion = '0.0.0';
+  return cachedAppVersion;
+}
+
 app.get('/api/health', (req: Request, res: Response) => {
   const snapshot = durability.snapshot();
   const startedMs = Date.parse(snapshot.startedAt);
@@ -2496,6 +2526,10 @@ app.get('/api/health', (req: Request, res: Response) => {
   }
   res.json({
     ok: !snapshot.shuttingDown,
+    app: 'local-router',
+    appVersion: resolveLocalRouterAppVersion(),
+    platform: process.platform,
+    arch: process.arch,
     status: snapshot.shuttingDown ? 'draining' : 'serving',
     startedAt: snapshot.startedAt,
     uptimeMs,

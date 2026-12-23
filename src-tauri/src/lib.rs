@@ -7,6 +7,14 @@ use daemon::DaemonManager;
 use std::sync::Arc;
 use tauri::Manager;
 
+#[tauri::command]
+fn restart_daemon(app: tauri::AppHandle) {
+    let daemon = app.state::<Arc<DaemonManager>>().inner().clone();
+    std::thread::spawn(move || {
+        daemon.restart();
+    });
+}
+
 pub fn run() {
     let daemon = Arc::new(DaemonManager::new(11434));
     let daemon_for_setup = Arc::clone(&daemon);
@@ -29,7 +37,10 @@ pub fn run() {
         .manage(Arc::clone(&daemon))
         .manage(updater::default_state())
         .setup(move |app| {
-            // 1. Ensure backend daemon is active on 11434
+            // 1. Register bundled server resources and ensure matching backend daemon is active on 11434
+            if let Ok(res_dir) = app.path().resource_dir() {
+                daemon_for_setup.set_resource_dir(res_dir);
+            }
             daemon_for_setup.ensure_started();
 
             // 2. Setup native corner system tray icon (the single tray; no
@@ -56,7 +67,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             updater::check_updates,
             updater::update_status,
-            updater::install_update
+            updater::install_update,
+            restart_daemon
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
