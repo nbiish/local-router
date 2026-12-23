@@ -911,16 +911,32 @@ function unwrapAccountBearer(): { baseUrl: string; bearerSecret: string; current
 }
 
 /** List all machines tied to the paired account (using ML-KEM-768 unwrapped credential in memory). */
-export async function listAccountDevices(options: { fetchImpl?: typeof fetch } = {}): Promise<RemoteDeviceListResult> {
+export async function listAccountDevices(
+  options: { fetchImpl?: typeof fetch; maxRetries?: number; retryDelayMs?: number } = {}
+): Promise<RemoteDeviceListResult> {
   const { baseUrl, bearerSecret } = unwrapAccountBearer();
   const fetchFn = options.fetchImpl || fetch;
-  const res = await fetchFn(`${baseUrl}/api/v1/devices`, {
-    method: 'GET',
-    headers: { authorization: `Bearer ${bearerSecret}` }
-  });
+  const maxRetries = options.maxRetries ?? 1;
+  const retryDelayMs = options.retryDelayMs ?? 1100;
+  let res: Response;
+  let attempt = 0;
+  for (;;) {
+    res = await fetchFn(`${baseUrl}/api/v1/devices`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${bearerSecret}` }
+    });
+    const transient = res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
+    if (!transient || attempt >= maxRetries) break;
+    attempt += 1;
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+  }
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
-    const err = new Error(String(body.error || `failed to list tied devices (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    const baseMsg = String(body.error || `failed to list tied devices (HTTP ${res.status})`);
+    const hint = res.status === 429
+      ? ' (rate limit reached — wait a moment and retry)'
+      : (res.status >= 500 ? ' (control-plane temporary error — retry shortly)' : '');
+    const err = new Error(`${baseMsg}${hint}`) as Error & { status?: number; code?: string };
     err.status = res.status;
     if (body.code) err.code = String(body.code);
     throw err;

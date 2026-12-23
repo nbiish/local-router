@@ -227,3 +227,211 @@ test('fetchWithSyncRetry retries transient 503 once and never retries 401', asyn
   assert.equal(unauth.status, 401);
   assert.equal(authCalls, 1);
 });
+
+test('self-healing sync: listAccountDevices retries 500, pull ignores device-list outage, push skips legacy sibling and beats skewed remote rev', async () => {
+  const { ml_dsa65 } = require('@noble/post-quantum/ml-dsa.js');
+  const pqc = require('../build/pqc-entitlement.js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lr-self-heal-'));
+  const prevDir = process.env.LOCAL_ROUTER_CONFIG_DIR;
+  process.env.LOCAL_ROUTER_CONFIG_DIR = tmpDir;
+
+  try {
+    const selfId = pqc.ensureDevicePqcIdentity();
+    const olderSibling = makeIdentity('win-legacy-1');
+    const updatedSibling = makeIdentity('linux-modern-2');
+    const signer = ml_dsa65.keygen();
+    const signingPublicKeyB64 = base64urlEncode(signer.publicKey);
+    const keyId = pqc.signingKeyFingerprint(signer.publicKey);
+    const emailHash = pqc.computeEmailHash('operator@example.com');
+    const accountId = 'acc-self-heal-1';
+    const machineIdHash = pqc.getHardwareMachineIdHash();
+    const appMachineHash = pqc.computeAppMachineHash({
+      appId: 'local-router',
+      machineIdHash,
+      devicePubHash: selfId.devicePubHash
+    });
+    const pqcBindingHash = pqc.computePqcBindingHash({
+      accountId,
+      emailHash,
+      provider: 'google',
+      deviceId: selfId.deviceId,
+      devicePubHash: selfId.devicePubHash
+    });
+    const lease = {
+      schema: 1,
+      issuer: 'https://local-router.com',
+      keyId,
+      accountId,
+      provider: 'google',
+      emailHash,
+      deviceId: selfId.deviceId,
+      devicePubHash: selfId.devicePubHash,
+      pqcBindingHash,
+      appId: 'local-router',
+      machineIdHash,
+      appMachineHash,
+      tier: 'free',
+      tierExpiresAt: null,
+      entitlements: { cloudSync: true, remoteBridge: false, maxDevices: 3, maxBlobs: 3, maxBlobBytes: 65536 },
+      issuedAt: new Date(Date.now() - 60_000).toISOString(),
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString()
+    };
+    const sigBytes = ml_dsa65.sign(pqc.canonicalLeaseMessage(lease), signer.secretKey);
+    const { cipherText, sharedSecret } = ml_kem768.encapsulate(Buffer.from(selfId.publicKeyB64, 'base64url'));
+    const crypto = require('node:crypto');
+    const nonce = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', Buffer.from(sharedSecret), nonce);
+    const ct = Buffer.concat([cipher.update(Buffer.from('lr_test_access_secret', 'utf8')), cipher.final()]);
+    const wrapped = Buffer.concat([ct, cipher.getAuthTag()]);
+
+    pqc.savePersistedAccountLease({
+      schema: 1,
+      controlPlaneUrl: 'https://local-router.com',
+      deviceId: selfId.deviceId,
+      email: 'operator@example.com',
+      provider: 'google',
+      algorithm: 'ML-DSA-65',
+      lease,
+      signatureB64: base64urlEncode(sigBytes),
+      signingPublicKeyB64,
+      signingKeyFingerprint: keyId,
+      wrappedAccessSecret: {
+        encapsulationB64: base64urlEncode(cipherText),
+        wrappedB64: base64urlEncode(wrapped),
+        nonceB64: base64urlEncode(nonce)
+      },
+      pairedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+
+    // Seed an existing remote blob with a future-skewed timestamp (rev 90) so
+    // explicit `mode: 'push'` must advance strictly past it.
+    const skewedRemoteMeta = {
+      updatedAt: '2098-01-01T00:00:00.000Z',
+      revision: 90,
+      originDeviceId: updatedSibling.deviceId
+    };
+    const remoteBlob = encryptFallbackEnvelope({
+      accountId,
+      settings: {
+        fallbackModelsText: 'remote-older-step',
+        routes: [{ id: 'fallback-models', models: ['remote-older-step'] }]
+      },
+      meta: skewedRemoteMeta,
+      recipients: [
+        { deviceId: selfId.deviceId, devicePubHash: selfId.devicePubHash, mlKemPublicKey: selfId.publicKeyB64 },
+        { deviceId: updatedSibling.deviceId, devicePubHash: updatedSibling.devicePubHash, mlKemPublicKey: updatedSibling.publicKeyB64 }
+      ]
+    });
+
+    // 1. Pull succeeds even when /api/v1/devices is returning HTTP 500.
+    let pulledText = '';
+    const pullRes = await syncFallbackWithAccount({
+      mode: 'pull',
+      retryDelayMs: 5,
+      getLocalSettings: () => ({ fallbackModelsText: 'mac-local', routes: [] }),
+      applyRemoteSettings: (inc) => { pulledText = inc.fallbackModelsText; },
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.endsWith('/api/v1/devices')) return new Response(JSON.stringify({ error: 'boom' }), { status: 500 });
+        if (u.endsWith('/api/v1/sync/config')) {
+          return new Response(JSON.stringify({
+            blobs: [{ id: 'b1', name: FALLBACK_SYNC_BLOB_NAME }],
+            quotas: lease.entitlements
+          }), { status: 200 });
+        }
+        if (u.endsWith('/api/v1/sync/config/b1')) {
+          return new Response(JSON.stringify({
+            ciphertextB64: remoteBlob.ciphertextB64,
+            saltB64: remoteBlob.saltB64
+          }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      }
+    });
+    assert.equal(pullRes.ok, true);
+    assert.equal(pullRes.action, 'pulled');
+    assert.equal(pulledText, 'remote-older-step');
+
+    // 2. Push retries 500 on /devices, 503 on GET blob, 503 on PUT blob, skips
+    //    older sibling missing mlKemPublicKey, and advances past rev 90.
+    let devCalls = 0;
+    let getBlobCalls = 0;
+    let putCalls = 0;
+    let committedMeta = null;
+    let uploadedBody = null;
+    const pushRes = await syncFallbackWithAccount({
+      mode: 'push',
+      retryDelayMs: 5,
+      getLocalSettings: () => ({
+        fallbackModelsText: 'mac-authoritative-step',
+        routes: [{ id: 'fallback-models', models: ['mac-authoritative-step'] }],
+        fallbackMeta: { updatedAt: '2026-12-23T03:37:05.003Z', revision: 79, originDeviceId: selfId.deviceId }
+      }),
+      applyRemoteSettings: () => { throw new Error('push must not pull'); },
+      onPushMetaCommitted: (meta) => { committedMeta = meta; },
+      fetchImpl: async (url, init) => {
+        const u = String(url);
+        if (u.endsWith('/api/v1/devices')) {
+          devCalls += 1;
+          if (devCalls === 1) return new Response(JSON.stringify({ error: 'transient' }), { status: 500 });
+          return new Response(JSON.stringify({
+            devices: [
+              { deviceId: selfId.deviceId, devicePubHash: selfId.devicePubHash, mlKemPublicKey: selfId.publicKeyB64 },
+              { deviceId: updatedSibling.deviceId, devicePubHash: updatedSibling.devicePubHash, mlKemPublicKey: updatedSibling.publicKeyB64 },
+              { deviceId: olderSibling.deviceId, devicePubHash: olderSibling.devicePubHash } // legacy row lacking mlKemPublicKey
+            ]
+          }), { status: 200 });
+        }
+        if (u.endsWith('/api/v1/sync/config') && init?.method === 'GET') {
+          return new Response(JSON.stringify({
+            blobs: [{ id: 'b1', name: FALLBACK_SYNC_BLOB_NAME }],
+            quotas: lease.entitlements
+          }), { status: 200 });
+        }
+        if (u.endsWith('/api/v1/sync/config/b1')) {
+          getBlobCalls += 1;
+          if (getBlobCalls === 1) return new Response(JSON.stringify({ error: 'busy' }), { status: 503 });
+          return new Response(JSON.stringify({
+            ciphertextB64: remoteBlob.ciphertextB64,
+            saltB64: remoteBlob.saltB64
+          }), { status: 200 });
+        }
+        if (u.endsWith('/api/v1/sync/config') && init?.method === 'PUT') {
+          putCalls += 1;
+          if (putCalls === 1) return new Response(JSON.stringify({ error: 'busy' }), { status: 503 });
+          uploadedBody = JSON.parse(String(init.body));
+          return new Response(JSON.stringify({ id: 'b2', bytes: 100 }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      }
+    });
+
+    assert.equal(pushRes.ok, true);
+    assert.equal(pushRes.action, 'pushed');
+    assert.equal(pushRes.recipientCount, 2);
+    assert.equal(pushRes.skippedRecipients, 1);
+    assert.match(String(pushRes.reason || ''), /Refresh Tier & Lease/);
+    assert.equal(devCalls, 2);
+    assert.equal(getBlobCalls, 2);
+    assert.equal(putCalls, 2);
+    assert.ok(committedMeta);
+    assert.ok(compareSyncMeta(committedMeta, skewedRemoteMeta) > 0);
+    assert.equal(committedMeta.revision, 91);
+
+    // Updated sibling decrypts the exact pushed chain cleanly.
+    const dec = decryptFallbackEnvelope({
+      accountId,
+      ciphertextB64: uploadedBody.ciphertextB64,
+      saltB64: uploadedBody.saltB64,
+      identity: updatedSibling
+    });
+    assert.equal(dec.fallbackModelsText, 'mac-authoritative-step');
+    assert.equal(dec.meta.revision, 91);
+  } finally {
+    if (prevDir === undefined) delete process.env.LOCAL_ROUTER_CONFIG_DIR;
+    else process.env.LOCAL_ROUTER_CONFIG_DIR = prevDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -529,9 +529,12 @@ export async function syncFallbackWithAccount(options: {
     routes: PortableRoute[];
     meta: FallbackSyncMeta;
   }) => void;
+  onPushMetaCommitted?: (meta: FallbackSyncMeta) => void;
   fetchImpl?: typeof fetch;
+  retryDelayMs?: number;
 }): Promise<SyncResult> {
   const mode = options.mode || 'auto';
+  const retryOpts = options.retryDelayMs !== undefined ? { retryDelayMs: options.retryDelayMs } : undefined;
   const leaseStatus = evaluateAccountLeaseStatus();
   if (!leaseStatus.paired) {
     return recordSyncOutcome({ ok: false, action: 'skipped', reason: 'not_paired', error: 'Pair this machine with your account first.' });
@@ -576,13 +579,28 @@ export async function syncFallbackWithAccount(options: {
 
   try {
     // 1. Discover sibling devices and existing sync blobs sequentially so we do
-    //    not issue two concurrent KV rate-limit writes to the same per-key
-    //    bucket inside Cloudflare KV (which can trigger transient HTTP 503).
-    const deviceList = await listAccountDevices({ fetchImpl: fetchFn });
+    //    not issue concurrent requests against the same rate-limit bucket.
+    //    If reading devices fails transiently, still allow read-only `pull`
+    //    (and `auto` when remote is newer); only fail closed before pushing
+    //    so active siblings are never silently omitted from recipients.
+    let deviceList: Awaited<ReturnType<typeof listAccountDevices>> | null = null;
+    let deviceListError: unknown = null;
+    if (mode !== 'pull') {
+      try {
+        deviceList = await listAccountDevices({
+          fetchImpl: fetchFn,
+          ...(retryOpts ? retryOpts : {})
+        });
+      } catch (err) {
+        deviceListError = err;
+        if (mode === 'push') throw err;
+      }
+    }
     const blobsRes = await fetchWithSyncRetry(
       fetchFn,
       `${baseUrl}/api/v1/sync/config`,
-      { method: 'GET', headers: authHeaders }
+      { method: 'GET', headers: authHeaders },
+      retryOpts
     );
     const blobsBody = (await blobsRes.json().catch(() => ({}))) as Record<string, any>;
     if (!blobsRes.ok) {
@@ -602,10 +620,12 @@ export async function syncFallbackWithAccount(options: {
     let bestRemote: { meta: FallbackSyncMeta; fallbackModelsText: string; routes: PortableRoute[] } | null = null;
     for (const metaRow of fallbackBlobs) {
       try {
-        const getRes = await fetchFn(`${baseUrl}/api/v1/sync/config/${encodeURIComponent(String(metaRow.id))}`, {
-          method: 'GET',
-          headers: authHeaders
-        });
+        const getRes = await fetchWithSyncRetry(
+          fetchFn,
+          `${baseUrl}/api/v1/sync/config/${encodeURIComponent(String(metaRow.id))}`,
+          { method: 'GET', headers: authHeaders },
+          retryOpts
+        );
         if (!getRes.ok) continue;
         const blob = (await getRes.json().catch(() => null)) as Record<string, any> | null;
         if (!blob?.ciphertextB64 || !blob?.saltB64) continue;
@@ -620,7 +640,7 @@ export async function syncFallbackWithAccount(options: {
           bestRemote = decrypted;
         }
       } catch {
-        // Ignore unreadable blob (e.g., created before this device paired); keep checking others.
+        // Ignore unreadable blob (e.g., created by older app format or before this device paired); keep checking others.
       }
     }
 
@@ -676,9 +696,18 @@ export async function syncFallbackWithAccount(options: {
       });
     }
 
-    const pushMeta = localSettings.fallbackMeta
-      ? normalizeFallbackSyncMeta(localSettings.fallbackMeta, identity.deviceId)
-      : nextFallbackSyncMeta(bestRemote?.meta, identity.deviceId);
+    if (!deviceList) {
+      throw deviceListError || new Error('Failed to load tied device list before pushing.');
+    }
+
+    // Explicit `Push Local` always advances past any older or clock-skewed
+    // remote revision so sibling machines reliably accept this machine's config.
+    const metaBumped = mode === 'push' && bestRemote !== null && compareSyncMeta(localMeta, bestRemote.meta) <= 0;
+    const pushMeta = metaBumped
+      ? nextFallbackSyncMeta(bestRemote!.meta, identity.deviceId)
+      : (localSettings.fallbackMeta
+          ? normalizeFallbackSyncMeta(localSettings.fallbackMeta, identity.deviceId)
+          : nextFallbackSyncMeta(bestRemote?.meta, identity.deviceId));
 
     const { recipients, skipped } = buildVerifiedRecipients(identity, deviceList.devices);
     const encrypted = encryptFallbackEnvelope({
@@ -702,18 +731,23 @@ export async function syncFallbackWithAccount(options: {
       });
     }
 
-    const putRes = await fetchFn(`${baseUrl}/api/v1/sync/config`, {
-      method: 'PUT',
-      headers: { ...authHeaders, 'content-type': 'application/json' },
-      body: JSON.stringify({
-        deviceId: identity.deviceId,
-        name: FALLBACK_SYNC_BLOB_NAME,
-        kind: 'config',
-        ciphertextB64: encrypted.ciphertextB64,
-        nonceB64: encrypted.nonceB64,
-        saltB64: encrypted.saltB64
-      })
-    });
+    const putRes = await fetchWithSyncRetry(
+      fetchFn,
+      `${baseUrl}/api/v1/sync/config`,
+      {
+        method: 'PUT',
+        headers: { ...authHeaders, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: identity.deviceId,
+          name: FALLBACK_SYNC_BLOB_NAME,
+          kind: 'config',
+          ciphertextB64: encrypted.ciphertextB64,
+          nonceB64: encrypted.nonceB64,
+          saltB64: encrypted.saltB64
+        })
+      },
+      retryOpts
+    );
     const putBody = (await putRes.json().catch(() => ({}))) as Record<string, any>;
     if (!putRes.ok) {
       return recordSyncOutcome({
@@ -724,11 +758,15 @@ export async function syncFallbackWithAccount(options: {
       });
     }
 
+    if ((metaBumped || !localSettings.fallbackMeta) && options.onPushMetaCommitted) {
+      options.onPushMetaCommitted(pushMeta);
+    }
+
     return recordSyncOutcome({
       ok: true,
       action: 'pushed',
       reason: skipped > 0
-        ? `Synced rev ${pushMeta.revision} to ${encrypted.recipientCount} device(s); ${skipped} sibling(s) lacked a published ML-KEM-768 key (refresh their lease).`
+        ? `Synced rev ${pushMeta.revision} to ${encrypted.recipientCount} device(s); ${skipped} older/unverified sibling(s) skipped — update & click Refresh Tier & Lease on that machine, then re-sync.`
         : `Synced rev ${pushMeta.revision} to ${encrypted.recipientCount} verified device(s).`,
       meta: pushMeta,
       remoteMeta: pushMeta,
