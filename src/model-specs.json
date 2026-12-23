@@ -258,6 +258,22 @@
       "vision": true,
       "reasoning": true,
       "source": "Nous Portal (inference-api.nousresearch.com/v1/models)"
+    },
+    "hy4": {
+      "context": 1048576,
+      "output": 65536,
+      "tools": true,
+      "vision": true,
+      "reasoning": true,
+      "source": "OpenRouter / ZenMux / Nous Portal metadata (Tencent Hy4 1M context, 64K output)"
+    },
+    "hy4-flash": {
+      "context": 1048576,
+      "output": 65536,
+      "tools": true,
+      "vision": true,
+      "reasoning": true,
+      "source": "OpenRouter / ZenMux metadata (Tencent Hy4 Flash 1M context, 64K output)"
     }
   }
 }

@@ -108,6 +108,7 @@ import {
   readOutputHint,
   readPricingPer1M,
   readUpstreamNameHint,
+  reconcileCrossProviderMetadata,
   reconcileModelMetadata,
   resolveBatchEndpointUrl,
   resolveEndpointUrl,
@@ -215,6 +216,8 @@ export type ProviderModel = {
   variant?: ModelVariantKind;
   /** Upstream per-1M token USD pricing when published. */
   pricingPer1M?: ModelPricingPer1M;
+  /** For fallback routes (`local-router/*`), live config of the currently serving chain member. */
+  servingModel?: FallbackServingSummary;
   /**
    * Pinned decision-model row: always served while its provider key is
    * configured, never governed by curation toggles or catalog contents.
@@ -305,6 +308,8 @@ type AttemptFailure = {
 type AttemptSuccess = {
   providerName: string;
   actualModel: string;
+  /** Presented/catalog model id that answered (e.g. `opencode-zen-hy4-flash-free`). */
+  servedModelId?: string;
   requestBody: any;
   /**
    * The exact JSON string sent upstream, for the trajectory receipt. Absent for
@@ -2135,6 +2140,10 @@ function snapshotFallbackChainBackup(previousModels: string[]): void {
 
 function persistFallbackModels(options: PersistFallbackOptions = {}) {
   ensureLocalRouterConfigDir();
+  // Chain membership, order, or disabled toggles changed: drop cached serving
+  // state so `/v1/models`, `/api/tags`, `/api/show`, and `/api/fallback-models`
+  // immediately reflect the new chain head on the very next read.
+  clearFallbackServingState();
   const sysRouteBefore = fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID];
   const beforeModels = Array.isArray(sysRouteBefore?.models) ? sysRouteBefore.models : [];
   if (lastKnownSystemChain && lastKnownSystemChain.length > 0 && beforeModels.length === 0) {
@@ -3747,6 +3756,7 @@ async function refreshProviderEndpointModels(providerName: string, options?: { p
     `Provider ${providerName} model refresh timed out after ${PROVIDER_ENDPOINT_REFRESH_TIMEOUT_MS / 1000}s`
   );
   mergeProviderEndpointModels(providerName, fetched.models);
+  reconcileRegistryMetadata({ persist: false });
   persistEndpointModelsCache();
   // preserveCuration (2026-09-04): automated re-checks (PQC resync, fallback
   // import heal) must never wipe the operator's curated selection — only the
@@ -3759,7 +3769,8 @@ async function refreshProviderEndpointModels(providerName: string, options?: { p
   // appears upstream lands in the catalog view unchecked and reaches tools
   // only when the operator toggles it on. Explicit admissions (custom-editor
   // upserts, registered local backends) still pre-check themselves.
-  return { models: fetched.models, deselectedCount, source: fetched.source, note: fetched.note };
+  const refreshedModels = endpointModelsCache.filter((model) => model.provider === providerName);
+  return { models: refreshedModels.length > 0 ? refreshedModels : fetched.models, deselectedCount, source: fetched.source, note: fetched.note };
 }
 
 // ── Config round-trip re-check (2026-09-04) ────────────────────────────────
@@ -4026,6 +4037,7 @@ function reasoningEffortLevels(model: ProviderModel): string[] {
       .filter(Boolean) as ProviderModel[];
     const union = new Set<string>();
     for (const member of members) {
+      if (!modelSupportsReasoning(member)) continue;
       for (const level of reasoningLevelsFor(member.provider, member.model)) union.add(level);
     }
     return THINKING_LEVEL_ORDER.filter((level) => union.has(level));
@@ -4086,7 +4098,7 @@ function modelCachesPrompt(model: ProviderModel): boolean {
 function openAIModelEntry(model: ProviderModel) {
   const effortLevels = reasoningEffortLevels(model);
   const defaultLevel = model.provider === FALLBACK_PROVIDER_NAME
-    ? 'medium'
+    ? (model.servingModel?.defaultReasoningLevel || 'medium')
     : resolveReasoningPolicy(model.provider, model.model).defaultLevel;
   const variant = model.variant ?? inferModelVariant(model.model, model.endpoints);
   const batchOnly = isBatchOnlyEndpointList(model.endpoints) || variant === 'batch';
@@ -4106,6 +4118,7 @@ function openAIModelEntry(model: ProviderModel) {
     ...(endpointUrls ? { endpoint_urls: endpointUrls } : {}),
     ...(batchEndpoint ? { batch_endpoint: batchEndpoint } : {}),
     ...(model.pricingPer1M ? { pricing_per_1m: model.pricingPer1M } : {}),
+    ...(model.servingModel ? { serving_model: model.servingModel } : {}),
     context_length: model.contextLength,
     max_input_tokens: modelMaxInputTokens(model),
     max_output_tokens: modelMaxOutputTokens(model),
@@ -4244,25 +4257,341 @@ function resolveModelTarget(modelName: string): ModelTarget | null {
   return null;
 }
 
+export type FallbackServingSource =
+  | 'last_served'
+  | 'first_runnable'
+  | 'last_pass_recovery'
+  | 'configured_head'
+  | 'empty';
+
+export type FallbackServingSummary = {
+  id: string;
+  provider: string;
+  model: string;
+  display_name: string;
+  upstream_name?: string;
+  variant?: ModelVariantKind;
+  context_length: number;
+  max_input_tokens: number;
+  max_output_tokens: number;
+  pricing_per_1m?: ModelPricingPer1M;
+  capabilities: {
+    toolCalling: boolean;
+    imageInput: boolean;
+    caching: boolean;
+    reasoning: boolean;
+    reasoning_effort?: string[];
+  };
+  reasoningEfforts?: string[];
+  defaultReasoningLevel?: string;
+  source: FallbackServingSource;
+  served_at?: string;
+};
+
+type FallbackServingRecord = {
+  routeId: string;
+  modelId: string;
+  provider: string;
+  actualModel: string;
+  servedAt: number;
+  /** Active chain prefix strictly ahead of `modelId` when it last answered. */
+  prefixBeforeModel: string[];
+  /** Quarantined members ahead of `modelId` at `servedAt` with their cooldown expiry. */
+  quarantinedAhead: Array<{ modelId: string; until: number }>;
+  /** `healthRegistry.clearEpoch` snapshot at `servedAt` so park clears immediately invalidate. */
+  healthClearEpoch: number;
+};
+
+export type ResolvedFallbackServingTarget = {
+  routeId: string;
+  stepId: string | null;
+  spec: ProviderModel | null;
+  source: FallbackServingSource;
+  servedAt: number | null;
+};
+
+/** Bounded in-memory tracker of the last answering model per fallback route. */
+const fallbackServingState = new Map<string, FallbackServingRecord>();
+
+export function clearFallbackServingState(routeId?: string): void {
+  if (routeId) {
+    fallbackServingState.delete(normalizeFallbackRouteId(routeId));
+    return;
+  }
+  fallbackServingState.clear();
+}
+
+function pruneFallbackServingState(): void {
+  const validRoutes = new Set(Object.keys(fallbackModelStore).map((id) => normalizeFallbackRouteId(id)));
+  for (const key of fallbackServingState.keys()) {
+    if (!validRoutes.has(key)) fallbackServingState.delete(key);
+  }
+}
+
+export function recordFallbackServingModel(
+  routeId: string,
+  stepModelId: string,
+  providerName: string,
+  actualModel: string,
+  at: number = Date.now()
+): void {
+  const normalizedRouteId = normalizeFallbackRouteId(routeId);
+  const route = findFallbackModel(normalizedRouteId);
+  if (!route) return;
+  const active = activeFallbackModels(route);
+  const idx = active.indexOf(stepModelId);
+  const prefixBeforeModel = idx > 0 ? active.slice(0, idx) : [];
+  const quarantinedAhead: Array<{ modelId: string; until: number }> = [];
+  for (const aheadId of prefixBeforeModel) {
+    const verdict = healthRegistry.mayAttempt(normalizedRouteId, aheadId);
+    if (!verdict.allowed) {
+      quarantinedAhead.push({ modelId: aheadId, until: verdict.until });
+    }
+  }
+  fallbackServingState.set(normalizedRouteId, {
+    routeId: normalizedRouteId,
+    modelId: stepModelId,
+    provider: providerName,
+    actualModel,
+    servedAt: at,
+    prefixBeforeModel,
+    quarantinedAhead,
+    healthClearEpoch: healthRegistry.clearEpoch
+  });
+  pruneFallbackServingState();
+}
+
+function lookupFallbackStepSpec(stepId: string, purposeRoute: boolean): ProviderModel | null {
+  const found = findProviderModel(stepId) || findCatalogModel(stepId);
+  if (found) return found;
+  if (purposeRoute && isDecisionModelId(stepId)) {
+    const target = resolveDecisionModel(stepId);
+    if (target.matched) {
+      const decisionRow = decisionModelEntries().find(
+        (entry) => resolveDecisionModel(entry.id).canonical === target.canonical
+      );
+      if (decisionRow) return decisionRow;
+    }
+  }
+  return null;
+}
+
+function isStepSyncChatCapable(stepId: string, spec: ProviderModel | null, purposeRoute: boolean): boolean {
+  if (purposeRoute) return true;
+  if (isDecisionModelId(stepId)) return false;
+  if (spec) {
+    const variant = spec.variant ?? inferModelVariant(spec.model, spec.endpoints);
+    if (isBatchOnlyEndpointList(spec.endpoints) || variant === 'batch') return false;
+  } else if (/:batch$/i.test(stepId)) {
+    return false;
+  }
+  return true;
+}
+
+function isFallbackStepRunnable(
+  routeId: string,
+  stepId: string,
+  spec: ProviderModel | null,
+  purposeRoute: boolean
+): boolean {
+  if (!isStepSyncChatCapable(stepId, spec, purposeRoute)) return false;
+  if (purposeRoute && isDecisionModelId(stepId)) {
+    return candidateAvailability(stepId).status === 'ready';
+  }
+  return fallbackStagePreflight(stepId, routeId) === null;
+}
+
+/**
+ * Determine which chain member is currently serving `route`.
+ *
+ * Resolution order (deterministic, live per request):
+ *   1. `last_served`: the member that most recently answered 200 for this route,
+ *      provided it is still active and runnable, no higher-priority member was
+ *      added/reordered/re-enabled ahead of it, no health park was cleared since,
+ *      and no quarantined higher-priority member has healed past its cooldown.
+ *   2. `first_runnable`: the first active member in chain order that passes
+ *      preflight, is sync-chat capable (for chat routes), and resolves to a
+ *      known catalog spec (falling back to the first runnable unknown step).
+ *   3. `last_pass_recovery`: when every active member is currently quarantined,
+ *      the member `selectForcedLastPassMembers` will try first (earliest-expiring
+ *      cooldown, tie-breaking by chain order).
+ *   4. `configured_head`: fallback when no member is runnable (e.g. unkeyed/disabled).
+ *   5. `empty`: chain has zero steps.
+ */
+export function resolveCurrentFallbackTarget(route: FallbackModel): ResolvedFallbackServingTarget {
+  const routeId = normalizeFallbackRouteId(route.id);
+  const active = activeFallbackModels(route);
+  const purposeRoute = isPurposeFallbackRoute(routeId);
+  const now = Date.now();
+
+  const lastServed = fallbackServingState.get(routeId);
+  if (lastServed) {
+    const lastIdx = active.indexOf(lastServed.modelId);
+    const lastSpec = lastIdx >= 0 ? lookupFallbackStepSpec(lastServed.modelId, purposeRoute) : null;
+    const prefixNow = lastIdx > 0 ? active.slice(0, lastIdx) : [];
+    const prefixUnchanged =
+      prefixNow.length === lastServed.prefixBeforeModel.length
+      && prefixNow.every((id, i) => id === lastServed.prefixBeforeModel[i]);
+    const anyAheadRecovered = lastServed.quarantinedAhead.some(
+      (entry) => now >= entry.until || healthRegistry.mayAttempt(routeId, entry.modelId).allowed
+    );
+    const stillValid =
+      lastIdx >= 0
+      && lastServed.healthClearEpoch === healthRegistry.clearEpoch
+      && prefixUnchanged
+      && !anyAheadRecovered
+      && isFallbackStepRunnable(routeId, lastServed.modelId, lastSpec, purposeRoute);
+
+    if (stillValid) {
+      return {
+        routeId,
+        stepId: lastServed.modelId,
+        spec: lastSpec,
+        source: 'last_served',
+        servedAt: lastServed.servedAt
+      };
+    }
+    fallbackServingState.delete(routeId);
+  }
+
+  // Pass 1: first runnable member with known catalog metadata.
+  for (const stepId of active) {
+    const spec = lookupFallbackStepSpec(stepId, purposeRoute);
+    if (!spec) continue;
+    if (isFallbackStepRunnable(routeId, stepId, spec, purposeRoute)) {
+      return { routeId, stepId, spec, source: 'first_runnable', servedAt: null };
+    }
+  }
+
+  // Pass 2: first runnable member even if uncataloged (e.g. raw synthetic model id).
+  for (const stepId of active) {
+    if (isFallbackStepRunnable(routeId, stepId, null, purposeRoute)) {
+      return { routeId, stepId, spec: null, source: 'first_runnable', servedAt: null };
+    }
+  }
+
+  // Pass 3: all active members are quarantined — mirror §4.2 last-pass recovery order.
+  const forced = selectForcedLastPassMembers(
+    healthRegistry.quarantined(routeId),
+    active,
+    new Set()
+  );
+  if (forced.length > 0) {
+    for (const member of forced) {
+      const spec = lookupFallbackStepSpec(member.model, purposeRoute);
+      if (spec && isStepSyncChatCapable(member.model, spec, purposeRoute)) {
+        return { routeId, stepId: member.model, spec, source: 'last_pass_recovery', servedAt: null };
+      }
+    }
+    const firstForced = forced[0].model;
+    return {
+      routeId,
+      stepId: firstForced,
+      spec: lookupFallbackStepSpec(firstForced, purposeRoute),
+      source: 'last_pass_recovery',
+      servedAt: null
+    };
+  }
+
+  // Pass 4: configured head (all members disabled or unkeyed).
+  const headPool = active.length > 0 ? active : (Array.isArray(route.models) ? route.models : []);
+  for (const stepId of headPool) {
+    const spec = lookupFallbackStepSpec(stepId, purposeRoute);
+    if (spec && isStepSyncChatCapable(stepId, spec, purposeRoute)) {
+      return { routeId, stepId, spec, source: 'configured_head', servedAt: null };
+    }
+  }
+  if (headPool.length > 0) {
+    const stepId = headPool[0];
+    return {
+      routeId,
+      stepId,
+      spec: lookupFallbackStepSpec(stepId, purposeRoute),
+      source: 'configured_head',
+      servedAt: null
+    };
+  }
+
+  return { routeId, stepId: null, spec: null, source: 'empty', servedAt: null };
+}
+
+function buildFallbackServingSummary(resolved: ResolvedFallbackServingTarget): FallbackServingSummary | undefined {
+  if (!resolved.stepId) return undefined;
+  const spec = resolved.spec;
+  const servedAtIso = resolved.servedAt != null ? new Date(resolved.servedAt).toISOString() : undefined;
+  if (spec) {
+    const effortLevels = reasoningEffortLevels(spec);
+    const defaultLevel = resolveReasoningPolicy(spec.provider, spec.model).defaultLevel;
+    const variant = spec.variant ?? inferModelVariant(spec.model, spec.endpoints);
+    return {
+      id: spec.id,
+      provider: spec.provider,
+      model: spec.model,
+      display_name: spec.display,
+      ...(spec.upstreamName ? { upstream_name: spec.upstreamName } : {}),
+      ...(variant ? { variant } : {}),
+      context_length: spec.contextLength || DEFAULT_CONTEXT_LENGTH,
+      max_input_tokens: modelMaxInputTokens(spec),
+      max_output_tokens: modelMaxOutputTokens(spec),
+      ...(spec.pricingPer1M ? { pricing_per_1m: spec.pricingPer1M } : {}),
+      capabilities: {
+        toolCalling: spec.supportsTools,
+        imageInput: spec.supportsImages,
+        caching: modelCachesPrompt(spec),
+        reasoning: modelSupportsReasoning(spec),
+        ...(effortLevels.length > 0 ? { reasoning_effort: effortLevels } : {})
+      },
+      ...(effortLevels.length > 0
+        ? { reasoningEfforts: effortLevels, defaultReasoningLevel: defaultLevel }
+        : {}),
+      source: resolved.source,
+      ...(servedAtIso ? { served_at: servedAtIso } : {})
+    };
+  }
+
+  const parsedTarget = resolveModelTarget(resolved.stepId);
+  return {
+    id: resolved.stepId,
+    provider: parsedTarget?.providerName || FALLBACK_PROVIDER_NAME,
+    model: parsedTarget?.actualModel || resolved.stepId,
+    display_name: resolved.stepId,
+    context_length: DEFAULT_CONTEXT_LENGTH,
+    max_input_tokens: DEFAULT_CONTEXT_LENGTH,
+    max_output_tokens: DEFAULT_OUTPUT_TOKENS,
+    capabilities: {
+      toolCalling: true,
+      imageInput: false,
+      caching: false,
+      reasoning: false
+    },
+    source: resolved.source,
+    ...(servedAtIso ? { served_at: servedAtIso } : {})
+  };
+}
+
 function fallbackModelPresentation(model: FallbackModel): ProviderModel {
   const active = activeFallbackModels(model);
   const targets = active.length > 0 ? active : model.models;
   const resolvedSpecs = targets
-    .map((target) => findCatalogModel(target) || findProviderModel(target))
+    .map((target) => findProviderModel(target) || findCatalogModel(target))
     .filter(Boolean) as ProviderModel[];
 
-  // Limits are the chain's FLOOR, not its ceiling: the route sheds to any member
-  // it may still serve (including a last-pass recovery of a quarantined one), so
-  // a harness sized to the smallest member's limits is never interrupted
-  // mid-session. Unknown member specs count as the planner's defaults (64000 /
-  // 4096) — the same values `filterEligibleFallbackModels` plans with — so the
-  // advertisement and the execution plan cannot disagree.
-  const floorContext = resolvedSpecs.length > 0
-    ? Math.min(...resolvedSpecs.map((s) => s.contextLength || DEFAULT_CONTEXT_LENGTH))
+  // Dynamically advertise the configuration of the chain member currently
+  // serving this route — never a chain-wide floor or average. When a 1M model
+  // (e.g. HY4 free or GLM 5.4) is serving, calling tools receive its real
+  // context window and output budget so compaction and token accounting work
+  // as intended; when failover moves to another member, the advertisement
+  // follows immediately.
+  const current = resolveCurrentFallbackTarget(model);
+  const servingSpec = current.spec;
+  const servingContext = servingSpec?.contextLength && servingSpec.contextLength > 0
+    ? servingSpec.contextLength
     : DEFAULT_CONTEXT_LENGTH;
-  const floorOutput = resolvedSpecs.length > 0
-    ? Math.min(...resolvedSpecs.map((s) => s.outputTokens || DEFAULT_OUTPUT_TOKENS))
+  const servingOutput = servingSpec?.outputTokens && servingSpec.outputTokens > 0
+    ? servingSpec.outputTokens
     : DEFAULT_OUTPUT_TOKENS;
+  const servingSummary = buildFallbackServingSummary(current);
+
   const anyImages = resolvedSpecs.some((s) => s.supportsImages);
   const anyTools = resolvedSpecs.some((s) => s.supportsTools);
   const anyCache = resolvedSpecs.some((s) => s.supportsCache);
@@ -4270,14 +4599,21 @@ function fallbackModelPresentation(model: FallbackModel): ProviderModel {
 
   const routeId = normalizeFallbackRouteId(model.id);
   const presentedId = fallbackPresentedModelId(routeId);
+  const servingVariant = servingSpec
+    ? (servingSpec.variant ?? inferModelVariant(servingSpec.model, servingSpec.endpoints))
+    : undefined;
 
   return {
     id: presentedId,
     provider: FALLBACK_PROVIDER_NAME,
     model: routeId,
     display: `${presentedId}: ${model.models.join(' -> ')}`,
-    contextLength: floorContext > 0 ? floorContext : DEFAULT_CONTEXT_LENGTH,
-    outputTokens: floorOutput > 0 ? floorOutput : DEFAULT_OUTPUT_TOKENS,
+    ...(servingSpec?.upstreamName ? { upstreamName: servingSpec.upstreamName } : {}),
+    ...(servingVariant ? { variant: servingVariant } : {}),
+    ...(servingSpec?.pricingPer1M ? { pricingPer1M: servingSpec.pricingPer1M } : {}),
+    ...(servingSummary ? { servingModel: servingSummary } : {}),
+    contextLength: servingContext,
+    outputTokens: servingOutput,
     supportsTools: resolvedSpecs.length > 0 ? anyTools : true,
     supportsImages: anyImages,
     supportsCache: anyCache,
@@ -4381,6 +4717,19 @@ function ollamaTag(model: ProviderModel) {
     digest: syntheticModelDigest(model.id),
     context_length: model.contextLength,
     max_output_tokens: modelMaxOutputTokens(model),
+    ...(model.servingModel
+      ? {
+          serving_model: {
+            id: model.servingModel.id,
+            provider: model.servingModel.provider,
+            model: model.servingModel.model,
+            context_length: model.servingModel.context_length,
+            max_output_tokens: model.servingModel.max_output_tokens,
+            source: model.servingModel.source,
+            ...(model.servingModel.served_at ? { served_at: model.servingModel.served_at } : {})
+          }
+        }
+      : {}),
     details: modelDetails(model),
     capabilities: modelCapabilities(model)
   };
@@ -4664,14 +5013,20 @@ function fallbackChainInfo(model: ProviderModel) {
   if (model.provider !== FALLBACK_PROVIDER_NAME) return null;
   const route = findFallbackModel(model.model);
   if (!route) return null;
+  const routeId = normalizeFallbackRouteId(route.id);
+  const servingId = model.servingModel?.id || null;
   const disabled = new Set(Array.isArray(route.disabledModels) ? route.disabledModels : []);
   const members = (Array.isArray(route.models) ? route.models : []).map((modelId, index) => {
-    const info = findCatalogModel(modelId) || findProviderModel(modelId);
+    const info = findProviderModel(modelId) || findCatalogModel(modelId);
     const availability = candidateAvailability(modelId);
+    const verdict = healthRegistry.mayAttempt(routeId, modelId);
     return {
       order: index + 1,
       id: modelId,
       enabled: !disabled.has(modelId),
+      serving: Boolean(servingId && modelId === servingId),
+      quarantined: !verdict.allowed,
+      ...(!verdict.allowed ? { quarantine_until: new Date(verdict.until).toISOString(), quarantine_reason: verdict.errorType } : {}),
       known: Boolean(info),
       provider: info?.provider || availability?.provider || null,
       context_length: info?.contextLength ?? null,
@@ -4683,6 +5038,7 @@ function fallbackChainInfo(model: ProviderModel) {
   });
   return {
     route_id: route.id,
+    serving: model.servingModel ?? null,
     members,
     display: `${fallbackPresentedModelId(route)}: ${route.models.join(' -> ')}`
   };
@@ -4691,6 +5047,9 @@ function fallbackChainInfo(model: ProviderModel) {
 function ollamaShowPayload(model: ProviderModel) {
   const chain = fallbackChainInfo(model);
   const effortLevels = reasoningEffortLevels(model);
+  const defaultReasoningLevel = model.provider === FALLBACK_PROVIDER_NAME
+    ? (model.servingModel?.defaultReasoningLevel || 'medium')
+    : resolveReasoningPolicy(model.provider, model.model).defaultLevel;
   return {
     license: '',
     modelfile: `FROM ${model.id}`,
@@ -4710,6 +5069,14 @@ function ollamaShowPayload(model: ProviderModel) {
       max_output_tokens: modelMaxOutputTokens(model),
       supports_tools: model.supportsTools,
       supports_vision: model.supportsImages,
+      ...(model.servingModel
+        ? {
+            'local-router.serving_model': model.servingModel.id,
+            'local-router.serving_provider': model.servingModel.provider,
+            'local-router.serving_upstream_model': model.servingModel.model,
+            'local-router.serving_source': model.servingModel.source
+          }
+        : {}),
       ...(chain ? { 'local-router.chain': chain.members.map((member) => member.id).join(' -> ') } : {})
     },
     ...(chain ? { local_router_chain: chain } : {}),
@@ -4722,7 +5089,7 @@ function ollamaShowPayload(model: ProviderModel) {
     ...(effortLevels.length > 0
       ? {
           reasoning_efforts: effortLevels,
-          thought_process: { supported_levels: effortLevels, default_level: resolveReasoningPolicy(model.provider, model.model).defaultLevel }
+          thought_process: { supported_levels: effortLevels, default_level: defaultReasoningLevel }
         }
       : {}),
     modified_at: new Date().toISOString()
@@ -5810,6 +6177,7 @@ function clearProviderKeyForProvider(providerName: string): void {
   // Namespaced copy only — the operator's plainly-named ambient variable for
   // other tools is never touched.
   delete process.env[localRouterEnvVarName(envVar)];
+  clearFallbackServingState();
 }
 
 export type PqcPersistResult = { ok: boolean; persisted: number; error?: string };
@@ -6114,6 +6482,7 @@ const configApiDeps = {
   fallbackModelPresentation,
   fallbackPresentedModelId,
   findFallbackModel,
+  findPresentedModel,
   findProviderModel,
   findCatalogModel,
   modelStore,
@@ -8216,7 +8585,7 @@ async function runCopilotAutoBridge(
     console.log(`[copilot-auto] bridge served ${content.length} chars in ${Date.now() - requestStartedAt}ms`);
     return {
       ok: true,
-      value: { providerName: 'github-copilot', actualModel: 'auto', requestBody: body, response }
+      value: { providerName: 'github-copilot', actualModel: 'auto', servedModelId: targetModelName, requestBody: body, response }
     };
   } catch (error: any) {
     const message = error?.killed
@@ -8351,7 +8720,7 @@ async function proxyModelAttempt(
       console.log(`[cli-auto] ${label} bridge served ${bridge.elapsedMs}ms`);
       return {
         ok: true,
-        value: { providerName: target.providerName, actualModel: 'auto', requestBody: body, response }
+        value: { providerName: target.providerName, actualModel: 'auto', servedModelId: targetModelName, requestBody: body, response }
       };
     }
     console.warn(`[cli-auto] ${label} bridge failed: ${bridge.errorMessage || 'unknown'}`);
@@ -8607,6 +8976,7 @@ async function proxyModelAttempt(
       value: {
         providerName: target.providerName,
         actualModel: target.actualModel,
+        servedModelId: targetModel?.id || target.presentedModel || targetModelName,
         requestBody: finalBody,
         outboundBody,
         response: effectiveResponse,
@@ -8662,6 +9032,27 @@ function createStreamErrorObserver(
   });
 }
 
+function attachServingResponseHeaders(res: Response, success: AttemptSuccess): void {
+  if (!res || (res as any).headersSent || typeof res.setHeader !== 'function') return;
+  const spec = (success.servedModelId
+    ? (findProviderModel(success.servedModelId) || findCatalogModel(success.servedModelId))
+    : undefined)
+    || activeProviderModelList().find((m) => m.provider === success.providerName && m.model === success.actualModel)
+    || allCatalogModels().find((m) => m.provider === success.providerName && m.model === success.actualModel);
+  const servedId = spec?.id || success.servedModelId || `${success.providerName}/${success.actualModel}`;
+  const contextLength = spec?.contextLength && spec.contextLength > 0 ? spec.contextLength : DEFAULT_CONTEXT_LENGTH;
+  const maxOutputTokens = spec ? modelMaxOutputTokens(spec) : DEFAULT_OUTPUT_TOKENS;
+  try {
+    res.setHeader('x-local-router-provider', success.providerName);
+    res.setHeader('x-local-router-model', success.actualModel);
+    res.setHeader('x-local-router-served-model', servedId);
+    res.setHeader('x-local-router-context-length', String(contextLength));
+    res.setHeader('x-local-router-max-output-tokens', String(maxOutputTokens));
+  } catch {
+    // Non-standard fake response objects in translators may omit header storage.
+  }
+}
+
 async function sendSuccessfulProxyResponse(
   res: Response,
   model: string,
@@ -8673,6 +9064,7 @@ async function sendSuccessfulProxyResponse(
   logTracker?: LogEntryTracker
 ) {
   const fetchResponse = success.response;
+  attachServingResponseHeaders(res, success);
 
   if (stream) {
     if (outputFormat.startsWith('ollama')) {
@@ -9287,6 +9679,14 @@ async function handleEmbeddingRequest(req: Request, res: Response) {
     );
     if (result.ok) {
       recordStageOutcome(fallbackRoute ? fallbackRoute.id : null, stage.model, 'answered');
+      if (fallbackRoute) {
+        recordFallbackServingModel(
+          fallbackRoute.id,
+          stage.model,
+          result.value.providerName,
+          result.value.actualModel
+        );
+      }
       trajectory.addStage({
         stage: 'stage' in stage ? String(stage.stage) : 'direct',
         targetModel: stage.model,
@@ -9825,6 +10225,12 @@ async function executeFallbackRoute(
 
       if (result.ok) {
         recordStageOutcome(fallbackRoute.id, stage.model, 'answered');
+        recordFallbackServingModel(
+          fallbackRoute.id,
+          stage.model,
+          result.value.providerName,
+          result.value.actualModel
+        );
         if (logTracker) {
           logTracker.onSuccess(result.value.providerName, result.value.actualModel, result.value.response.status);
         }
@@ -9959,6 +10365,12 @@ async function executeFallbackRoute(
 
     if (result.ok) {
       recordStageOutcome(fallbackRoute.id, member.model, 'answered');
+      recordFallbackServingModel(
+        fallbackRoute.id,
+        member.model,
+        result.value.providerName,
+        result.value.actualModel
+      );
       if (logTracker) {
         logTracker.onSuccess(result.value.providerName, result.value.actualModel, result.value.response.status);
       }
@@ -10973,7 +11385,11 @@ app.post(['/v1/messages', '/messages'], async (req: Request, res: Response) => {
     // Translator fake: bytes written here feed the OpenAI→Anthropic translator,
     // not the client socket. Keepalive must target the real res only.
     markNonTerminal(fakeRes);
-    fakeRes.setHeader = () => {};
+    fakeRes.setHeader = (name: string, value: string | number | readonly string[]) => {
+      if (typeof name === 'string' && name.toLowerCase().startsWith('x-local-router-') && !res.headersSent) {
+        res.setHeader(name, value as any);
+      }
+    };
     fakeRes.status = (code: number) => {
       fakeRes.statusCode = code;
       return fakeRes;
@@ -11005,7 +11421,11 @@ app.post(['/v1/messages', '/messages'], async (req: Request, res: Response) => {
   } else {
     const fakeRes: any = {
       statusCode: 200,
-      setHeader: () => {},
+      setHeader: (name: string, value: string | number | readonly string[]) => {
+        if (typeof name === 'string' && name.toLowerCase().startsWith('x-local-router-') && !res.headersSent) {
+          res.setHeader(name, value as any);
+        }
+      },
       status: (code: number) => {
         fakeRes.statusCode = code;
         return fakeRes;
@@ -11393,6 +11813,37 @@ app.get(['/v1/models', '/models'], async (req: Request, res: Response) => {
   });
 });
 
+// Single-model OpenAI retrieval (`GET /v1/models/local-router/fallback-models`,
+// `GET /v1/models/<id>`). Lets tools refresh the currently serving model's live
+// context/output configuration without scanning the full catalog list.
+app.get(/^\/(?:v1\/)?models\/(.+)$/, (req: Request, res: Response) => {
+  const raw = String(req.params[0] || '');
+  let modelName = '';
+  try {
+    modelName = decodeURIComponent(raw).trim();
+  } catch {
+    return res.status(400).json({
+      error: { message: 'Malformed model identifier.', type: 'invalid_request_error', code: 'invalid_model_id' }
+    });
+  }
+  if (!modelName || modelName.length > 256 || /[\x00-\x1f\x7f]/.test(modelName)) {
+    return res.status(400).json({
+      error: { message: 'Invalid model identifier.', type: 'invalid_request_error', code: 'invalid_model_id' }
+    });
+  }
+  const model = findPresentedModel(modelName);
+  if (!model) {
+    return res.status(404).json({
+      error: {
+        message: `The model '${modelName}' does not exist`,
+        type: 'invalid_request_error',
+        code: 'model_not_found'
+      }
+    });
+  }
+  return res.json(openAIModelEntry(model));
+});
+
 // ==========================================
 // Ollama API Emulation Layer
 // ==========================================
@@ -11605,33 +12056,55 @@ function seedRegistryBaselines(): void {
  * knowledge now corrects defaults at boot; provider-specific live values are
  * never overwritten.
  */
-function reconcileRegistryMetadata(): number {
+function reconcileRegistryMetadata(options?: { persist?: boolean }): number {
   try {
-    let changed = 0;
+    if (endpointModelsCache.length === 0) return 0;
+    const registryByProvider: Record<string, Array<{
+      model: string;
+      contextLength?: number;
+      outputTokens?: number;
+      supportsImages?: boolean;
+      supportsReasoning?: boolean;
+    }>> = {};
     for (const provider of Object.keys(PROVIDER_MODEL_REGISTRY)) {
-      const cached = endpointModelsCache.filter((model) => model.provider === provider);
-      if (cached.length === 0) continue;
-      const registryRows = (PROVIDER_MODEL_REGISTRY[provider] || []).map((entry) => ({
+      registryByProvider[provider] = (PROVIDER_MODEL_REGISTRY[provider] || []).map((entry) => ({
         model: entry.id,
         contextLength: entry.contextLength,
-        outputTokens: entry.outputTokens
+        outputTokens: entry.outputTokens,
+        supportsImages: entry.supportsImages,
+        supportsReasoning: entry.supportsReasoning
       }));
-      const result = reconcileModelMetadata({
-        models: cached,
-        registryRows,
-        defaultContextLength: DEFAULT_CONTEXT_LENGTH,
-        defaultOutputTokens: DEFAULT_OUTPUT_TOKENS
-      });
-      if (result.changed > 0) {
-        mergeProviderEndpointModels(provider, result.models);
-        changed += result.changed;
+    }
+
+    const result = reconcileCrossProviderMetadata({
+      models: endpointModelsCache,
+      registryByProvider,
+      defaultContextLength: DEFAULT_CONTEXT_LENGTH,
+      defaultOutputTokens: DEFAULT_OUTPUT_TOKENS
+    });
+
+    if (result.changed > 0) {
+      const grouped = new Map<string, ProviderModel[]>();
+      const changedProviders = new Set<string>();
+      for (let i = 0; i < result.models.length; i += 1) {
+        const nextModel = result.models[i];
+        const prevModel = endpointModelsCache[i];
+        const list = grouped.get(nextModel.provider) || [];
+        list.push(nextModel);
+        grouped.set(nextModel.provider, list);
+        if (nextModel !== prevModel) {
+          changedProviders.add(nextModel.provider);
+        }
       }
+      for (const provider of changedProviders) {
+        mergeProviderEndpointModels(provider, grouped.get(provider) || []);
+      }
+      if (options?.persist !== false) {
+        persistEndpointModelsCache();
+      }
+      console.log(`[catalog] Reconciled ${result.changed} cached model(s) with curated and cross-provider limits.`);
     }
-    if (changed > 0) {
-      persistEndpointModelsCache();
-      console.log(`[catalog] Reconciled ${changed} cached model(s) with curated registry limits.`);
-    }
-    return changed;
+    return result.changed;
   } catch (error: any) {
     console.error('[catalog] Registry metadata reconcile failed:', sanitizeDiagnosticText(String(error?.message || error)));
     return 0;

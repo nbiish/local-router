@@ -9,6 +9,7 @@ import {
   pickBaselineModel,
   readContextHint,
   readOutputHint,
+  reconcileCrossProviderMetadata,
   reconcileModelMetadata
 } from '../build/model-metadata.js';
 import { PROVIDER_MODEL_REGISTRY } from '../build/provider-model-registries.js';
@@ -127,6 +128,59 @@ test('registry carries correct context windows for the reported models', () => {
     assert.equal(row.outputTokens, 131072, `${id} output`);
     assert.equal(row.supportsImages, true, `${id} is multimodal`);
   }
+
+  const opencodeZen = PROVIDER_MODEL_REGISTRY['opencode-zen'];
+  const hy4Free = opencodeZen.find((entry) => entry.id === 'hy4-flash-free');
+  assert.ok(hy4Free, 'opencode-zen/hy4-flash-free must be registered');
+  assert.equal(hy4Free.contextLength, 1048576, 'hy4-flash-free context');
+  assert.equal(hy4Free.outputTokens, 65536, 'hy4-flash-free output');
+
+  const ds41Free = opencodeZen.find((entry) => entry.id === 'deepseek-v4.1-flash-free');
+  assert.ok(ds41Free, 'opencode-zen/deepseek-v4.1-flash-free must be registered');
+  assert.equal(ds41Free.contextLength, 1048576, 'deepseek-v4.1-flash-free context');
+  assert.equal(ds41Free.outputTokens, 384000, 'deepseek-v4.1-flash-free output');
+});
+
+test('reconcileCrossProviderMetadata fills default-stuck limits across providers without overwriting real limits', () => {
+  const result = reconcileCrossProviderMetadata({
+    models: [
+      { provider: 'opencode-zen', model: 'hy4-flash-free', contextLength: 64000, outputTokens: 4096 },
+      { provider: 'opencode-zen', model: 'muse-ember-1.1-free', contextLength: 64000, outputTokens: 4096 },
+      { provider: 'zenmux', model: 'z-ai/glm-5.3-free', contextLength: 1000000, outputTokens: 0 },
+      { provider: 'zenmux', model: 'z-ai/glm-5.3', contextLength: 1000000, outputTokens: 128000 },
+      { provider: 'openrouter', model: 'meta/muse-ember-1.1', contextLength: 1048576, outputTokens: 524288 },
+      { provider: 'opencode-zen', model: 'deepseek-v4-flash-free', contextLength: 64000, outputTokens: 4096 },
+      { provider: 'custom-gw', model: 'meta/muse-ember-1.1', contextLength: 200000, outputTokens: 32000 }
+    ],
+    registryByProvider: {
+      'opencode-zen': [
+        { model: 'hy4-flash-free', contextLength: 1048576, outputTokens: 65536 },
+        { model: 'deepseek-v4-flash-free', contextLength: 200000, outputTokens: 128000 }
+      ],
+      'openrouter': [
+        { model: 'deepseek/deepseek-v4-flash', contextLength: 1000000, outputTokens: 384000 }
+      ]
+    },
+    defaultContextLength: 64000,
+    defaultOutputTokens: 4096
+  });
+
+  assert.equal(result.changed, 4);
+  // 1. Same-provider registry fills opencode-zen/hy4-flash-free
+  assert.equal(result.models[0].contextLength, 1048576);
+  assert.equal(result.models[0].outputTokens, 65536);
+  // 2. Cross-provider live sibling fills opencode-zen/muse-ember-1.1-free
+  assert.equal(result.models[1].contextLength, 1048576);
+  assert.equal(result.models[1].outputTokens, 524288);
+  // 3. Same-provider sibling fills missing output (0) on zenmux/z-ai/glm-5.3-free while keeping 1000000 ctx
+  assert.equal(result.models[2].contextLength, 1000000);
+  assert.equal(result.models[2].outputTokens, 128000);
+  // 4. Same-provider registry takes precedence over cross-provider registry for opencode-zen/deepseek-v4-flash-free
+  assert.equal(result.models[5].contextLength, 200000);
+  assert.equal(result.models[5].outputTokens, 128000);
+  // 5. Genuine provider-specific limits are never overwritten
+  assert.equal(result.models[6].contextLength, 200000);
+  assert.equal(result.models[6].outputTokens, 32000);
 });
 
 test('model-specs.json documents the corrected context windows', () => {

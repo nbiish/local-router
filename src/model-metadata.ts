@@ -217,6 +217,237 @@ export function reconcileModelMetadata<T extends {
   return { models: next, changed };
 }
 
+/**
+ * Authoritative provider preference order when reconciling missing/default
+ * context or output limits across providers serving the same model family.
+ * Providers that publish explicit metadata (OpenRouter, ZenMux, Nous Portal,
+ * first-party APIs) take precedence over opaque gateways.
+ */
+export const PREFERRED_METADATA_PROVIDERS: readonly string[] = [
+  'openrouter',
+  'zenmux',
+  'nous-portal',
+  'deepseek',
+  'zai',
+  'nebius',
+  'xiaomi-mimo',
+  'kilo',
+  'cline',
+  'commandcode',
+  'wafer-serverless'
+];
+
+const MAX_VALID_TOKEN_LIMIT = 100_000_000;
+
+function validPositiveTokenLimit(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  const rounded = Math.trunc(value);
+  return rounded > 0 && rounded <= MAX_VALID_TOKEN_LIMIT ? rounded : undefined;
+}
+
+function matchingAliasRows<T extends { model: string }>(rows: readonly T[], modelId: string): T[] {
+  const exact: T[] = [];
+  const alias: T[] = [];
+  const wanted = aliasKeys(modelId);
+  const wantedSet = new Set(wanted);
+  for (const row of rows) {
+    if (row.model === modelId) {
+      exact.push(row);
+      continue;
+    }
+    if (wantedSet.size > 0 && aliasKeys(row.model).some((key) => wantedSet.has(key))) {
+      alias.push(row);
+    }
+  }
+  return [...exact, ...alias];
+}
+
+function providerSortRank(provider: string): number {
+  const idx = PREFERRED_METADATA_PROVIDERS.indexOf(provider);
+  return idx >= 0 ? idx : PREFERRED_METADATA_PROVIDERS.length;
+}
+
+/**
+ * Fill default/missing context and output limits across the cached catalog.
+ *
+ * Precedence per field (contextLength / outputTokens independently):
+ *   1. Same-provider curated registry row (`registryByProvider[model.provider]`)
+ *   2. Same-provider live-cached non-default alias siblings (e.g. `z-ai/glm-5.3-free` <- `z-ai/glm-5.3`)
+ *   3. Cross-provider curated registry rows (`registryByProvider[*]`)
+ *   4. Cross-provider live-cached non-default alias siblings (ordered by `PREFERRED_METADATA_PROVIDERS`)
+ *
+ * Invariants:
+ *   - Only replaces missing (`<= 0`) or shared-default (`defaultContextLength` / `defaultOutputTokens`)
+ *     fields; genuine provider-published limits are never overwritten.
+ *   - Never copies URLs, endpoints, pricing, provider slugs, or upstream model IDs across providers.
+ */
+export function reconcileCrossProviderMetadata<T extends {
+  provider: string;
+  model: string;
+  contextLength?: number;
+  outputTokens?: number;
+  supportsImages?: boolean;
+  supportsReasoning?: boolean;
+}>(options: {
+  models: readonly T[];
+  registryByProvider: Readonly<Record<string, ReadonlyArray<{
+    model: string;
+    contextLength?: number;
+    outputTokens?: number;
+    supportsImages?: boolean;
+    supportsReasoning?: boolean;
+  }>>>;
+  defaultContextLength: number;
+  defaultOutputTokens: number;
+}): { models: T[]; changed: number } {
+  const { models, registryByProvider, defaultContextLength, defaultOutputTokens } = options;
+
+  const isNonDefaultContext = (v: unknown): number | undefined => {
+    const n = validPositiveTokenLimit(v);
+    return n !== undefined && n !== defaultContextLength ? n : undefined;
+  };
+  const isNonDefaultOutput = (v: unknown): number | undefined => {
+    const n = validPositiveTokenLimit(v);
+    return n !== undefined && n !== defaultOutputTokens ? n : undefined;
+  };
+
+  // Pre-group live cached models by provider and build deterministically ordered cross-provider pools.
+  const cachedByProvider = new Map<string, T[]>();
+  for (const model of models) {
+    const list = cachedByProvider.get(model.provider) || [];
+    list.push(model);
+    cachedByProvider.set(model.provider, list);
+  }
+
+  const orderedRegistryProviders = Object.keys(registryByProvider).sort((a, b) => {
+    const diff = providerSortRank(a) - providerSortRank(b);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
+  const orderedCachedProviders = Array.from(cachedByProvider.keys()).sort((a, b) => {
+    const diff = providerSortRank(a) - providerSortRank(b);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
+
+  const allRegistryRows: Array<{ provider: string; model: string; contextLength?: number; outputTokens?: number }> = [];
+  for (const provider of orderedRegistryProviders) {
+    for (const row of registryByProvider[provider] || []) {
+      allRegistryRows.push({ provider, ...row });
+    }
+  }
+  const allCachedRows: T[] = [];
+  for (const provider of orderedCachedProviders) {
+    for (const row of cachedByProvider.get(provider) || []) {
+      allCachedRows.push(row);
+    }
+  }
+
+  let changed = 0;
+  const next = models.map((model) => {
+    const contextIsDefault = !model.contextLength || model.contextLength <= 0 || model.contextLength === defaultContextLength;
+    const outputIsDefault = !model.outputTokens || model.outputTokens <= 0 || model.outputTokens === defaultOutputTokens;
+
+    let resolvedContext: number | undefined;
+    let resolvedOutput: number | undefined;
+    let sameProviderPinnedContext = false;
+    let sameProviderPinnedOutput = false;
+    let upgradeImages = false;
+    let upgradeReasoning = false;
+
+    // 1. Same-provider curated registry (limits + factual capability upgrades)
+    const sameRegMatches = matchingAliasRows(registryByProvider[model.provider] || [], model.model);
+    for (const row of sameRegMatches) {
+      const ctx = validPositiveTokenLimit(row.contextLength);
+      if (ctx !== undefined && !sameProviderPinnedContext) {
+        sameProviderPinnedContext = true;
+        if (contextIsDefault) resolvedContext = ctx;
+      }
+      const out = validPositiveTokenLimit(row.outputTokens);
+      if (out !== undefined && !sameProviderPinnedOutput) {
+        sameProviderPinnedOutput = true;
+        if (outputIsDefault) resolvedOutput = out;
+      }
+      if (row.supportsImages === true && model.supportsImages === false) {
+        upgradeImages = true;
+      }
+      if (row.supportsReasoning === true && model.supportsReasoning === false) {
+        upgradeReasoning = true;
+      }
+    }
+
+    if (!contextIsDefault && !outputIsDefault && !upgradeImages && !upgradeReasoning) return model;
+
+    // 2. Same-provider non-default cached siblings
+    if ((contextIsDefault && resolvedContext === undefined && !sameProviderPinnedContext)
+      || (outputIsDefault && resolvedOutput === undefined && !sameProviderPinnedOutput)) {
+      const sameCacheMatches = matchingAliasRows(
+        (cachedByProvider.get(model.provider) || []).filter((candidate) => candidate.model !== model.model),
+        model.model
+      );
+      for (const row of sameCacheMatches) {
+        if (contextIsDefault && resolvedContext === undefined && !sameProviderPinnedContext) {
+          resolvedContext = isNonDefaultContext(row.contextLength);
+        }
+        if (outputIsDefault && resolvedOutput === undefined && !sameProviderPinnedOutput) {
+          resolvedOutput = isNonDefaultOutput(row.outputTokens);
+        }
+      }
+    }
+
+    // 3. Cross-provider curated registry
+    if ((contextIsDefault && resolvedContext === undefined && !sameProviderPinnedContext)
+      || (outputIsDefault && resolvedOutput === undefined && !sameProviderPinnedOutput)) {
+      const crossRegMatches = matchingAliasRows(
+        allRegistryRows.filter((row) => row.provider !== model.provider),
+        model.model
+      );
+      for (const row of crossRegMatches) {
+        if (contextIsDefault && resolvedContext === undefined && !sameProviderPinnedContext) {
+          resolvedContext = isNonDefaultContext(row.contextLength);
+        }
+        if (outputIsDefault && resolvedOutput === undefined && !sameProviderPinnedOutput) {
+          resolvedOutput = isNonDefaultOutput(row.outputTokens);
+        }
+      }
+    }
+
+    // 4. Cross-provider non-default cached siblings
+    if ((contextIsDefault && resolvedContext === undefined && !sameProviderPinnedContext)
+      || (outputIsDefault && resolvedOutput === undefined && !sameProviderPinnedOutput)) {
+      const crossCacheMatches = matchingAliasRows(
+        allCachedRows.filter((row) => row.provider !== model.provider),
+        model.model
+      );
+      for (const row of crossCacheMatches) {
+        if (contextIsDefault && resolvedContext === undefined && !sameProviderPinnedContext) {
+          resolvedContext = isNonDefaultContext(row.contextLength);
+        }
+        if (outputIsDefault && resolvedOutput === undefined && !sameProviderPinnedOutput) {
+          resolvedOutput = isNonDefaultOutput(row.outputTokens);
+        }
+      }
+    }
+
+    const patch: Partial<T> = {};
+    if (contextIsDefault && resolvedContext !== undefined && resolvedContext !== model.contextLength) {
+      (patch as Record<string, unknown>).contextLength = resolvedContext;
+    }
+    if (outputIsDefault && resolvedOutput !== undefined && resolvedOutput !== model.outputTokens) {
+      (patch as Record<string, unknown>).outputTokens = resolvedOutput;
+    }
+    if (upgradeImages) {
+      (patch as Record<string, unknown>).supportsImages = true;
+    }
+    if (upgradeReasoning) {
+      (patch as Record<string, unknown>).supportsReasoning = true;
+    }
+    if (Object.keys(patch).length === 0) return model;
+    changed += 1;
+    return { ...model, ...patch };
+  });
+
+  return { models: next, changed };
+}
+
 export type ModelVariantKind =
   | 'confidential-tee'
   | 'batch'
