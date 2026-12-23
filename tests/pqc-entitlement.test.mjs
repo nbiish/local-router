@@ -596,3 +596,72 @@ test('orchestrated account lrk_ key generate/revoke auto-refreshes ML-DSA-65 lea
     ]);
   });
 });
+
+test('controlPlaneFetch retries transient fetch failed errors and surfaces underlying cause/TLS hints', async () => {
+  let attempts = 0;
+  const okRes = await pqcEnt.controlPlaneFetch(
+    'https://local-router.com/api/v1/devices/lease',
+    { method: 'POST', headers: { authorization: 'Bearer secret-must-not-leak' }, body: '{}' },
+    {
+      retryDelayMs: 5,
+      fetchImpl: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect timeout'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+    }
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(attempts, 2);
+
+  await assert.rejects(
+    () => pqcEnt.controlPlaneFetch(
+      'https://local-router.com/api/v1/devices/lease',
+      { method: 'POST', headers: { authorization: 'Bearer secret-must-not-leak' }, body: '{}' },
+      {
+        retryDelayMs: 5,
+        fetchImpl: async () => {
+          throw new TypeError('fetch failed', {
+            cause: Object.assign(new Error('unable to verify the first certificate'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' })
+          });
+        }
+      }
+    ),
+    (err) => {
+      assert.match(err.message, /https:\/\/local-router\.com\/api\/v1\/devices\/lease/);
+      assert.match(err.message, /UNABLE_TO_VERIFY_LEAF_SIGNATURE/);
+      assert.match(err.message, /NODE_USE_SYSTEM_CA=1/);
+      assert.equal(err.message.includes('secret-must-not-leak'), false);
+      assert.equal(err.code, 'UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+      return true;
+    }
+  );
+
+  // Real-socket IPv4 fallback works cleanly against a loopback HTTP test server
+  // when a synthetic fetch failure occurs without mocking away global fetch.
+  const http = require('node:http');
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ipv4: true }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const prevFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => {
+      throw new TypeError('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) });
+    };
+    const res = await pqcEnt.controlPlaneFetch(`http://127.0.0.1:${addr.port}/api/v1/devices/lease`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}'
+    }, { retryDelayMs: 5 });
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { ipv4: true });
+  } finally {
+    globalThis.fetch = prevFetch;
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
