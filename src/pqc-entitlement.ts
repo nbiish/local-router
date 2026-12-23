@@ -20,6 +20,8 @@
  */
 
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -458,6 +460,168 @@ export function controlPlaneBaseUrl(override?: string | null): string {
   return parsed.origin;
 }
 
+const TRANSIENT_HTTP_STATUSES = new Set([500, 502, 503, 504]);
+const TLS_ERROR_CODE_RE = /(?:UNABLE_TO_VERIFY|SELF_SIGNED|CERT_|ERR_TLS_|ERR_CERT_|DEPTH_ZERO_SELF_SIGNED)/i;
+const TRANSIENT_NET_CODE_RE = /(?:UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ECONNREFUSED|ENOTFOUND|EPIPE)/i;
+
+function extractFetchErrorDetails(err: unknown): {
+  code: string;
+  message: string;
+  isTls: boolean;
+  isTransient: boolean;
+} {
+  let code = '';
+  let message = '';
+  let cursor: any = err;
+  for (let depth = 0; depth < 4 && cursor; depth += 1) {
+    if (!code && typeof cursor.code === 'string' && cursor.code.trim()) {
+      code = cursor.code.trim();
+    }
+    if (typeof cursor.message === 'string' && cursor.message.trim() && cursor.message.trim() !== 'fetch failed') {
+      message = cursor.message.trim();
+    }
+    if (Array.isArray(cursor.errors) && cursor.errors.length > 0 && !cursor.cause) {
+      cursor = cursor.errors[0];
+    } else {
+      cursor = cursor.cause;
+    }
+  }
+  const fallbackMsg = err instanceof Error ? err.message : String(err || 'network error');
+  const finalMsg = message || fallbackMsg;
+  const combined = `${code} ${finalMsg}`;
+  const isTls = TLS_ERROR_CODE_RE.test(combined);
+  const isTransient = !isTls && (TRANSIENT_NET_CODE_RE.test(combined) || /fetch failed/i.test(fallbackMsg));
+  return { code, message: finalMsg, isTls, isTransient };
+}
+
+function nodeRequestIpv4(urlStr: string, init: RequestInit, timeoutMs = 15_000): Promise<Response> {
+  return new Promise<Response>((resolve, reject) => {
+    const parsed = new URL(urlStr);
+    const transport = parsed.protocol === 'http:' ? http : https;
+    const headers: Record<string, string> = {};
+    if (init.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers[key] = value;
+      });
+    }
+    const bodyText = typeof init.body === 'string' ? init.body : undefined;
+    if (bodyText !== undefined && !headers['content-length']) {
+      headers['content-length'] = String(Buffer.byteLength(bodyText, 'utf8'));
+    }
+    const req = transport.request(
+      parsed,
+      {
+        method: init.method || 'GET',
+        headers,
+        family: 4,
+        timeout: timeoutMs,
+        ...(parsed.protocol === 'https:' ? { rejectUnauthorized: true } : {})
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)));
+        res.on('end', () => {
+          const outHeaders = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (typeof v === 'string') outHeaders.set(k, v);
+            else if (Array.isArray(v)) outHeaders.set(k, v.join(', '));
+          }
+          resolve(new Response(Buffer.concat(chunks), { status: res.statusCode || 502, headers: outHeaders }));
+        });
+      }
+    );
+    req.on('timeout', () => {
+      const timeoutErr = new Error('IPv4 fallback request timed out') as Error & { code?: string };
+      timeoutErr.code = 'ETIMEDOUT';
+      req.destroy(timeoutErr);
+    });
+    req.on('error', reject);
+    if (bodyText !== undefined) req.write(bodyText);
+    req.end();
+  });
+}
+
+function formatControlPlaneNetworkError(urlStr: string, err: unknown): Error & { status?: number; code?: string } {
+  const details = extractFetchErrorDetails(err);
+  let target = urlStr;
+  try {
+    const u = new URL(urlStr);
+    target = `${u.origin}${u.pathname}`;
+  } catch { /* keep raw */ }
+  const codePart = details.code ? `${details.code} — ` : '';
+  const hint = details.isTls
+    ? ' (TLS certificate verification failed — check system clock, HTTPS-inspecting antivirus/proxy, or NODE_USE_SYSTEM_CA=1)'
+    : details.isTransient
+      ? ' (network/DNS/IPv6 error — check internet, firewall, VPN, or retry)'
+      : '';
+  const wrapped = new Error(`could not reach ${target}: ${codePart}${details.message}${hint}`) as Error & {
+    status?: number;
+    code?: string;
+  };
+  wrapped.status = 502;
+  if (details.code) wrapped.code = details.code;
+  else if (details.isTls) wrapped.code = 'tls_error';
+  else wrapped.code = 'network_error';
+  return wrapped;
+}
+
+/**
+ * Resilient control-plane fetch wrapper:
+ *   - Retries once on transient HTTP 500/502/503/504 or socket/DNS errors.
+ *   - When using the real global `fetch` (no custom `fetchImpl` mock), falls
+ *     back once to Node `https.request({ family: 4, rejectUnauthorized: true })`
+ *     to bypass flaky Windows/WSL IPv6/undici Happy Eyeballs drops.
+ *   - Never swallows `err.cause` (surfaces exact TLS/network error codes without
+ *     leaking any Authorization header or bearer secret).
+ */
+export async function controlPlaneFetch(
+  url: string,
+  init: RequestInit,
+  options: {
+    fetchImpl?: typeof fetch;
+    maxRetries?: number;
+    retryDelayMs?: number;
+    retryOn5xx?: boolean;
+    ipv4Fallback?: boolean;
+  } = {}
+): Promise<Response> {
+  const fetchFn = options.fetchImpl || fetch;
+  const maxRetries = options.maxRetries ?? 1;
+  const retryDelayMs = options.retryDelayMs ?? 1100;
+  const retryOn5xx = options.retryOn5xx !== false;
+  const canUseIpv4Fallback = !options.fetchImpl && options.ipv4Fallback !== false;
+
+  let attempt = 0;
+  let lastError: unknown = null;
+  for (;;) {
+    try {
+      const res = await fetchFn(url, init);
+      if (retryOn5xx && TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < maxRetries) {
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastError = err;
+      const details = extractFetchErrorDetails(err);
+      if (canUseIpv4Fallback && !details.isTls && details.isTransient) {
+        try {
+          return await nodeRequestIpv4(url, init);
+        } catch (ipv4Err) {
+          lastError = ipv4Err;
+        }
+      }
+      if (details.isTransient && attempt < maxRetries) {
+        attempt += 1;
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        continue;
+      }
+      throw formatControlPlaneNetworkError(url, lastError);
+    }
+  }
+}
+
 function defaultPlatformName(): 'macos' | 'windows' | 'linux' {
   if (process.platform === 'darwin') return 'macos';
   if (process.platform === 'win32') return 'windows';
@@ -727,23 +891,25 @@ export async function pairWithControlPlane(options: {
   const identity = ensureDevicePqcIdentity();
   const machineIdHash = getHardwareMachineIdHash();
   const derivedKeyHash = options.bridgeKeyHashOverride || bridgeKeyHash(deriveMachineBridgeAccessKey(identity).accessKey);
-  const fetchFn = options.fetchImpl || fetch;
-
-  const res = await fetchFn(`${baseUrl}/api/v1/devices/pair`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      pairingCode,
-      deviceId: identity.deviceId,
-      platform: defaultPlatformName(),
-      clientKind: options.clientKind || 'cli',
-      label: options.label || os.hostname().slice(0, 80),
-      mlKemPublicKey: identity.publicKeyB64,
-      appId: 'local-router',
-      machineIdHash,
-      bridgeKeyHash: derivedKeyHash
-    })
-  });
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/devices/pair`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        pairingCode,
+        deviceId: identity.deviceId,
+        platform: defaultPlatformName(),
+        clientKind: options.clientKind || 'cli',
+        label: options.label || os.hostname().slice(0, 80),
+        mlKemPublicKey: identity.publicKeyB64,
+        appId: 'local-router',
+        machineIdHash,
+        bridgeKeyHash: derivedKeyHash
+      })
+    },
+    { fetchImpl: options.fetchImpl, retryOn5xx: false }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok || !body.lease || !body.signatureB64 || !body.signingPublicKeyB64) {
     const err = new Error(String(body.error || `pairing failed (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
@@ -796,6 +962,8 @@ export async function refreshLeaseFromControlPlane(options: {
   bridgeActive?: boolean;
   bridgeKeyHash?: string;
   fetchImpl?: typeof fetch;
+  maxRetries?: number;
+  retryDelayMs?: number;
 } = {}): Promise<AccountLeaseStatus> {
   const persisted = loadPersistedAccountLease();
   if (!persisted) throw new Error('this Local Router instance is not paired yet');
@@ -807,23 +975,30 @@ export async function refreshLeaseFromControlPlane(options: {
   const currentKeyHash = options.bridgeKeyHash || bridgeKeyHash(deriveMachineBridgeAccessKey(identity).accessKey);
   const baseUrl = controlPlaneBaseUrl(persisted.controlPlaneUrl);
   const bearerSecret = unwrapSecretWithClientKey(identity.secretKeyB64, persisted.wrappedAccessSecret);
-  const fetchFn = options.fetchImpl || fetch;
 
-  const res = await fetchFn(`${baseUrl}/api/v1/devices/lease`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${bearerSecret}`
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/devices/lease`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${bearerSecret}`
+      },
+      body: JSON.stringify({
+        deviceId: identity.deviceId,
+        mlKemPublicKey: identity.publicKeyB64,
+        appId: 'local-router',
+        machineIdHash,
+        bridgeKeyHash: currentKeyHash,
+        ...(typeof options.bridgeActive === 'boolean' ? { bridgeActive: options.bridgeActive } : {})
+      })
     },
-    body: JSON.stringify({
-      deviceId: identity.deviceId,
-      mlKemPublicKey: identity.publicKeyB64,
-      appId: 'local-router',
-      machineIdHash,
-      bridgeKeyHash: currentKeyHash,
-      ...(typeof options.bridgeActive === 'boolean' ? { bridgeActive: options.bridgeActive } : {})
-    })
-  });
+    {
+      fetchImpl: options.fetchImpl,
+      ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+      ...(options.retryDelayMs !== undefined ? { retryDelayMs: options.retryDelayMs } : {})
+    }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok || !body.lease || !body.signatureB64 || !body.signingPublicKeyB64) {
     const err = new Error(String(body.error || `lease renewal failed (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
@@ -915,21 +1090,18 @@ export async function listAccountDevices(
   options: { fetchImpl?: typeof fetch; maxRetries?: number; retryDelayMs?: number } = {}
 ): Promise<RemoteDeviceListResult> {
   const { baseUrl, bearerSecret } = unwrapAccountBearer();
-  const fetchFn = options.fetchImpl || fetch;
-  const maxRetries = options.maxRetries ?? 1;
-  const retryDelayMs = options.retryDelayMs ?? 1100;
-  let res: Response;
-  let attempt = 0;
-  for (;;) {
-    res = await fetchFn(`${baseUrl}/api/v1/devices`, {
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/devices`,
+    {
       method: 'GET',
       headers: { authorization: `Bearer ${bearerSecret}` }
-    });
-    const transient = res.status === 500 || res.status === 502 || res.status === 503 || res.status === 504;
-    if (!transient || attempt >= maxRetries) break;
-    attempt += 1;
-    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-  }
+    },
+    {
+      fetchImpl: options.fetchImpl,
+      ...(options.maxRetries !== undefined ? { maxRetries: options.maxRetries } : {}),
+      ...(options.retryDelayMs !== undefined ? { retryDelayMs: options.retryDelayMs } : {})
+    }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
     const baseMsg = String(body.error || `failed to list tied devices (HTTP ${res.status})`);
@@ -962,15 +1134,18 @@ export async function renameAccountDevice(
     throw err;
   }
   const { baseUrl, bearerSecret } = unwrapAccountBearer();
-  const fetchFn = options.fetchImpl || fetch;
-  const res = await fetchFn(`${baseUrl}/api/v1/devices/${encodeURIComponent(cleanId)}`, {
-    method: 'PATCH',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${bearerSecret}`
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/devices/${encodeURIComponent(cleanId)}`,
+    {
+      method: 'PATCH',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${bearerSecret}`
+      },
+      body: JSON.stringify({ label })
     },
-    body: JSON.stringify({ label })
-  });
+    { fetchImpl: options.fetchImpl }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
     const err = new Error(String(body.error || `failed to rename device (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
@@ -993,11 +1168,14 @@ export async function revokeAccountDevice(
     throw err;
   }
   const { baseUrl, bearerSecret, currentDeviceId } = unwrapAccountBearer();
-  const fetchFn = options.fetchImpl || fetch;
-  const res = await fetchFn(`${baseUrl}/api/v1/devices/${encodeURIComponent(cleanId)}`, {
-    method: 'DELETE',
-    headers: { authorization: `Bearer ${bearerSecret}` }
-  });
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/devices/${encodeURIComponent(cleanId)}`,
+    {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${bearerSecret}` }
+    },
+    { fetchImpl: options.fetchImpl }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
     const err = new Error(String(body.error || `failed to delete device (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
@@ -1036,11 +1214,14 @@ export async function getAccountInferenceKeyStatus(
   options: { fetchImpl?: typeof fetch } = {}
 ): Promise<AccountInferenceKeyStatus> {
   const { baseUrl, bearerSecret } = unwrapAccountBearer();
-  const fetchFn = options.fetchImpl || fetch;
-  const res = await fetchFn(`${baseUrl}/api/v1/inference-key`, {
-    method: 'GET',
-    headers: { authorization: `Bearer ${bearerSecret}` }
-  });
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/inference-key`,
+    {
+      method: 'GET',
+      headers: { authorization: `Bearer ${bearerSecret}` }
+    },
+    { fetchImpl: options.fetchImpl }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
     const err = new Error(String(body.error || `failed to load inference key status (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
@@ -1072,15 +1253,18 @@ export async function generateAccountInferenceKey(
   options: { fetchImpl?: typeof fetch } = {}
 ): Promise<AccountInferenceKeyCreated> {
   const { baseUrl, bearerSecret } = unwrapAccountBearer();
-  const fetchFn = options.fetchImpl || fetch;
-  const res = await fetchFn(`${baseUrl}/api/v1/inference-key`, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${bearerSecret}`
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/inference-key`,
+    {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${bearerSecret}`
+      },
+      body: '{}'
     },
-    body: '{}'
-  });
+    { fetchImpl: options.fetchImpl, retryOn5xx: false }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok || typeof body.inferenceKey !== 'string' || !body.inferenceKey.startsWith('lrk_')) {
     const err = new Error(String(body.error || `failed to generate inference key (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
@@ -1093,7 +1277,7 @@ export async function generateAccountInferenceKey(
   let leaseRefreshError: string | undefined;
   let leaseStatus: AccountLeaseStatus | undefined;
   try {
-    leaseStatus = await refreshLeaseFromControlPlane({ fetchImpl: fetchFn });
+    leaseStatus = await refreshLeaseFromControlPlane({ fetchImpl: options.fetchImpl });
     leaseRefreshed = true;
   } catch (err: any) {
     leaseRefreshError = String(err?.message || 'lease refresh failed');
@@ -1126,11 +1310,14 @@ export async function revokeAccountInferenceKey(
   options: { fetchImpl?: typeof fetch } = {}
 ): Promise<{ revoked: true; leaseRefreshed: boolean; leaseRefreshError?: string; leaseStatus?: AccountLeaseStatus }> {
   const { baseUrl, bearerSecret } = unwrapAccountBearer();
-  const fetchFn = options.fetchImpl || fetch;
-  const res = await fetchFn(`${baseUrl}/api/v1/inference-key`, {
-    method: 'DELETE',
-    headers: { authorization: `Bearer ${bearerSecret}` }
-  });
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/inference-key`,
+    {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${bearerSecret}` }
+    },
+    { fetchImpl: options.fetchImpl }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
     const err = new Error(String(body.error || `failed to revoke inference key (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
@@ -1143,7 +1330,7 @@ export async function revokeAccountInferenceKey(
   let leaseRefreshError: string | undefined;
   let leaseStatus: AccountLeaseStatus | undefined;
   try {
-    leaseStatus = await refreshLeaseFromControlPlane({ fetchImpl: fetchFn });
+    leaseStatus = await refreshLeaseFromControlPlane({ fetchImpl: options.fetchImpl });
     leaseRefreshed = true;
   } catch (err: any) {
     leaseRefreshError = String(err?.message || 'lease refresh failed');
@@ -1169,15 +1356,18 @@ export async function setPrimaryAccountDevice(
     throw err;
   }
   const { baseUrl, bearerSecret } = unwrapAccountBearer();
-  const fetchFn = options.fetchImpl || fetch;
-  const res = await fetchFn(`${baseUrl}/api/v1/devices/primary`, {
-    method: 'PUT',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${bearerSecret}`
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/devices/primary`,
+    {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${bearerSecret}`
+      },
+      body: JSON.stringify({ deviceId: cleanId })
     },
-    body: JSON.stringify({ deviceId: cleanId })
-  });
+    { fetchImpl: options.fetchImpl }
+  );
   const body = (await res.json().catch(() => ({}))) as Record<string, any>;
   if (!res.ok) {
     const err = new Error(String(body.error || `failed to set primary device (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
