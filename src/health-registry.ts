@@ -142,6 +142,9 @@ class FallbackHealthRegistry {
    * their own first failure). */
   private members = new Map<string, MemberState>();
 
+  /** Monotonic counter incremented whenever parks/cooldowns are explicitly cleared or reset. */
+  public clearEpoch = 0;
+
   private disabled(): boolean {
     return process.env.LOCAL_ROUTER_HEALTH_DISABLE === '1';
   }
@@ -439,6 +442,7 @@ class FallbackHealthRegistry {
   /** Tests and `LOCAL_ROUTER_HEALTH_DISABLE` transitions. */
   public reset(): void {
     this.members.clear();
+    this.clearEpoch += 1;
   }
 
   /**
@@ -484,6 +488,7 @@ class FallbackHealthRegistry {
       state.failingSince = null;
       this.members.set(key, state);
     }
+    this.clearEpoch += 1;
     if (cleared > 0) this.save();
     return cleared;
   }
@@ -503,6 +508,7 @@ class FallbackHealthRegistry {
       state.failingSince = null;
       this.members.set(key, state);
     }
+    this.clearEpoch += 1;
     if (cleared > 0) this.save();
     return cleared;
   }

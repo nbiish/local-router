@@ -106,6 +106,34 @@ test('syncPiHarnessConfig rejects non-loopback baseUrl and malformed model ids',
   fs.rmSync(piDir, { recursive: true, force: true });
 });
 
+test('syncPiHarnessConfig applies live modelSpecsById limits when provided', () => {
+  const piDir = makeTempDir('lr-pi-specs-');
+  const modelsPath = path.join(piDir, 'models.json');
+  const synced = syncPiHarnessConfig({
+    enabled: true,
+    model: PI_DEFAULT_MODEL,
+    baseUrl: 'http://127.0.0.1:11434',
+    piAgentDir: piDir,
+    modelSpecsById: {
+      [PI_DEFAULT_MODEL]: {
+        contextWindow: 1048576,
+        maxTokens: 65536,
+        reasoning: true,
+        supportsImages: true
+      }
+    }
+  });
+  assert.ok(synced.ok, synced.error);
+  const parsed = JSON.parse(fs.readFileSync(modelsPath, 'utf8'));
+  const model = parsed.providers['local-router'].models.find((m) => m.id === PI_DEFAULT_MODEL);
+  assert.ok(model);
+  assert.equal(model.contextWindow, 1048576);
+  assert.equal(model.maxTokens, 65536);
+  assert.equal(model.reasoning, true);
+  assert.deepEqual(model.input, ['text', 'image']);
+  fs.rmSync(piDir, { recursive: true, force: true });
+});
+
 test('hermesHomeDir honors HERMES_HOME and platform defaults', () => {
   const prev = process.env.HERMES_HOME;
   try {

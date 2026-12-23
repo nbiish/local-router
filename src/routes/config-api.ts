@@ -220,6 +220,7 @@ export interface ConfigApiDeps {
   fallbackModelPresentation: (model: FallbackModel) => ProviderModel;
   fallbackPresentedModelId: (model: FallbackModel | string) => string;
   findFallbackModel: (modelName: string) => FallbackModel | undefined;
+  findPresentedModel?: (modelName: string) => ProviderModel | undefined;
   findProviderModel: (modelName: string) => ProviderModel | undefined;
   findCatalogModel: (modelName: string) => ProviderModel | undefined;
   modelStore: Record<string, ProviderModel[]>;
@@ -320,6 +321,7 @@ export function registerConfigApiRoutes(app: express.Express, deps: ConfigApiDep
     fallbackModelPresentation,
     fallbackPresentedModelId,
     findFallbackModel,
+    findPresentedModel,
     findProviderModel,
     findCatalogModel,
     modelStore,
@@ -1387,16 +1389,25 @@ app.delete('/api/providers/:id', (req: Request, res: Response) => {
 // capability flags, catalog knowledge, key/readiness status) so config UIs
 // can show exactly which models and configurations back each
 // local-router/<chain> route without N secondary lookups.
-function fallbackChainDetails(route: FallbackModel) {
+function fallbackChainDetails(route: FallbackModel, presentation?: ProviderModel) {
+  const routeId = normalizeFallbackRouteId(route.id);
+  const resolvedPresentation = presentation || fallbackModelPresentation(route);
+  const servingId = resolvedPresentation.servingModel?.id || null;
   return (Array.isArray(route.models) ? route.models : []).map((modelId) => {
     const catalogModel = findCatalogModel(modelId);
     const servedModel = findProviderModel(modelId);
     const info = servedModel || catalogModel;
     const availability = candidateAvailability(modelId);
+    const verdict = healthRegistry.mayAttempt(routeId, modelId);
     return {
       id: modelId,
       known: Boolean(catalogModel),
       served: Boolean(servedModel),
+      serving: Boolean(servingId && modelId === servingId),
+      quarantined: !verdict.allowed,
+      ...(!verdict.allowed
+        ? { quarantineUntil: new Date(verdict.until).toISOString(), quarantineReason: verdict.errorType }
+        : {}),
       provider: info?.provider || availability?.provider || null,
       contextLength: info?.contextLength ?? null,
       outputTokens: info?.outputTokens ?? null,
@@ -1413,12 +1424,20 @@ app.get('/api/fallback-models', (req: Request, res: Response) => {
   const data = Object.values(fallbackModelStore)
     .map((model) => {
       const cloned = cloneFallbackModel(model);
+      const presentation = fallbackModelPresentation(model);
       return {
         ...cloned,
         id: fallbackPresentedModelId(model),
         routeId: normalizeFallbackRouteId(model.id),
-        display: fallbackModelPresentation(model).display,
-        chainDetails: fallbackChainDetails(model)
+        display: presentation.display,
+        contextLength: presentation.contextLength,
+        outputTokens: presentation.outputTokens,
+        supportsTools: presentation.supportsTools,
+        supportsImages: presentation.supportsImages,
+        supportsCache: presentation.supportsCache,
+        supportsReasoning: presentation.supportsReasoning,
+        servingModel: presentation.servingModel ?? null,
+        chainDetails: fallbackChainDetails(model, presentation)
       };
     })
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -1562,14 +1581,19 @@ app.post('/api/fallback-models', (req: Request, res: Response) => {
   // providers involved so steps come up Available instead of Unavailable.
   scheduleRecheckForFallbackReferences();
 
+  const savedRoute = fallbackModelStore[parsed.model.id];
+  const savedPresentation = fallbackModelPresentation(savedRoute);
   return res.json({
     success: true,
     persisted: true,
     model: {
-      ...cloneFallbackModel(fallbackModelStore[parsed.model.id]),
+      ...cloneFallbackModel(savedRoute),
       id: fallbackPresentedModelId(parsed.model),
       routeId: parsed.model.id,
-      display: fallbackModelPresentation(parsed.model).display
+      display: savedPresentation.display,
+      contextLength: savedPresentation.contextLength,
+      outputTokens: savedPresentation.outputTokens,
+      servingModel: savedPresentation.servingModel ?? null
     }
   });
 });
@@ -2284,10 +2308,27 @@ function applyAgentHarnessState(config: AgentProxyConfig) {
     syncProfiles: config.hermes?.syncProfiles !== false,
     baseUrl
   });
+  const piModelId = String(config.pi?.model || 'local-router/fallback-models');
+  const resolveLivePiSpec = (id: string) => {
+    const resolved = findPresentedModel
+      ? findPresentedModel(id)
+      : (findFallbackModel(id) ? fallbackModelPresentation(findFallbackModel(id)!) : (findProviderModel(id) || findCatalogModel(id)));
+    if (!resolved) return undefined;
+    return {
+      contextWindow: resolved.contextLength,
+      maxTokens: resolved.outputTokens,
+      reasoning: resolved.supportsReasoning,
+      supportsImages: resolved.supportsImages
+    };
+  };
   const pi = syncPiHarnessConfig({
     enabled: Boolean(config.pi?.enabled),
-    model: String(config.pi?.model || 'local-router/fallback-models'),
-    baseUrl
+    model: piModelId,
+    baseUrl,
+    modelSpecsById: {
+      [piModelId]: resolveLivePiSpec(piModelId),
+      'local-router/fallback-models': resolveLivePiSpec('local-router/fallback-models')
+    }
   });
   return { env, codex, hermes, pi };
 }

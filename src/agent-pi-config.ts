@@ -71,14 +71,29 @@ function validateModelId(model: string): string {
   return clean;
 }
 
-function buildPiModelSpec(id: string) {
+export type PiModelSpecOverride = {
+  contextWindow?: number;
+  maxTokens?: number;
+  reasoning?: boolean;
+  supportsImages?: boolean;
+};
+
+function buildPiModelSpec(id: string, override?: PiModelSpecOverride) {
+  const contextWindow = typeof override?.contextWindow === 'number' && Number.isFinite(override.contextWindow) && override.contextWindow > 0
+    ? Math.trunc(override.contextWindow)
+    : 1050000;
+  const maxTokens = typeof override?.maxTokens === 'number' && Number.isFinite(override.maxTokens) && override.maxTokens > 0
+    ? Math.trunc(override.maxTokens)
+    : 131072;
+  const reasoning = typeof override?.reasoning === 'boolean' ? override.reasoning : true;
+  const input = override?.supportsImages === false ? ['text'] : ['text', 'image'];
   return {
     id,
     name: id,
-    reasoning: true,
-    input: ['text', 'image'],
-    contextWindow: 1050000,
-    maxTokens: 131072,
+    reasoning,
+    input,
+    contextWindow,
+    maxTokens,
     thinkingLevelMap: {
       off: 'none',
       minimal: 'minimal',
@@ -170,6 +185,7 @@ export function syncPiHarnessConfig(opts: {
   model: string;
   baseUrl: string;
   piAgentDir?: string;
+  modelSpecsById?: Record<string, PiModelSpecOverride | undefined>;
 }): PiSyncResult {
   const dir = piAgentDir(opts.piAgentDir);
   const modelsPath = path.join(dir, 'models.json');
@@ -222,7 +238,7 @@ export function syncPiHarnessConfig(opts: {
       baseUrl: v1BaseUrl,
       api: 'openai-completions',
       apiKey: 'local-router',
-      models: desiredIds.map((id) => buildPiModelSpec(id))
+      models: desiredIds.map((id) => buildPiModelSpec(id, opts.modelSpecsById?.[id]))
     };
 
     const existingJson = JSON.stringify(doc.providers[PI_PROVIDER_ID] ?? null);

@@ -1236,9 +1236,16 @@ export function renderLayout(
               }
               var style = !isEnabled ? ' style="text-decoration: line-through; opacity: 0.6;"' : '';
               var detail = detailByModel[modelId];
+              if (detail && detail.serving) {
+                badge += '<span class="candidate-status ready" style="background:#16a34a;color:#fff;margin-left:4px;">Serving</span>';
+              } else if (detail && detail.quarantined) {
+                badge += '<span class="candidate-status no_key" style="background:#d97706;color:#fff;margin-left:4px;">Cooldown</span>';
+              }
               var tip = modelId;
               if (detail) {
                 var tipParts = [];
+                if (detail.serving) tipParts.push('currently serving');
+                if (detail.quarantined) tipParts.push('quarantined' + (detail.quarantineReason ? ' (' + detail.quarantineReason + ')' : ''));
                 if (detail.provider) tipParts.push('provider: ' + detail.provider);
                 if (typeof detail.contextLength === 'number') tipParts.push('context: ' + detail.contextLength);
                 if (typeof detail.outputTokens === 'number') tipParts.push('max output: ' + detail.outputTokens);
@@ -1252,9 +1259,18 @@ export function renderLayout(
               return '<span' + style + ' title="' + escapeHtml(tip) + '">' + escapeHtml(modelId) + '</span>' + badge + spec;
             }).join(' → ');
             const readyCount = models.filter(function(modelId) { return detailByModel[modelId] && detailByModel[modelId].status === 'ready'; }).length;
+            const serving = route.servingModel;
+            const servingMeta = serving
+              ? '<div class="meta"><strong>Currently serving:</strong> <code>' + escapeHtml(serving.id) + '</code>' +
+                ' · ' + escapeHtml(Math.round((serving.context_length || 0) / 1000) + 'k ctx') +
+                ' · ' + escapeHtml(Math.round((serving.max_output_tokens || 0) / 1000) + 'k out') +
+                (serving.source ? ' <span class="muted">(' + escapeHtml(serving.source.replace(/_/g, ' ')) + ')</span>' : '') +
+                '</div>'
+              : '';
             const readinessMeta = '<div class="meta">' + readyCount + ' of ' + models.length + ' chain models ready (provider key configured)</div>';
             return '<div class="fallback-route-item" data-fallback-route="' + escapeHtml(route.id) + '">' +
               '<h4>' + escapeHtml(route.id) + '</h4>' +
+              servingMeta +
               '<div class="meta">Chain: ' + chainHtml + '</div>' +
               readinessMeta +
               '<div class="meta">Displayed as: ' + escapeHtml(route.display || ('fallback:' + models.join(' -> '))) + '</div>' +
