@@ -134,7 +134,9 @@ export function renderFallbackPage(params: {
             if (warn) {
               if (data.splitBrain && data.splitBrain.splitBrain) {
                 warn.style.display = 'block';
-                warn.innerHTML = '<strong>Split-brain config detected:</strong> this build reads <code>' + portableEscape(data.splitBrain.authoritativePath) + '</code> (' + data.splitBrain.authoritativeSteps + ' steps), while <code>' + portableEscape(data.splitBrain.legacyPath) + '</code> has ' + data.splitBrain.legacySteps + ' different steps.';
+                var authTs = data.splitBrain.authoritativeUpdatedAt ? ' · ' + portableEscape(data.splitBrain.authoritativeUpdatedAt) : '';
+                var legTs = data.splitBrain.legacyUpdatedAt ? ' · ' + portableEscape(data.splitBrain.legacyUpdatedAt) : '';
+                warn.innerHTML = '<strong>Split-brain config detected:</strong> Push Local / Sync Now uses <code>' + portableEscape(data.splitBrain.authoritativePath) + '</code> (' + data.splitBrain.authoritativeSteps + ' steps' + authTs + '), while <code>' + portableEscape(data.splitBrain.legacyPath) + '</code> has ' + data.splitBrain.legacySteps + ' different steps' + legTs + '.';
               } else {
                 warn.style.display = 'none';
               }

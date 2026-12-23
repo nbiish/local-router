@@ -2088,6 +2088,10 @@ async function runFallbackCloudSync(mode: 'auto' | 'push' | 'pull' = 'auto') {
           `[sync] Applied ${FALLBACK_SYNC_BLOB_NAME} rev ${incoming.meta.revision} from ${incoming.meta.originDeviceId} ` +
           `(${fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID]?.models?.length || 0} system chain step(s)).`
         );
+      },
+      onPushMetaCommitted: (meta) => {
+        currentFallbackMeta = { ...meta };
+        persistFallbackModels({ incomingMeta: meta, skipCloudPush: true });
       }
     });
   } finally {
