@@ -483,6 +483,13 @@ The router is free and self-hostable forever. If you want built-in **FIPS 203 ML
 
 [local-router.com](https://local-router.com?utm_source=github-readme&utm_medium=readme&utm_campaign=gtm-2026-11&utm_content=hosted-section) — your local models, behind real HTTPS.
 
+### v1.2.10 Highlights
+
+- **Direct DeepSeek provider (`DEEPSEEK_API_KEY`)** — added built-in `deepseek` (`https://api.deepseek.com/v1`) with active V4 models (`deepseek-flash`, `deepseek-v4-pro`, 1M ctx / 384K out), automatic disk context caching docs (`docs/caching/deepseek.txt`), `reasoning_effort` policy, and off-peak baseline pricing.
+- **Orchestrated account `lrk_` API key & ★ Primary routing (`/config/account` + CLI)** — generate, rotate, and revoke your account-wide `lrk_` API key and select your ★ Primary serving machine directly from Local Router or `localrouter account api-key` / `localrouter account primary`, with automatic ML-DSA-65 lease refresh and zero plaintext persisted to disk.
+- **Resilient PQC cloud sync & desktop polish** — serialized device/blob discovery to stop Cloudflare KV rate-limit write collisions with a single retry on transient `502`/`503`/`504`, fixed Tauri `.on_new_window` external browser links, and delegated `account`/`bridge-key`/`bridge` subcommands in `bin/local-router.js`.
+- **Canonical OFSL 1.0.0 & tribal sovereignty IP sync** — shipped byte-identical `LICENSE`, `LICENSE-OPEN-FAIR-SHARE.md`, `CONTRIBUTING-OPEN.md`, `critical.md`, and `.github/workflows/license-sync.yml` (`LicenseRef-OFSL-1.0`).
+
 ### v1.2.9 Highlights
 
 - **End-to-end `lrk_` account API key verification (`src/inbound-auth.ts`, `src/pqc-entitlement.ts`)** — verifies the control plane's `accountInferenceKeyHash` embedded inside your machine's signed ML-DSA-65 lease (timing-safe SHA3-256 compare, gated on `remoteBridgeEntitled`), so Warp CLI, Cursor, Cline, Continue, and OpenAI SDKs connect to `https://inference.local-router.com/v1` with your dashboard `lrk_` key without manually copying it into `LOCAL_ROUTER_ACCESS_KEY`.

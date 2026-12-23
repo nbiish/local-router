@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Native cross-platform desktop application with corner system tray controls, Ollama drop-in interception, self-healing fallback chains, and 23 built-in model providers."
+          releaseBody: "Native cross-platform desktop application with account lrk_ API key & Primary routing controls, direct DeepSeek provider, resilient PQC multi-device sync, external browser links, OFSL 1.0.0 tribal sovereignty licensing, and 24 built-in model providers."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
