@@ -6,8 +6,14 @@ use std::time::Duration;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-/// How the router daemon's `local-router` CLI is reached from the desktop app.
+const EXPECTED_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How the router daemon's server is reached from the desktop app.
 enum ServerLauncher {
+    /// Self-contained CommonJS bundle packaged inside Tauri's signed resource_dir.
+    /// Identical across Windows, macOS (arm64/x64), and Linux so every desktop
+    /// update ships the exact matching UI and API server.
+    Bundled(PathBuf),
     /// Repo checkout root (a directory whose package.json names "local-router"
     /// and that has build/index.js). Found by walking up from the executable,
     /// so it works no matter the cwd (Finder launches get "/").
@@ -17,8 +23,18 @@ enum ServerLauncher {
     PathShim,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RunningServerKind {
+    Offline,
+    MatchingLocalRouter,
+    StaleLocalRouter(Option<String>),
+    ForeignServer,
+}
+
 pub struct DaemonManager {
     child: Mutex<Option<Child>>,
+    resource_dir: Mutex<Option<PathBuf>>,
+    stale_warning: Mutex<Option<String>>,
     port: u16,
 }
 
@@ -26,8 +42,23 @@ impl DaemonManager {
     pub fn new(port: u16) -> Self {
         Self {
             child: Mutex::new(None),
+            resource_dir: Mutex::new(None),
+            stale_warning: Mutex::new(None),
             port,
         }
+    }
+
+    pub fn stale_server_warning(&self) -> Option<String> {
+        self.stale_warning.lock().unwrap().clone()
+    }
+
+    fn set_stale_warning(&self, msg: Option<String>) {
+        *self.stale_warning.lock().unwrap() = msg;
+    }
+
+    pub fn set_resource_dir(&self, dir: PathBuf) {
+        let mut lock = self.resource_dir.lock().unwrap();
+        *lock = Some(dir);
     }
 
     pub fn is_running(&self) -> bool {
@@ -44,30 +75,116 @@ impl DaemonManager {
         false
     }
 
-    pub fn ensure_started(&self) {
+    fn probe_running_server(&self) -> RunningServerKind {
+        let health_url = format!("http://127.0.0.1:{}/api/health", self.port);
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_millis(800))
+            .build();
+
+        if let Ok(client) = client {
+            if let Ok(res) = client.get(&health_url).send() {
+                if res.status().is_success() {
+                    if let Ok(body) = res.json::<serde_json::Value>() {
+                        return classify_health_payload(&body, EXPECTED_APP_VERSION);
+                    }
+                }
+            }
+        }
         if self.is_running() {
-            println!("[daemon] Local Router daemon is already running on port {}", self.port);
-            return;
+            RunningServerKind::ForeignServer
+        } else {
+            RunningServerKind::Offline
+        }
+    }
+
+    pub fn ensure_started(&self) {
+        match self.probe_running_server() {
+            RunningServerKind::MatchingLocalRouter => {
+                self.set_stale_warning(None);
+                println!(
+                    "[daemon] Local Router daemon v{} is already running on port {}",
+                    EXPECTED_APP_VERSION, self.port
+                );
+                return;
+            }
+            RunningServerKind::ForeignServer => {
+                self.set_stale_warning(None);
+                println!(
+                    "[daemon] Another server is already listening on port {}; leaving it untouched.",
+                    self.port
+                );
+                return;
+            }
+            RunningServerKind::StaleLocalRouter(found_ver) => {
+                let found_label = found_ver.clone().unwrap_or_else(|| "legacy".to_string());
+                let Some(launcher) = self.resolve_launcher() else {
+                    self.set_stale_warning(Some(format!(
+                        "Older server ({}) on :{} — install Node.js or restart external daemon",
+                        found_label, self.port
+                    )));
+                    eprintln!(
+                        "[daemon] Stale Local Router ({:?}) detected on port {}, but no bundled/local launcher is available to replace it.",
+                        found_ver, self.port
+                    );
+                    return;
+                };
+                println!(
+                    "[daemon] Stale Local Router daemon ({}) detected on port {}; upgrading to v{}...",
+                    found_label,
+                    self.port,
+                    EXPECTED_APP_VERSION
+                );
+                self.kill_owned_child();
+                self.stop_via_cli();
+                self.stop_via_state_file();
+                for _ in 0..12 {
+                    if !self.is_running() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                if self.is_running() {
+                    self.set_stale_warning(Some(format!(
+                        "Older server ({}) still holds :{} — run `local-router stop` in WSL/terminal then Restart Server",
+                        found_label, self.port
+                    )));
+                    eprintln!(
+                        "[daemon] Port {} remained busy after stopping stale daemon (possibly started in WSL/another session).",
+                        self.port
+                    );
+                    return;
+                }
+                self.set_stale_warning(None);
+                self.spawn_and_wait(&launcher);
+                return;
+            }
+            RunningServerKind::Offline => {
+                self.set_stale_warning(None);
+            }
         }
 
         println!("[daemon] Starting Local Router daemon on port {}...", self.port);
 
-        let Some(launcher) = resolve_launcher() else {
+        let Some(launcher) = self.resolve_launcher() else {
             let exe = std::env::current_exe()
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "<unknown>".to_string());
             eprintln!(
                 "[daemon] Cannot locate the Local Router server.\n  \
-                 Tried: (1) a repo root (package.json name \"local-router\" + build/index.js) \
-                 above the executable at {}\n  \
-                 and   (2) a `local-router` shim on PATH (~/.local/bin/local-router).\n  \
-                 Run `npm run setup` inside the repo to install the shim.",
+                 Tried: (1) bundled desktop server in app resources\n  \
+                        (2) a repo root (package.json name \"local-router\" + build/index.js) above {}\n  \
+                        (3) a `local-router` shim on PATH (~/.local/bin/local-router).\n  \
+                 Install Node.js or run `npm run setup` inside the repo.",
                 exe
             );
             return;
         };
 
-        match self.spawn_command(&launcher).spawn() {
+        self.spawn_and_wait(&launcher);
+    }
+
+    fn spawn_and_wait(&self, launcher: &ServerLauncher) {
+        match self.spawn_command(launcher).spawn() {
             Ok(child) => {
                 let mut lock = self.child.lock().unwrap();
                 *lock = Some(child);
@@ -75,29 +192,33 @@ impl DaemonManager {
             }
             Err(e) => {
                 eprintln!("[daemon] Failed to spawn Local Router process: {}", e);
+                return;
             }
         }
 
-        // Wait up to 5 seconds for daemon to become ready
-        for _ in 0..20 {
+        // Wait up to 6 seconds for daemon to become ready
+        for _ in 0..24 {
             if self.is_running() {
-                println!("[daemon] Local Router daemon is online and responsive on port {}.", self.port);
+                println!(
+                    "[daemon] Local Router daemon is online and responsive on port {}.",
+                    self.port
+                );
                 break;
             }
             std::thread::sleep(Duration::from_millis(250));
         }
     }
 
-    /// Restart the daemon unconditionally (explicit user action from the tray).
-    /// This also restarts a daemon started outside the app: `local-router stop`
-    /// resolves the running server through its state file / port, not through
-    /// our child handle.
+    /// Restart the daemon unconditionally (explicit user action from the tray
+    /// or version-mismatch banner). Also stops a daemon started outside the app
+    /// via CLI stop / tracked state file.
     pub fn restart(&self) {
         println!("[daemon] Restarting Local Router daemon...");
         self.kill_owned_child();
         self.stop_via_cli();
+        self.stop_via_state_file();
         // Give the OS a beat to release the listen port before rebinding.
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(350));
         self.ensure_started();
     }
 
@@ -106,8 +227,8 @@ impl DaemonManager {
     pub fn stop(&self) {
         if self.kill_owned_child() {
             // `local-router start` detaches the real server process and exits,
-            // so our child handle is only the launcher. Confirm the shutdown
-            // through the CLI, which tracks the server via its state file.
+            // so our child handle may only be the launcher. Confirm shutdown
+            // through the CLI / state file when applicable.
             self.stop_via_cli();
             println!("[daemon] Stopped the Local Router daemon owned by this app.");
         } else {
@@ -115,14 +236,58 @@ impl DaemonManager {
         }
     }
 
+    fn resolve_bundled_server(&self) -> Option<PathBuf> {
+        let res_dir = self.resource_dir.lock().unwrap().clone()?;
+        let candidates = [
+            res_dir.join("server").join("local-router-server.cjs"),
+            res_dir.join("resources").join("server").join("local-router-server.cjs"),
+        ];
+        candidates.into_iter().find(|p| p.is_file())
+    }
+
+    fn resolve_launcher(&self) -> Option<ServerLauncher> {
+        let prefer_repo = cfg!(debug_assertions)
+            || matches!(
+                std::env::var("LOCAL_ROUTER_USE_REPO_DAEMON").as_deref(),
+                Ok("1") | Ok("true") | Ok("yes")
+            );
+        if prefer_repo {
+            if let Some(root) = find_repo_root() {
+                return Some(ServerLauncher::Repo(root));
+            }
+        }
+        if let Some(bundle) = self.resolve_bundled_server() {
+            return Some(ServerLauncher::Bundled(bundle));
+        }
+        if let Some(root) = find_repo_root() {
+            return Some(ServerLauncher::Repo(root));
+        }
+        if shim_available() {
+            return Some(ServerLauncher::PathShim);
+        }
+        None
+    }
+
     /// Command that starts the daemon for the resolved launcher. Absolute
     /// paths / PATH-shim forms only — never a bare `node build/index.js`
     /// relative to an arbitrary cwd.
     fn spawn_command(&self, launcher: &ServerLauncher) -> Command {
+        let node_bin = find_node_binary();
         let mut cmd = match launcher {
+            ServerLauncher::Bundled(bundle_path) => {
+                let mut c = Command::new(&node_bin);
+                c.arg(bundle_path);
+                c.env("PORT", self.port.to_string());
+                c.env("LOCAL_ROUTER_FORCE_SERVE", "true");
+                c.env("LOCAL_ROUTER_BUNDLED_VERSION", EXPECTED_APP_VERSION);
+                if let Some(parent) = bundle_path.parent() {
+                    c.current_dir(parent);
+                }
+                c
+            }
             ServerLauncher::Repo(root) => {
                 let cli = root.join("bin").join("local-router.js");
-                let mut c = Command::new("node");
+                let mut c = Command::new(&node_bin);
                 if cli.is_file() {
                     c.arg(&cli).arg("start").arg("--port").arg(self.port.to_string());
                 } else {
@@ -141,33 +306,28 @@ impl DaemonManager {
         cmd
     }
 
-    /// Command that stops the daemon via the CLI, when a CLI form exists.
-    fn stop_command(&self, launcher: &ServerLauncher) -> Option<Command> {
-        let mut cmd = match launcher {
-            ServerLauncher::Repo(root) => {
-                let cli = root.join("bin").join("local-router.js");
-                if !cli.is_file() {
-                    // Repo without the CLI only ever runs the server as our
-                    // direct child, which kill_owned_child() already handled.
-                    return None;
-                }
-                let mut c = Command::new("node");
-                c.arg(&cli).arg("stop").arg("--port").arg(self.port.to_string());
-                c.current_dir(root);
-                c
+    /// Command that stops an externally-started daemon via the CLI, when available.
+    fn stop_command(&self) -> Option<Command> {
+        let mut cmd = if let Some(root) = find_repo_root() {
+            let cli = root.join("bin").join("local-router.js");
+            if !cli.is_file() {
+                return None;
             }
-            ServerLauncher::PathShim => shim_command("stop", self.port),
+            let mut c = Command::new(find_node_binary());
+            c.arg(&cli).arg("stop").arg("--port").arg(self.port.to_string());
+            c.current_dir(root);
+            c
+        } else if shim_available() {
+            shim_command("stop", self.port)
+        } else {
+            return None;
         };
         no_window(&mut cmd);
         Some(cmd)
     }
 
     fn stop_via_cli(&self) {
-        let Some(launcher) = resolve_launcher() else {
-            eprintln!("[daemon] Cannot locate the local-router CLI to stop the daemon.");
-            return;
-        };
-        let Some(mut cmd) = self.stop_command(&launcher) else {
+        let Some(mut cmd) = self.stop_command() else {
             return;
         };
         match cmd.output() {
@@ -185,6 +345,38 @@ impl DaemonManager {
         }
     }
 
+    /// Standalone fallback for stopping a tracked stale Local Router process
+    /// via `~/.config/local-router/proxy-state.json` when no CLI shim exists.
+    fn stop_via_state_file(&self) {
+        let Some(home) = user_home_dir() else {
+            return;
+        };
+        let state_path = home
+            .join(".config")
+            .join("local-router")
+            .join("proxy-state.json");
+        let Ok(raw) = std::fs::read_to_string(&state_path) else {
+            return;
+        };
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+        let state_port = parsed
+            .get("port")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(self.port as u64);
+        if state_port != self.port as u64 {
+            return;
+        }
+        let Some(pid) = parsed.get("pid").and_then(|v| v.as_u64()) else {
+            return;
+        };
+        if pid <= 1 || pid == std::process::id() as u64 {
+            return;
+        }
+        terminate_pid(pid);
+    }
+
     fn kill_owned_child(&self) -> bool {
         let mut lock = self.child.lock().unwrap();
         match lock.take() {
@@ -196,6 +388,108 @@ impl DaemonManager {
             None => false,
         }
     }
+}
+
+fn classify_health_payload(body: &serde_json::Value, expected_version: &str) -> RunningServerKind {
+    let app_name = body.get("app").and_then(|v| v.as_str());
+    let app_version = body
+        .get("appVersion")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let is_local_router = app_name == Some("local-router")
+        || (body.get("status").and_then(|v| v.as_str()).is_some()
+            && body
+                .get("limits")
+                .and_then(|v| v.get("streamFirstByteMs"))
+                .is_some()
+            && body
+                .get("state")
+                .and_then(|v| v.get("configDir"))
+                .is_some());
+
+    if !is_local_router {
+        return RunningServerKind::ForeignServer;
+    }
+
+    if app_version.as_deref() == Some(expected_version) {
+        RunningServerKind::MatchingLocalRouter
+    } else {
+        RunningServerKind::StaleLocalRouter(app_version)
+    }
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("HOME") {
+        if !h.is_empty() {
+            return Some(PathBuf::from(h));
+        }
+    }
+    if let Some(h) = std::env::var_os("USERPROFILE") {
+        if !h.is_empty() {
+            return Some(PathBuf::from(h));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn terminate_pid(pid: u64) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+    no_window(&mut cmd);
+    let _ = cmd.output();
+}
+
+#[cfg(not(target_os = "windows"))]
+fn terminate_pid(pid: u64) {
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .output();
+}
+
+/// Locate a usable Node.js executable across GUI launches (Finder, Windows
+/// Start Menu, Linux desktop files) where PATH may be minimal.
+fn find_node_binary() -> PathBuf {
+    let exe_name = if cfg!(target_os = "windows") {
+        "node.exe"
+    } else {
+        "node"
+    };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\nodejs\node.exe"),
+        ];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Programs").join("nodejs").join("node.exe"));
+        }
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return found;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let candidates = [
+            PathBuf::from("/opt/homebrew/bin/node"),
+            PathBuf::from("/usr/local/bin/node"),
+            PathBuf::from("/usr/bin/node"),
+        ];
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return found;
+        }
+    }
+    PathBuf::from(exe_name)
 }
 
 /// Repo roots ship package.json with name "local-router" plus a built server.
@@ -216,16 +510,6 @@ fn find_repo_root() -> Option<PathBuf> {
     exe.ancestors().skip(1).find(|dir| is_repo_root(dir)).map(Path::to_path_buf)
 }
 
-fn resolve_launcher() -> Option<ServerLauncher> {
-    if let Some(root) = find_repo_root() {
-        return Some(ServerLauncher::Repo(root));
-    }
-    if shim_available() {
-        return Some(ServerLauncher::PathShim);
-    }
-    None
-}
-
 /// True when a `local-router` shim is reachable without a repo checkout.
 fn shim_available() -> bool {
     let names: &[&str] = if cfg!(target_os = "windows") {
@@ -233,8 +517,8 @@ fn shim_available() -> bool {
     } else {
         &["local-router"]
     };
-    if let Some(home) = std::env::var_os("HOME") {
-        let shim_dir = Path::new(&home).join(".local").join("bin");
+    if let Some(home) = user_home_dir() {
+        let shim_dir = home.join(".local").join("bin");
         if names.iter().any(|n| shim_dir.join(n).is_file()) {
             return true;
         }
@@ -285,5 +569,62 @@ fn pass_inbound_access_key(cmd: &mut Command) {
         if !value.trim().is_empty() {
             cmd.env("LOCAL_ROUTER_ACCESS_KEY", value);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{classify_health_payload, RunningServerKind};
+    use serde_json::json;
+
+    #[test]
+    fn matching_local_router_version_is_kept() {
+        let payload = json!({
+            "ok": true,
+            "app": "local-router",
+            "appVersion": "1.2.12",
+            "status": "serving"
+        });
+        assert_eq!(
+            classify_health_payload(&payload, "1.2.12"),
+            RunningServerKind::MatchingLocalRouter
+        );
+    }
+
+    #[test]
+    fn older_local_router_version_triggers_upgrade() {
+        let payload = json!({
+            "ok": true,
+            "app": "local-router",
+            "appVersion": "1.2.10",
+            "status": "serving"
+        });
+        assert_eq!(
+            classify_health_payload(&payload, "1.2.12"),
+            RunningServerKind::StaleLocalRouter(Some("1.2.10".to_string()))
+        );
+    }
+
+    #[test]
+    fn legacy_local_router_without_app_version_triggers_upgrade() {
+        let payload = json!({
+            "ok": true,
+            "status": "serving",
+            "state": { "configDir": "/home/user/.config/local-router" },
+            "limits": { "streamFirstByteMs": 60000 }
+        });
+        assert_eq!(
+            classify_health_payload(&payload, "1.2.12"),
+            RunningServerKind::StaleLocalRouter(None)
+        );
+    }
+
+    #[test]
+    fn foreign_server_health_is_never_classified_as_local_router() {
+        let payload = json!({ "status": "ok", "version": "0.6.4" });
+        assert_eq!(
+            classify_health_payload(&payload, "1.2.12"),
+            RunningServerKind::ForeignServer
+        );
     }
 }

@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+/**
+ * Bundle the compiled Local Router Node server into a single self-contained
+ * CommonJS file inside `src-tauri/resources/server/local-router-server.cjs`.
+ *
+ * Every signed desktop installer (Windows x64, macOS Universal arm64+x64,
+ * Linux x64) ships this byte-identical bundle in its Tauri resources so
+ * upgrading the desktop app always upgrades the running UI and API server on
+ * every architecture — no drift against stale git checkouts or PATH shims.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const version = String(pkg.version || '0.0.0').trim();
+const outIdx = process.argv.indexOf('--out');
+const outDir = outIdx >= 0 && process.argv[outIdx + 1]
+  ? path.resolve(process.argv[outIdx + 1])
+  : path.join(rootDir, 'src-tauri', 'resources', 'server');
+const outFile = path.join(outDir, 'local-router-server.cjs');
+
+fs.mkdirSync(outDir, { recursive: true });
+
+const esbuild = require('esbuild');
+esbuild.buildSync({
+  entryPoints: [path.join(rootDir, 'src', 'index.ts')],
+  bundle: true,
+  platform: 'node',
+  target: 'node20',
+  format: 'cjs',
+  outfile: outFile,
+  legalComments: 'none',
+  define: {
+    'process.env.LOCAL_ROUTER_BUNDLED_VERSION': JSON.stringify(version)
+  }
+});
+
+// Marker manifest alongside the bundle (deliberately no `.git` entry so
+// `src/config-paths.ts` always resolves config to the user's machine root
+// `~/.config/local-router` instead of the read-only application bundle).
+fs.writeFileSync(
+  path.join(outDir, 'bundle-manifest.json'),
+  `${JSON.stringify({ app: 'local-router', version }, null, 2)}\n`,
+  'utf8'
+);
+
+const stat = fs.statSync(outFile);
+console.log(`[desktop-bundle] Built ${path.relative(rootDir, outFile)} (${(stat.size / (1024 * 1024)).toFixed(2)} MB, v${version})`);

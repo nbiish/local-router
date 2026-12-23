@@ -9,16 +9,22 @@ use tauri::{
 const TRAY_ID: &str = "main-tray";
 const DASHBOARD_URL: &str = "http://127.0.0.1:11434/config";
 
-fn status_text(running: bool) -> String {
+fn status_text(app: &AppHandle<Wry>, running: bool) -> String {
+    if let Some(warn) = app
+        .try_state::<Arc<DaemonManager>>()
+        .and_then(|d| d.stale_server_warning())
+    {
+        return format!("⚠ {}", warn);
+    }
     if running {
-        "● Local Router (127.0.0.1:11434)".to_string()
+        format!("● Local Router v{} (127.0.0.1:11434)", env!("CARGO_PKG_VERSION"))
     } else {
         "○ Local Router offline (127.0.0.1:11434)".to_string()
     }
 }
 
 fn build_menu(app: &AppHandle<Wry>, running: bool, update_label: &str) -> tauri::Result<Menu<Wry>> {
-    let status_i = MenuItem::with_id(app, "status", status_text(running), false, None::<&str>)?;
+    let status_i = MenuItem::with_id(app, "status", status_text(app, running), false, None::<&str>)?;
     let dashboard_i = MenuItem::with_id(app, "dashboard", "Open Dashboard", true, None::<&str>)?;
     let providers_i = MenuItem::with_id(app, "providers", "Providers & Keys", true, None::<&str>)?;
     let fallback_i = MenuItem::with_id(app, "fallback", "Fallback Routes", true, None::<&str>)?;

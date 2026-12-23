@@ -59,14 +59,14 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: "npm"
 
       - name: Install dependencies
         run: npm ci || npm install
 
-      - name: Build TypeScript router server
-        run: npm run build
+      - name: Build TypeScript router server & desktop resource bundle
+        run: npm run build && npm run build:desktop-server
 
       - name: Generate multi-resolution icons
         run: npm run tauri:icons

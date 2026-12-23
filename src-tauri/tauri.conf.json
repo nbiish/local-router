@@ -1,13 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Local Router",
-  "version": "1.2.11",
+  "version": "1.2.12",
   "identifier": "com.nbiish.localrouter",
   "build": {
     "frontendDist": "../build",
     "devUrl": "http://127.0.0.1:11434/config",
     "beforeDevCommand": "npm run dev:once",
-    "beforeBuildCommand": "npm run build"
+    "beforeBuildCommand": "npm run build && npm run build:desktop-server"
   },
   "app": {
     "withGlobalTauri": true,
@@ -19,6 +19,10 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
+    "resources": {
+      "resources/server/local-router-server.cjs": "server/local-router-server.cjs",
+      "resources/server/bundle-manifest.json": "server/bundle-manifest.json"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

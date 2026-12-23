@@ -156,7 +156,10 @@ pub fn run_install(app: &AppHandle<Wry>) {
     });
     match result {
         Ok(()) => {
-            println!("[updater] installed; restarting");
+            println!("[updater] installed; stopping owned daemon before restart");
+            if let Some(daemon) = app.try_state::<Arc<crate::daemon::DaemonManager>>() {
+                daemon.stop();
+            }
             app.restart();
         }
         Err(e) => {

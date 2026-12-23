@@ -5,9 +5,11 @@
 //! the webview itself, which traps the app window on a website with no back
 //! button (reported by the operator: the ♥ donate link stranded the app).
 
+use crate::daemon::DaemonManager;
+use std::sync::Arc;
 use tauri::{
     webview::{NewWindowResponse, WebviewWindowBuilder},
-    AppHandle, Url, WebviewUrl, Wry,
+    AppHandle, Manager, Url, WebviewUrl, Wry,
 };
 
 /// True when the URL is the router's own dashboard surface.
@@ -36,8 +38,15 @@ fn open_external_url(url: &Url) {
 /// Build the single main window with the navigation guard attached.
 pub fn build_main_window(app: &AppHandle<Wry>) -> tauri::Result<()> {
     let dashboard: Url = "http://127.0.0.1:11434/config".parse().expect("static url");
+    let title = match app
+        .try_state::<Arc<DaemonManager>>()
+        .and_then(|d| d.stale_server_warning())
+    {
+        Some(warn) => format!("Local Router v{} — ⚠ {}", env!("CARGO_PKG_VERSION"), warn),
+        None => format!("Local Router v{} — AI Model Gateway", env!("CARGO_PKG_VERSION")),
+    };
     WebviewWindowBuilder::new(app, "main", WebviewUrl::External(dashboard))
-        .title("Local Router — AI Model Gateway")
+        .title(&title)
         .inner_size(1200.0, 820.0)
         .min_inner_size(900.0, 600.0)
         .center()
