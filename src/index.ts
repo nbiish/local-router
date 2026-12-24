@@ -55,6 +55,10 @@ import {
   THINKING_LEVEL_ORDER
 } from './provider-policy';
 import {
+  defaultChildPathEnv,
+  getPqcBinPath
+} from './pqc-bin-path';
+import {
   orderChainByCostThenCapability,
   type TopologyCandidate
 } from './fallback-topology';
@@ -4796,7 +4800,7 @@ function migrateGatewayFallbackMiniMax(): void {
   }
   if (!fallbackChanged) return;
   try {
-    persistFallbackModels();
+    persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
     console.log('[router] Migrated fallback gateway slots from Nemotron Ultra to MiniMax M3.');
   } catch (error: any) {
     console.error('Failed to persist gateway fallback MiniMax migration:', sanitizeDiagnosticText(String(error?.message || error)));
@@ -4821,7 +4825,7 @@ function pruneDisallowedOllamaCloudRouting(): void {
 
   if (fallbackChanged) {
     try {
-      persistFallbackModels();
+      persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
       console.log('[router] Pruned Ollama Cloud models from fallback chain (free-tier allowlist).');
     } catch (error: any) {
       console.error('Failed to persist pruned fallback routes:', sanitizeDiagnosticText(String(error?.message || error)));
@@ -4878,16 +4882,18 @@ function candidateOrderForRoute(route: FallbackModel): TopologyCandidate[] {
 }
 
 function normalizeRoutingTierOrder(): void {
-  // Empty-by-default world (2026-08-24): every chain in the store is
-  // user-authored (or the always-present empty system chain). The old branch
-  // that re-injected the curated DEFAULT_FALLBACK_ORDERED_IDS into the system
-  // chain whenever the user "hadn't customized" is gone — it would stomp
-  // staged single-model additions on every restart.
+  // Operator-authored order is authoritative (2026-12-24).
+  // Previously this boot pass re-sorted every fallback chain via
+  // `orderChainByCostThenCapability()` and persisted without `{ bumpMeta: false,
+  // skipCloudPush: true }`, which silently overwrote the operator's saved order
+  // after every restart/update and pushed the mangled chain to multi-device
+  // cloud sync. Cost-first suggestions remain inspectable read-only via
+  // `GET /api/routing/coverage` (`candidateOrderForRoute`), never silently
+  // applied to saved routes.
   //
-  // 2026-11-09: the "Reorder by provider tier" log below used to fire on a
-  // dedupe pass that never compared tiers, so the chain kept whatever order the
-  // operator clicked — including subscription-billed steps ahead of free ones.
-  // The sort is now real, and cost-first by operator decision.
+  // Boot hygiene here trims whitespace and deduplicates exact duplicate IDs
+  // while preserving every step's exact authored order verbatim (including
+  // steps not yet present in this machine's catalog).
   let systemFallbackChanged = false;
   let otherFallbackChanged = false;
   for (const route of Object.values(fallbackModelStore)) {
@@ -4907,38 +4913,12 @@ function normalizeRoutingTierOrder(): void {
     }
     if (deduped.length === 0) continue;
 
-    // A step this machine's catalog cannot resolve is KEPT, not dropped. The chain
-    // file is now shared through the checkout, so dropping it would let a machine
-    // that has not run its provider refresh yet delete a real step and rewrite the
-    // file the whole fleet reads. Measured on 2026-11-10: the synced Mac checkout
-    // knew 14 of 17 ids, booted once, and persisted a 14-step chain — silently.
-    // An unknown step is already handled honestly downstream: request-time preflight
-    // skips it with a reason, and the ordering below leaves it where the operator
-    // put it because it carries no facts to sort by.
-    const candidates: TopologyCandidate[] = [];
-    for (const modelId of deduped) {
-      const candidate = topologyCandidateFor(modelId);
-      if (candidate) candidates.push(candidate);
-    }
-    let nextModels = deduped;
-    if (candidates.length === deduped.length && candidates.length > 1) {
-      nextModels = orderChainByCostThenCapability(candidates).map((candidate) => candidate.id);
-    } else if (candidates.length > 1) {
-      // Partial facts: reorder only the resolvable ones into their cost order,
-      // leaving unknown steps where the operator put them.
-      const ordered = orderChainByCostThenCapability(candidates).map((candidate) => candidate.id);
-      let cursor = 0;
-      nextModels = deduped.map((modelId) => (
-        topologyCandidateFor(modelId) ? ordered[cursor++] : modelId
-      ));
-    }
-
-    const orderChanged = (
-      nextModels.length !== route.models.length
-      || nextModels.some((modelId, index) => modelId !== route.models[index])
+    const changed = (
+      deduped.length !== route.models.length
+      || deduped.some((modelId, index) => modelId !== route.models[index])
     );
-    if (orderChanged) {
-      route.models = nextModels;
+    if (changed) {
+      route.models = deduped;
       if (isSystemFallback) {
         systemFallbackChanged = true;
       } else {
@@ -4949,19 +4929,19 @@ function normalizeRoutingTierOrder(): void {
 
   if (systemFallbackChanged) {
     try {
-      persistFallbackModels();
-      console.log('[router] Synchronized fallback-models fixed chain with catalog.');
+      persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
+      console.log('[router] Deduplicated fallback-models chain (preserving authored order).');
     } catch (error: any) {
-      console.error('Failed to persist synchronized fallback-models route:', sanitizeDiagnosticText(String(error?.message || error)));
+      console.error('Failed to persist deduplicated fallback-models route:', sanitizeDiagnosticText(String(error?.message || error)));
     }
   }
 
   if (otherFallbackChanged) {
     try {
-      persistFallbackModels();
-      console.log('[router] Reordered fallback route by provider tier.');
+      persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
+      console.log('[router] Deduplicated fallback route (preserving authored order).');
     } catch (error: any) {
-      console.error('Failed to persist tier-ordered fallback route:', sanitizeDiagnosticText(String(error?.message || error)));
+      console.error('Failed to persist deduplicated fallback route:', sanitizeDiagnosticText(String(error?.message || error)));
     }
   }
 }
@@ -4991,7 +4971,7 @@ function migratePersistedRoutingConfig(): void {
 
   if (fallbackChanged) {
     try {
-      persistFallbackModels();
+      persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
       console.log('[router] Normalized fallback route model IDs to presented catalog aliases.');
     } catch (error: any) {
       console.error('Failed to persist normalized fallback routes:', sanitizeDiagnosticText(String(error?.message || error)));
@@ -5359,21 +5339,6 @@ function configureVSCodeModelPicker(hostUrl: string) {
 
 // ── PQC Secrets Persistence ────────────────────────────────────────────────
 
-/**
- * Resolve a platform-appropriate PATH for spawned PQC child processes.
- * process.env.PATH is essentially always set; the fallback only triggers when it is unset
- * (stripped/minimal environments). POSIX gets the classic bin dirs; Windows gets System32 so
- * `python`/`where` resolve. Replaces the previous POSIX-only `/usr/local/bin:/usr/bin:/bin`.
- */
-function defaultChildPathEnv(): string {
-  if (process.env.PATH) return process.env.PATH;
-  if (process.platform === 'win32') {
-    const root = process.env.SystemRoot || 'C:\\Windows';
-    return [`${root}\\System32`, root, `${root}\\System32\\Wbem`].join(';');
-  }
-  return '/usr/local/bin:/usr/bin:/bin';
-}
-
 function getPqcConfigDirCandidates(): string[] {
   const explicit = process.env.PQC_CONFIG_DIR || process.env.PQC_SECRETS_DIR;
   if (explicit) return [explicit];
@@ -5483,37 +5448,6 @@ function getPqcPubkeyPath(): string {
   return path.join(getPqcConfigDir(), 'recipient.pub');
 }
 
-/**
- * Locate the pqc-secrets entry point, platform-aware.
- *
- * `bin/pqc-secrets` is a dispatch wrapper: it execs the native Rust binary
- * (`bin/pqc-secrets.darwin-arm64`) on macOS arm64 and otherwise delegates to the Python
- * engine (`.agents/skills/pqc-secrets/scripts/pqc_secrets.py`) via `uv run`. On Windows we
- * look for `bin/pqc-secrets.exe` (then the extensionless name); executability on Windows is
- * determined by PATHEXT, not the POSIX exec bit, so we use F_OK (existence) there. On POSIX
- * we keep the X_OK check. This is the single place native-binary selection lives — to support
- * a new OS/arch, add its candidate name here and ship the binary.
- */
-function getPqcBinPath(): string {
-  const isWindows = process.platform === 'win32';
-  const baseNames = isWindows ? ['pqc-secrets.cmd', 'pqc-secrets.bat', 'pqc-secrets.exe', 'pqc-secrets'] : ['pqc-secrets'];
-  const roots = [
-    path.resolve(__dirname, '..', 'bin'),
-    path.resolve(process.cwd(), 'bin')
-  ];
-  const accessMode = isWindows ? fs.constants.F_OK : fs.constants.X_OK;
-  for (const root of roots) {
-    for (const base of baseNames) {
-      const candidate = path.join(root, base);
-      try {
-        fs.accessSync(candidate, accessMode);
-        return candidate;
-      } catch { /* not found */ }
-    }
-  }
-  return '';
-}
-
 function execPqcBin(args: string[], options: { input?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}): string {
   const bin = getPqcBinPath();
   if (!bin) throw new Error('pqc-secrets binary not found');
@@ -5529,8 +5463,14 @@ function execPqcBin(args: string[], options: { input?: string; env?: NodeJS.Proc
   const timeout = options.timeout || 120000;
 
   if (process.platform === 'win32' && (bin.endsWith('.cmd') || bin.endsWith('.bat'))) {
-    const scriptPath = path.resolve(__dirname, '..', '.agents', 'skills', 'pqc-secrets', 'scripts', 'pqc_secrets.py');
-    if (fs.existsSync(scriptPath)) {
+    let realBin = bin;
+    try { realBin = fs.realpathSync(bin); } catch { /* keep unresolved bin path */ }
+    const scriptCandidates = [
+      path.resolve(path.dirname(realBin), '..', '.agents', 'skills', 'pqc-secrets', 'scripts', 'pqc_secrets.py'),
+      path.resolve(__dirname, '..', '.agents', 'skills', 'pqc-secrets', 'scripts', 'pqc_secrets.py')
+    ];
+    const scriptPath = scriptCandidates.find((candidate) => fs.existsSync(candidate));
+    if (scriptPath) {
       try {
         return execFileSync('uv', ['run', scriptPath, ...args], {
           input: options.input,
@@ -6709,7 +6649,7 @@ function cleanupObsoletePresetRoutes() {
     }
   }
   if (changed) {
-    try { persistFallbackModels(); } catch (e: any) {
+    try { persistFallbackModels({ bumpMeta: false, skipCloudPush: true }); } catch (e: any) {
       console.error('[router] Failed to persist obsolete preset cleanup:', sanitizeDiagnosticText(String(e?.message || e)));
     }
   }
@@ -7062,7 +7002,7 @@ function reconcileEmbeddingChainModels(): void {
   route.models = keep;
   route.disabledModels = [...disabled];
   try {
-    persistFallbackModels();
+    persistFallbackModels({ bumpMeta: false, skipCloudPush: true });
   } catch (error: any) {
     console.error(
       '[router] Failed to persist the reconciled embedding route:',
@@ -12331,5 +12271,7 @@ export {
   estimateRequestContext,
   requestRequiresMultimodal,
   filterEligibleFallbackModels,
-  MAX_OUTPUT_HEADROOM_TOKENS
+  MAX_OUTPUT_HEADROOM_TOKENS,
+  getPqcBinPath,
+  defaultChildPathEnv
 };

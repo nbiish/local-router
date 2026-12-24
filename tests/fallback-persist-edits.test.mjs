@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, chmodSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { scrubbedEnv } from './test-env.mjs';
+import { defaultChildPathEnv, getPqcBinPath } from '../build/pqc-bin-path.js';
 const port = String(28000 + Math.floor(Math.random() * 500));
 const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -247,4 +248,184 @@ test('router-settings.json is the only chain file written after boot', async () 
   });
   assert.equal(readFileSync(legacyPath, 'utf8'), legacyBefore,
     'the machine-local fallback-models.json must never be written again');
+});
+
+test('mixed-tier authored fallback-models order survives restart verbatim without bumping sync metadata and exports identically', async () => {
+  const catalog = await requestJson('/api/provider-models?catalog=active');
+  assert.equal(catalog.response.status, 200);
+  const allModels = (catalog.body?.data || [])
+    .flatMap((entry) => (entry.models || []).map((model) => ({ ...model, provider: model.provider || entry.provider })))
+    .filter((model) => typeof model?.id === 'string' && model.id);
+
+  // Pick a paid model and two free models (with at least one free model having
+  // a large context window) so the old boot-time cost-tier sort would have
+  // moved the free models ahead of the paid model on restart.
+  const paidModel = allModels.find((m) => String(m.tier || '').toLowerCase() === 'paid' && m.provider !== 'antigravity' && m.provider !== 'github-copilot' && m.provider !== 'cursor');
+  const freeModels = allModels.filter((m) => String(m.tier || '').toLowerCase() === 'free' || m.id.endsWith('-free'));
+  assert.ok(paidModel, 'Expected at least one paid catalog model');
+  assert.ok(freeModels.length >= 2, `Expected at least 2 free catalog models, got ${freeModels.length}`);
+
+  // Deliberately place paid model FIRST, an unknown/custom step SECOND, and two free models LAST.
+  const desiredOrder = [
+    paidModel.id,
+    freeModels[0].id,
+    'custom-peer-machine-step',
+    freeModels[1].id
+  ];
+
+  // Author via PUT /api/router-settings (allows custom/unregistered peer steps)
+  const putRes = await putJson('/api/router-settings', {
+    fallbackModelsText: desiredOrder.join('\n')
+  });
+  assert.equal(putRes.response.status, 200);
+
+  const settingsPath = join(testHome, '.config', 'local-router', 'router-settings.json');
+  const beforeDisk = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  const metaBefore = beforeDisk.fallbackMeta;
+  assert.ok(metaBefore && typeof metaBefore.revision === 'number' && metaBefore.revision >= 1, 'Expected fallbackMeta to be stamped on save');
+
+  // Verify live export matches the exact authored order immediately
+  const exportBefore = await requestJson('/api/config/fallback/export');
+  assert.equal(exportBefore.response.status, 200);
+  const exportedBundleBefore = JSON.parse(exportBefore.body?.config || '{}');
+  assert.equal(exportedBundleBefore.fallbackModelsText, desiredOrder.join('\n'));
+  const exportedSysRouteBefore = (exportedBundleBefore.routes || []).find((r) => r.id === 'fallback-models');
+  assert.deepEqual(exportedSysRouteBefore?.models, desiredOrder);
+
+  // Restart server — boot migrations MUST NOT reorder or bump fallbackMeta
+  await stopServer();
+  serverProcess = spawnServer();
+  await waitForServerReady(serverProcess);
+
+  const afterRestart = await requestJson('/api/fallback-models');
+  assert.equal(afterRestart.response.status, 200);
+  const sysRouteAfter = (afterRestart.body?.data || []).find((r) => r.routeId === 'fallback-models');
+  assert.deepEqual(
+    sysRouteAfter?.models,
+    desiredOrder,
+    'Operator-authored mixed-tier order must survive restart verbatim (never silently reordered by cost tier)'
+  );
+
+  const afterDisk = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  assert.deepEqual(
+    afterDisk.fallbackMeta,
+    metaBefore,
+    'Boot must not bump fallbackMeta revision/updatedAt or trigger unsolicited cloud sync pushes'
+  );
+
+  const exportAfter = await requestJson('/api/config/fallback/export');
+  assert.equal(exportAfter.response.status, 200);
+  const exportedBundleAfter = JSON.parse(exportAfter.body?.config || '{}');
+  assert.equal(exportedBundleAfter.fallbackModelsText, desiredOrder.join('\n'));
+  const exportedSysRouteAfter = (exportedBundleAfter.routes || []).find((r) => r.id === 'fallback-models');
+  assert.deepEqual(exportedSysRouteAfter?.models, desiredOrder);
+});
+
+test('getPqcBinPath resolves pqc-secrets outside a repo checkout and rejects directories or invalid overrides', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'local-router-pqc-bin-test-'));
+  try {
+    const emptyBundle = join(scratch, 'app', 'Resources');
+    const emptyCwd = join(scratch, 'cwd');
+    const fakeHome = join(scratch, 'home');
+    const userBin = join(fakeHome, '.local', 'bin');
+    const customPathBin = join(scratch, 'custom-path');
+    mkdirSync(emptyBundle, { recursive: true });
+    mkdirSync(emptyCwd, { recursive: true });
+    mkdirSync(userBin, { recursive: true });
+    mkdirSync(customPathBin, { recursive: true });
+
+    const isWin = process.platform === 'win32';
+    const binName = isWin ? 'pqc-secrets.cmd' : 'pqc-secrets';
+
+    // 1. A directory named `pqc-secrets` must be ignored (not returned as a binary).
+    mkdirSync(join(userBin, binName), { recursive: true });
+    const dirIgnored = getPqcBinPath({
+      env: { PATH: isWin ? 'C:\\Windows\\System32' : '/usr/bin:/bin', HOME: fakeHome, USERPROFILE: fakeHome },
+      cwd: emptyCwd,
+      bundleDir: emptyBundle,
+      homeDir: fakeHome
+    });
+    assert.notEqual(dirIgnored, join(userBin, binName), 'Directory named pqc-secrets must never be treated as executable');
+    rmSync(join(userBin, binName), { recursive: true, force: true });
+
+    // 2. Packaged desktop launch (minimal GUI PATH, no repo bin/) resolves ~/.local/bin/pqc-secrets.
+    const homeBinFile = join(userBin, binName);
+    writeFileSync(homeBinFile, isWin ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', 'utf8');
+    if (!isWin) chmodSync(homeBinFile, 0o755);
+
+    const fromHomeBin = getPqcBinPath({
+      env: { PATH: isWin ? 'C:\\Windows\\System32' : '/usr/bin:/bin', HOME: fakeHome, USERPROFILE: fakeHome },
+      cwd: emptyCwd,
+      bundleDir: emptyBundle,
+      homeDir: fakeHome
+    });
+    assert.equal(fromHomeBin, homeBinFile);
+
+    // 3. Explicit PQC_SECRETS_BIN overrides cleanly when valid, and fails closed if missing or relative.
+    const overrideBin = join(customPathBin, 'custom-pqc');
+    writeFileSync(overrideBin, isWin ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', 'utf8');
+    if (!isWin) chmodSync(overrideBin, 0o755);
+
+    assert.equal(
+      getPqcBinPath({
+        env: { PQC_SECRETS_BIN: overrideBin, HOME: fakeHome, USERPROFILE: fakeHome },
+        cwd: emptyCwd,
+        bundleDir: emptyBundle,
+        homeDir: fakeHome
+      }),
+      overrideBin
+    );
+    assert.equal(
+      getPqcBinPath({
+        env: { PQC_SECRETS_BIN: join(scratch, 'does-not-exist'), HOME: fakeHome, USERPROFILE: fakeHome },
+        cwd: emptyCwd,
+        bundleDir: emptyBundle,
+        homeDir: fakeHome
+      }),
+      '',
+      'Invalid explicit PQC_SECRETS_BIN must fail closed'
+    );
+    assert.equal(
+      getPqcBinPath({
+        env: { PQC_SECRETS_BIN: './relative/pqc-secrets', HOME: fakeHome, USERPROFILE: fakeHome },
+        cwd: emptyCwd,
+        bundleDir: emptyBundle,
+        homeDir: fakeHome
+      }),
+      '',
+      'Relative PQC_SECRETS_BIN must fail closed'
+    );
+
+    // 4. When ~/.local/bin has no binary, an absolute directory on PATH resolves it (while `.` is ignored).
+    rmSync(homeBinFile, { force: true });
+    const pathBinFile = join(customPathBin, binName);
+    writeFileSync(pathBinFile, isWin ? '@echo off\r\n' : '#!/bin/sh\nexit 0\n', 'utf8');
+    if (!isWin) chmodSync(pathBinFile, 0o755);
+
+    const sep = isWin ? ';' : ':';
+    assert.equal(
+      getPqcBinPath({
+        env: { PATH: `.${sep}${customPathBin}`, HOME: fakeHome, USERPROFILE: fakeHome },
+        cwd: emptyCwd,
+        bundleDir: emptyBundle,
+        homeDir: fakeHome
+      }),
+      pathBinFile
+    );
+
+    // 5. defaultChildPathEnv keeps minimal GUI PATH entries first and appends user/tool dirs without duplicates.
+    const childPath = defaultChildPathEnv({
+      env: { PATH: '/usr/bin:/bin', HOME: '/Users/example' },
+      homeDir: '/Users/example',
+      platform: 'darwin'
+    });
+    const parts = childPath.split(':');
+    assert.equal(parts[0], '/usr/bin');
+    assert.equal(parts[1], '/bin');
+    assert.ok(parts.includes('/Users/example/.local/bin'));
+    assert.ok(parts.includes('/opt/homebrew/bin'));
+    assert.equal(new Set(parts).size, parts.length, 'defaultChildPathEnv must deduplicate entries');
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
