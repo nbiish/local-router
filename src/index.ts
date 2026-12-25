@@ -77,7 +77,14 @@ import {
 import { loadExpertLogs, LogEntryTracker, createUsageSpyStream } from './expert-logs';
 import { durability, installCrashGuards, installShutdown, trackInFlight } from './durability';
 import { rotateKnownLogs } from './log-rotation';
-import { TrajectoryTracker, TrajectoryChain, TrajectoryExcludedTarget, TrajectoryRecord, TrajectoryReceipt, migrateLegacyTracesIfNeeded, resolveTrajectoryClient, storeReceipt } from './trajectories';
+import { TrajectoryTracker, TrajectoryChain, TrajectoryExcludedTarget, TrajectoryRecord, TrajectoryReceipt, TrajectoryStage, migrateLegacyTracesIfNeeded, recordModalityTrajectory, resolveTrajectoryClient, storeReceipt } from './trajectories';
+import {
+  buildSelfHealedRetryBody,
+  compactTranslationTrace,
+  createToolCallIdRestoreTransform,
+  restoreToolCallIdsInText,
+  translateContextForTarget
+} from './context-translator';
 import { scrubSensitiveText } from './trace-crypto';
 import { healthRegistry, selectForcedLastPassMembers } from './health-registry';
 import { buildWraparoundExecutionPlan, buildEscalatingWraparoundPlan, buildMultiPassExecutionPlan, DEFAULT_FALLBACK_ROUNDS } from './execution-plan';
@@ -117,6 +124,7 @@ import {
   formatModelVariantDisplaySuffix,
   inferModelVariant,
   isBatchOnlyEndpointList,
+  lookupAuthoritativeModelSpec,
   type ModelPricingPer1M,
   type ModelVariantKind,
   pickBaselineModel,
@@ -127,6 +135,7 @@ import {
   readUpstreamNameHint,
   reconcileCrossProviderMetadata,
   reconcileModelMetadata,
+  resolveAuthoritativeMaxOutputTokens,
   resolveBatchEndpointUrl,
   resolveEndpointUrl,
   resolveEndpointUrls
@@ -322,6 +331,10 @@ type AttemptFailure = {
   droppedFields?: string[];
   /** Thinking level coerced by an always-on reasoning model policy (e.g. zai/glm-5.4 none -> low). */
   reasoningCoerced?: { from: string; to: string; reason: string };
+  /** In-situ cross-model context translation summary (non-zero deltas only). */
+  contextTranslation?: Record<string, unknown>;
+  /** Optional fields stripped/adapted during an in-situ recoverable schema-400 self-heal retry. */
+  autoHealedFields?: string[];
 };
 
 type AttemptSuccess = {
@@ -346,6 +359,12 @@ type AttemptSuccess = {
   droppedFields?: string[];
   /** Thinking level coerced by an always-on reasoning model policy (e.g. zai/glm-5.4 none -> low). */
   reasoningCoerced?: { from: string; to: string; reason: string };
+  /** In-situ cross-model context translation summary (non-zero deltas only). */
+  contextTranslation?: Record<string, unknown>;
+  /** Optional fields stripped/adapted during an in-situ recoverable schema-400 self-heal retry. */
+  autoHealedFields?: string[];
+  /** Bidirectional map to restore rewritten portable tool_call_ids on responses. */
+  toolCallIdReverseMap?: Map<string, string>;
 };
 
 type AttemptResult =
@@ -414,6 +433,12 @@ const SYSTEM_FALLBACK_ROUTE_ID = 'fallback-models';
  */
 const EMBEDDING_FALLBACK_ROUTE_ID = 'fallback-embedding';
 const DECISION_FALLBACK_ROUTE_ID = 'fallback-decision';
+const IMAGE_FALLBACK_ROUTE_ID = 'fallback-image';
+const VIDEO_FALLBACK_ROUTE_ID = 'fallback-video';
+const AUDIO_TTS_FALLBACK_ROUTE_ID = 'fallback-audio-tts';
+const AUDIO_STT_FALLBACK_ROUTE_ID = 'fallback-audio-stt';
+const RERANK_FALLBACK_ROUTE_ID = 'fallback-rerank';
+const PRIVATE_TEE_ROUTE_ID = 'private-tee';
 
 /**
  * Seed steps for `fallback-embedding`.
@@ -1582,10 +1607,27 @@ function enrichModelVariantMetadata(model: ProviderModel): ProviderModel {
  * `cursor-*` row) has reasoning but no adjustable dial, and advertising one would render a
  * selector that cannot move.
  */
+function modelSupportsImages(model: ProviderModel): boolean {
+  if (model.supportsImages) return true;
+  if (model.provider === FALLBACK_PROVIDER_NAME) {
+    const route = findFallbackModel(model.model);
+    if (!route) return false;
+    return activeFallbackModels(route).some((step) => {
+      const member = findCatalogModel(step) || findProviderModel(step);
+      return member ? modelSupportsImages(member) : false;
+    });
+  }
+  // Custom providers publish their own explicit modalities (e.g. text-only);
+  // never override an explicit `supportsImages: false` on a custom provider.
+  if (isCustomProvider(model.provider)) return false;
+  const spec = lookupAuthoritativeModelSpec(model.model || model.id);
+  return Boolean(spec?.vision);
+}
+
 function modelCapabilities(model: ProviderModel) {
   const capabilities = ['completion'];
   if (model.supportsTools) capabilities.push('tools');
-  if (model.supportsImages) capabilities.push('vision');
+  if (modelSupportsImages(model)) capabilities.push('vision');
   // Same question as `capabilities.reasoning` on the OpenAI wire — does this
   // model reason — so both wires answer it the same way. The selectable levels
   // are reported separately as `reasoning_efforts`.
@@ -1598,7 +1640,12 @@ function modelMaxInputTokens(model: ProviderModel) {
 }
 
 function modelMaxOutputTokens(model: ProviderModel) {
-  return model.outputTokens || DEFAULT_OUTPUT_TOKENS;
+  return resolveAuthoritativeMaxOutputTokens(
+    model.model || model.id,
+    model.outputTokens,
+    model.contextLength,
+    DEFAULT_OUTPUT_TOKENS
+  );
 }
 
 /**
@@ -4140,7 +4187,7 @@ function openAIModelEntry(model: ProviderModel) {
     max_output_tokens: modelMaxOutputTokens(model),
     capabilities: {
       toolCalling: model.supportsTools,
-      imageInput: model.supportsImages,
+      imageInput: modelSupportsImages(model),
       // `caching` reports whether a cache exists at all, which is a different
       // question from whether this proxy can mark a breakpoint. Reporting the
       // per-model registry flag made 142 of 146 live models claim "no caching"
@@ -7115,7 +7162,73 @@ enforceEmbeddingProviderOrder();
 /** True when a route id names a purpose-scoped (non-chat) chain. */
 function isPurposeFallbackRoute(routeId: string): boolean {
   const id = normalizeFallbackRouteId(routeId);
-  return id === EMBEDDING_FALLBACK_ROUTE_ID || id === DECISION_FALLBACK_ROUTE_ID;
+  return (
+    id === EMBEDDING_FALLBACK_ROUTE_ID ||
+    id === DECISION_FALLBACK_ROUTE_ID ||
+    id === IMAGE_FALLBACK_ROUTE_ID ||
+    id === VIDEO_FALLBACK_ROUTE_ID ||
+    id === AUDIO_TTS_FALLBACK_ROUTE_ID ||
+    id === AUDIO_STT_FALLBACK_ROUTE_ID ||
+    id === RERANK_FALLBACK_ROUTE_ID
+  );
+}
+
+const WAFER_ZDR_PRIVATE_MODELS = new Set([
+  'glm-5.1',
+  'kimi-k2.6',
+  'deepseek-v4-pro',
+  'deepseek-v4.1-flash',
+  'deepseek-v4.1-flash-1214',
+  'glm-5.2',
+  'glm-5.3',
+  'glm-5.3-flash',
+  'kimi-k3',
+  'deepseek-v4-flash-0731-fast'
+]);
+
+/**
+ * True ONLY when a target model qualifies for `local-router/private-tee`:
+ *   1. Verified `:tee` confidential enclave model (hardware-encrypted, zero retention),
+ *   2. Wafer ZDR-eligible model (sent with `Wafer-ZDR: required` header), or
+ *   3. Local non-cloud backend (`ollama` local tag, `llama-cpp`, `llama-local`, `unsloth`).
+ * Fails closed: never admits standard non-TEE/non-ZDR cloud endpoints.
+ */
+export function isPrivateTeeOrZdrModel(modelId: string): boolean {
+  const target = resolveModelTarget(modelId);
+  if (!target) return false;
+  const catalog = findCatalogModel(modelId) || findProviderModel(modelId);
+  const actual = String(target.actualModel || '');
+  const provider = canonicalProviderSlug(target.providerName);
+
+  if (
+    catalog?.variant === 'confidential-tee' ||
+    inferModelVariant(actual, catalog?.endpoints) === 'confidential-tee' ||
+    /(?:^|[:/-])tee(?:-paid)?$/i.test(modelId)
+  ) {
+    return true;
+  }
+  if (provider === 'llama-cpp' || provider === 'llama-local' || provider === 'unsloth') {
+    return true;
+  }
+  if (provider === 'ollama' && !/:cloud$/i.test(actual) && !/-cloud$/i.test(modelId)) {
+    return true;
+  }
+  if (provider === 'wafer-serverless' && WAFER_ZDR_PRIVATE_MODELS.has(actual.toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+
+function isBatchOnlyModelStep(modelId: string): boolean {
+  const catalog = findCatalogModel(modelId) || findProviderModel(modelId);
+  const target = resolveModelTarget(modelId);
+  const actual = target?.actualModel || modelId;
+  return (
+    isBatchOnlyEndpointList(catalog?.endpoints) ||
+    /:batch$/i.test(actual) ||
+    /-batch$/i.test(modelId) ||
+    inferModelVariant(actual, catalog?.endpoints) === 'batch'
+  );
 }
 
 /**
@@ -7985,9 +8098,10 @@ const OUT_OF_FUNDS_RE = /insufficient[_\s-]?quota|exceeded your current quota|in
 // Measured live 2026-11-20: 45 stages were 200 completions classified as auth.
 const AUTH_RE = /invalid[_\s-]?api[_\s-]?key|unauthorized|(^|[^a-z])auth(entication|orization)?[_\s-]?(failed|error|required|denied)|credentials|access[_\s-]?denied|token[_\s-]?invalid|expired[_\s-]?key/;
 // Free-tier / plan quota exhaustion patterns that often arrive on HTTP 429
-// (e.g. OpenCode Zen `FreeUsageLimitError: Free usage limit reached`) and must
-// park as quota exhaustion rather than a short burst rate limit.
-const QUOTA_EXHAUSTION_RE = /free[_\s-]?usage[_\s-]?limit|freeusagelimiterror|usage[_\s-]?limit[_\s-]?reached|daily[_\s-]?limit[_\s-]?(?:reached|exceeded)|monthly[_\s-]?limit[_\s-]?(?:reached|exceeded)|quota[_\s-]?exceeded|out[_\s-]?of[_\s-]?quota/;
+// (e.g. OpenCode Zen `FreeUsageLimitError` or Xiaomi MiMo `quota exhausted`
+// `type: "limitation"`) and must park as quota exhaustion rather than a short
+// burst rate limit.
+const QUOTA_EXHAUSTION_RE = /free[_\s-]?usage[_\s-]?limit|freeusagelimiterror|usage[_\s-]?limit[_\s-]?reached|daily[_\s-]?limit[_\s-]?(?:reached|exceeded)|monthly[_\s-]?limit[_\s-]?(?:reached|exceeded)|quota[_\s-]?(?:exceeded|exhausted)|out[_\s-]?of[_\s-]?quota|"type"\s*:\s*"limitation"/;
 const USAGE_LIMIT_RE = /rate[_\s-]?limit|too many requests|usage[_\s-]?limit|quota|requests per/;
 const USAGE_ERROR_RE = /api[_\s-]?usage[_\s-]?error|unknown model|context[_\s-]?length|invalid[_\s-]?request|bad[_\s-]?request|validation|does not support|maximum.*tokens/;
 const UNAVAILABLE_RE = /unavailable|maintenance|downtime|temporarily[_\s-]?unavailable|service[_\s-]?unavailable/;
@@ -8279,26 +8393,108 @@ function classifyStreamChunkAsError(chunk: string): boolean {
  * surfaced to the client as a 500 with that text instead of an answer. Every
  * return path below therefore returns a NEW Response over a rebuilt stream.
  */
+const PRE_COMMIT_STREAM_BUFFER_BYTES = 65_536;
+const PRE_COMMIT_STREAM_TIMEOUT_MS = 12_000;
+
+function sseFrameHasSubstantiveOutput(frame: string): boolean {
+  const dataLines = frame
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trim())
+    .filter((line) => line.length > 0 && line !== '[DONE]');
+  for (const payload of dataLines) {
+    try {
+      const parsed = JSON.parse(payload);
+      const choice = parsed?.choices?.[0];
+      const delta = choice?.delta || choice?.message;
+      if (delta) {
+        if (typeof delta.content === 'string' && delta.content.length > 0) return true;
+        if (Array.isArray(delta.tool_calls) && delta.tool_calls.length > 0) return true;
+        if (delta.function_call && typeof delta.function_call === 'object') return true;
+      }
+      // Anthropic / Responses non-delta event shapes
+      if (parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'text_delta' && parsed?.delta?.text) return true;
+      if (parsed?.type === 'response.output_text.delta' && parsed?.delta) return true;
+    } catch {
+      // non-JSON SSE line — keep reading
+    }
+  }
+  return false;
+}
+
+/**
+ * Bounded Pre-Commit Stream Guard: inspects SSE frames BEFORE HTTP 200 headers
+ * commit to the client.
+ *
+ * Buffers frames (up to 64 KB / 12 s) until either:
+ *   - the first substantive visible content / tool_calls delta arrives (commit & replay verbatim),
+ *   - the 64 KB cap or 12 s pre-commit budget is reached (commit & replay verbatim so long thinking flows live),
+ *   - an error frame arrives before commit (fail over cleanly with `errorText`), OR
+ *   - the stream terminates (`[DONE]` or EOF) with ZERO visible content and ZERO tool calls
+ *     (fail over cleanly with `emptyBeforeCommit: true`, preventing mid-thinking empty answers from breaking agent turns).
+ */
 async function peekStreamForErrorFrame(
   response: globalThis.Response
-): Promise<{ response: globalThis.Response; errorText?: string }> {
+): Promise<{ response: globalThis.Response; errorText?: string; emptyBeforeCommit?: boolean }> {
   if (!response.body) return { response };
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let consumed = '';
+  let inspectedOffset = 0;
   let readError: unknown;
+  let sawSubstantive = false;
+  let sawErrorFrame: string | undefined;
+  let streamEnded = false;
+  const deadline = Date.now() + PRE_COMMIT_STREAM_TIMEOUT_MS;
+
   try {
-    // Read until one frame delimiter, or a small cap, whichever comes first.
-    while (!consumed.includes('\n\n') && consumed.length < 8192) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    while (consumed.length < PRE_COMMIT_STREAM_BUFFER_BYTES && Date.now() < deadline) {
+      const remainingMs = Math.max(50, deadline - Date.now());
+      let timeoutHandle: NodeJS.Timeout | undefined;
+      const chunkResult = await Promise.race([
+        reader.read(),
+        new Promise<{ timedOut: true }>((resolve) => {
+          timeoutHandle = setTimeout(() => resolve({ timedOut: true }), remainingMs);
+        })
+      ]);
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if ('timedOut' in chunkResult) break;
+      const { done, value } = chunkResult;
+      if (done) {
+        streamEnded = true;
+        break;
+      }
       consumed += decoder.decode(value, { stream: true });
+
+      // Inspect every complete SSE frame arrived so far.
+      let sepIdx: number;
+      while ((sepIdx = consumed.indexOf('\n\n', inspectedOffset)) >= 0) {
+        const frame = consumed.slice(inspectedOffset, sepIdx).trim();
+        inspectedOffset = sepIdx + 2;
+        if (!frame) continue;
+        if (frame === 'data: [DONE]') {
+          streamEnded = true;
+          break;
+        }
+        if (isStreamErrorFrame(frame)) {
+          sawErrorFrame = frame;
+          break;
+        }
+        if (sseFrameHasSubstantiveOutput(frame)) {
+          sawSubstantive = true;
+          break;
+        }
+      }
+      if (sawErrorFrame || sawSubstantive || streamEnded) break;
+    }
+    if (streamEnded && inspectedOffset < consumed.length) {
+      const trailing = consumed.slice(inspectedOffset).trim();
+      if (trailing && trailing !== 'data: [DONE]') {
+        if (isStreamErrorFrame(trailing)) sawErrorFrame = trailing;
+        else if (sseFrameHasSubstantiveOutput(trailing)) sawSubstantive = true;
+      }
     }
   } catch (error) {
-    // A read failure is not evidence about the provider's answer shape; hand the
-    // stream back and let the normal path report it. The bytes already consumed
-    // (and the error itself) must still reach downstream, because the reader has
-    // taken them off the original body.
     readError = error;
   }
 
@@ -8307,8 +8503,15 @@ async function peekStreamForErrorFrame(
     const rebuilt = new ReadableStream<Uint8Array>({
       start(controller) {
         if (consumed) controller.enqueue(new TextEncoder().encode(consumed));
+        if (streamEnded && !readError) {
+          controller.close();
+        }
       },
       async pull(controller) {
+        if (streamEnded && !readError) {
+          controller.close();
+          return;
+        }
         if (readError) {
           controller.error(readError);
           return;
@@ -8331,11 +8534,20 @@ async function peekStreamForErrorFrame(
 
   if (readError) return { response: rebuild() };
 
-  const frames = consumed.split('\n\n');
-  const head = (frames.find((frame) => frame.trim().length > 0) || '').trim();
-  if (head && head !== 'data: [DONE]' && isStreamErrorFrame(head)) {
+  if (sawErrorFrame) {
     try { await reader.cancel(); } catch { /* already closed */ }
-    return { response, errorText: head };
+    return { response, errorText: sawErrorFrame };
+  }
+
+  // Stream ended cleanly or abruptly BEFORE any visible content or tool calls arrived:
+  // fail over silently before committing HTTP 200 to the agent harness.
+  if (streamEnded && !sawSubstantive) {
+    try { await reader.cancel(); } catch { /* already closed */ }
+    return {
+      response,
+      errorText: 'Upstream stream completed with zero visible content or tool calls before commit.',
+      emptyBeforeCommit: true
+    };
   }
 
   return { response: rebuild() };
@@ -9018,19 +9230,11 @@ async function proxyModelAttempt(
   }
 
   // Inject Wafer AI ZDR header for eligible models
-  const ZDR_ELIGIBLE_MODELS = new Set([
-    'GLM-5.1',
-    'Kimi-K2.6',
-    'deepseek-v4-pro',
-    'DeepSeek-V4.1-Flash',
-    'deepseek-v4.1-flash',
-    'GLM-5.2',
-    'GLM-5.3',
-    'GLM-5.3-Flash',
-    'Kimi-K3',
-    'DeepSeek-V4-Flash-0731-Fast'
-  ]);
-  if (target.providerName === 'wafer-serverless' && waferZdrEnabled && ZDR_ELIGIBLE_MODELS.has(target.actualModel)) {
+  if (
+    target.providerName === 'wafer-serverless' &&
+    (waferZdrEnabled || Boolean(fallbackData?.requirePrivateTee)) &&
+    WAFER_ZDR_PRIVATE_MODELS.has(String(target.actualModel || '').toLowerCase())
+  ) {
     providerHeaders['Wafer-ZDR'] = 'required';
   }
   if (target.providerName === 'openrouter' || target.providerName === 'openrouter-presets') {
@@ -9049,10 +9253,20 @@ async function proxyModelAttempt(
     }
   }
 
-  const requestBody = {
+  const rawRequestBody = {
     ...body,
     model: target.actualModel
   };
+  // In-situ cross-model context translation: normalize roles (`developer` -> `system`),
+  // strip foreign reasoning fields on failover, normalize tool_call_ids bidirectionally,
+  // stringify array tool outputs, heal orphaned tool results, and adapt `max_completion_tokens`.
+  const contextTranslated = translateContextForTarget(rawRequestBody, {
+    providerName: target.providerName,
+    modelName: target.actualModel,
+    isFailover: Boolean(fallbackData && fallbackData.primaryStage === false)
+  });
+  const contextTranslationSummary = compactTranslationTrace(contextTranslated.trace);
+  const requestBody = contextTranslated.body;
   // Operator contract (2026-09-04): the proxy never invents a thinking level.
   // The caller's own level is re-expressed in whichever dialect this provider
   // reads (`src/provider-policy.ts`).
@@ -9084,60 +9298,86 @@ async function proxyModelAttempt(
   // because a strict surface rejects a router-injected field exactly as hard as
   // a caller's. A lenient surface is untouched.
   const fieldGate = dropUnsupportedRequestFields(cachedRequestBody, target.providerName, target.actualModel);
-  const finalBody = provider.formatBody ? provider.formatBody(fieldGate.body) : fieldGate.body;
+  let finalBody = provider.formatBody ? provider.formatBody(fieldGate.body) : fieldGate.body;
   // Captured once, attached to BOTH outcomes: the failure path is where an
   // outbound body is most needed (a router-authored 400) and where it was
   // previously unavailable. The trajectory spills it and keeps only a sha:
   // handle, so this string does not outlive the attempt.
-  const outboundBody = JSON.stringify(finalBody);
+  let outboundBody = JSON.stringify(finalBody);
   const allDroppedFields = Array.from(new Set([...reasoningResult.trace.strippedFields, ...fieldGate.dropped]));
-  const shaping = {
+  let autoHealedFields: string[] | undefined;
+  const buildShaping = () => ({
     ...(clamped.clamped ? { clampedTokens: clamped.clamped } : {}),
     ...(allDroppedFields.length > 0 ? { droppedFields: allDroppedFields } : {}),
-    ...(reasoningResult.trace.coerced ? { reasoningCoerced: reasoningResult.trace.coerced } : {})
-  };
+    ...(reasoningResult.trace.coerced ? { reasoningCoerced: reasoningResult.trace.coerced } : {}),
+    ...(contextTranslationSummary ? { contextTranslation: contextTranslationSummary as Record<string, unknown> } : {}),
+    ...(autoHealedFields && autoHealedFields.length > 0 ? { autoHealedFields } : {})
+  });
 
   const attemptStartedAt = Date.now();
   try {
     const chatUrl = `${provider.baseUrl}/chat/completions`;
-    // Timeout shape (measured live 2026-11-20): `AbortSignal.timeout(15000)` was
-    // used for streaming attempts, but that signal is a deadline on the WHOLE
-    // response, not time-to-first-byte. A real opus turn that streams for longer
-    // than 15 s was therefore cut mid-generation — 14 771 bytes delivered, no
-    // `message_stop` — which Claude Code reports as "The response stream was
-    // malformed". A stream's lifetime is its own business; what the router must
-    // bound is how long it waits for the FIRST byte. The signal below aborts only
-    // if headers never arrive, and an idle watchdog (installed by the caller once
-    // the body is flowing) covers a stall after that.
     const firstByteMs = stream ? STREAM_FIRST_BYTE_TIMEOUT_MS : NON_STREAM_TIMEOUT_MS;
-    const attemptAbort = new AbortController();
-    const firstByteTimer = setTimeout(() => {
-      attemptAbort.abort(new Error(`No response headers within ${firstByteMs} ms`));
-    }, firstByteMs);
-    let response: globalThis.Response;
-    try {
-      const chatFetchInit: RequestInit = {
-        method: 'POST',
-        headers: providerHeaders,
-        body: outboundBody,
-        signal: attemptAbort.signal
-      };
-      // SSRF guard: custom providers have user-controlled endpoints.
-      response = isCustomProvider(target.providerName)
-        ? await safeFetch(chatUrl, chatFetchInit)
-        : await fetch(chatUrl, chatFetchInit);
-    } finally {
-      // Headers arrived (or the wait failed): the body's own watchdog takes over.
-      clearTimeout(firstByteTimer);
+    const executeUpstreamFetch = async (serializedBody: string): Promise<globalThis.Response> => {
+      const attemptAbort = new AbortController();
+      const firstByteTimer = setTimeout(() => {
+        attemptAbort.abort(new Error(`No response headers within ${firstByteMs} ms`));
+      }, firstByteMs);
+      try {
+        const chatFetchInit: RequestInit = {
+          method: 'POST',
+          headers: providerHeaders,
+          body: serializedBody,
+          signal: attemptAbort.signal
+        };
+        return isCustomProvider(target.providerName)
+          ? await safeFetch(chatUrl, chatFetchInit)
+          : await fetch(chatUrl, chatFetchInit);
+      } finally {
+        clearTimeout(firstByteTimer);
+      }
+    };
+
+    let response = await executeUpstreamFetch(outboundBody);
+
+    // Deterministic in-situ self-healing for recoverable schema HTTP 400/422 rejections:
+    // if upstream rejected a specific optional field or strict `json_schema`, strip/adapt
+    // ONLY what was rejected and retry once cleanly without wasting a failover step.
+    if (!response.ok && (response.status === 400 || response.status === 422)) {
+      const firstErrText = await response.text();
+      const healed = buildSelfHealedRetryBody(finalBody, response.status, firstErrText);
+      if (healed) {
+        finalBody = healed.body;
+        outboundBody = JSON.stringify(finalBody);
+        autoHealedFields = healed.healedFields;
+        console.log(
+          `[self-heal] ${target.providerName}/${target.actualModel}: adapted rejected schema field(s) [${healed.healedFields.join(', ')}] and retrying in-situ.`
+        );
+        response = await executeUpstreamFetch(outboundBody);
+      } else {
+        const responseHeaders: Record<string, string | undefined> = {};
+        for (const name of ['retry-after', 'x-ratelimit-reset', 'x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens']) {
+          const value = response.headers.get(name);
+          if (value) responseHeaders[name] = value;
+        }
+        const rawError: AttemptFailure = {
+          errorType: 'upstream_http',
+          providerName: target.providerName,
+          actualModel: target.actualModel,
+          status: response.status,
+          message: `Provider error (${response.status})`,
+          responseText: firstErrText,
+          outboundBody,
+          ...buildShaping(),
+          ...(Object.keys(responseHeaders).length > 0 ? { responseHeaders } : {})
+        };
+        return { ok: false, error: normalizeHttpFailure(rawError) };
+      }
     }
 
-    // Stream pre-flight: some upstreams answer 200 with an SSE stream whose
-    // ONLY frame is an error (an auth failure, a quota message). Forwarding that
-    // to the client is a failed turn the chain never gets to route around —
-    // `isStreamErrorFrame` existed for exactly this and was never called, so
-    // `mid_stream_error` had no producer. Peeking one frame lets the chain try
-    // the next member instead; if the frame is real content, the body is
-    // reconstructed and nothing downstream can tell the difference.
+    // Pre-commit stream guard: buffer up to first visible output/tool_call (or cap)
+    // so an upstream that answers 200 then errors or ends empty fails over silently
+    // before HTTP 200 headers ever commit to the agent harness.
     let effectiveResponse = response;
     if (response.ok && stream) {
       const peeked = await peekStreamForErrorFrame(response);
@@ -9146,14 +9386,16 @@ async function proxyModelAttempt(
           ok: false,
           error: {
             ...normalizeHttpFailure({
-              errorType: 'upstream_http',
+              errorType: peeked.emptyBeforeCommit ? 'empty_completion' : 'upstream_http',
               providerName: target.providerName,
               actualModel: target.actualModel,
               status: response.status,
-              message: `Provider answered 200 but the stream reported an error before any content.`,
+              message: peeked.emptyBeforeCommit
+                ? 'Provider stream ended with zero visible content or tool calls before commit.'
+                : 'Provider answered 200 but the stream reported an error before any content.',
               responseText: peeked.errorText,
               outboundBody,
-              ...shaping
+              ...buildShaping()
             })
           }
         };
@@ -9178,7 +9420,7 @@ async function proxyModelAttempt(
         message: `Provider error (${response.status})`,
         responseText,
         outboundBody,
-        ...shaping,
+        ...buildShaping(),
         ...(Object.keys(responseHeaders).length > 0 ? { responseHeaders } : {})
       };
       return { ok: false, error: normalizeHttpFailure(rawError) };
@@ -9210,7 +9452,7 @@ async function proxyModelAttempt(
               : 'Provider returned error in 200 response body',
             responseText: responseBodyText,
             outboundBody,
-            ...shaping
+            ...buildShaping()
           };
           return { ok: false, error: normalizeHttpFailure(bodyError) };
         }
@@ -9228,7 +9470,8 @@ async function proxyModelAttempt(
         requestBody: finalBody,
         outboundBody,
         response: effectiveResponse,
-        ...shaping
+        ...(contextTranslated.toolCallIdReverseMap.size > 0 ? { toolCallIdReverseMap: contextTranslated.toolCallIdReverseMap } : {}),
+        ...buildShaping()
       }
     };
   } catch (error: any) {
@@ -9400,6 +9643,18 @@ async function sendSuccessfulProxyResponse(
         });
       }
 
+      const idRestoreTransform = success.toolCallIdReverseMap
+        ? createToolCallIdRestoreTransform(success.toolCallIdReverseMap)
+        : null;
+      if (idRestoreTransform) {
+        idRestoreTransform.on('error', (err: unknown) => {
+          console.error('[proxy] idRestoreTransform stream error:', err instanceof Error ? err.message : String(err));
+        });
+      }
+      const headStream = idRestoreTransform
+        ? nodeStream.pipe(errorObserver).pipe(idRestoreTransform)
+        : nodeStream.pipe(errorObserver);
+
       if (outputFormat.startsWith('ollama')) {
         const isGenerate = outputFormat === 'ollama_generate';
         const transform = createOllamaStreamTransform(model, isGenerate);
@@ -9407,9 +9662,9 @@ async function sendSuccessfulProxyResponse(
           teardown('ollama_transform_error', err instanceof Error ? err.message : String(err));
         });
         if (spyStream) {
-          nodeStream.pipe(errorObserver).pipe(transform).pipe(spyStream).pipe(res);
+          headStream.pipe(transform).pipe(spyStream).pipe(res);
         } else {
-          nodeStream.pipe(errorObserver).pipe(transform).pipe(res);
+          headStream.pipe(transform).pipe(res);
         }
       } else {
         const stripTransform = createOpenAIReasoningStripTransform();
@@ -9417,9 +9672,9 @@ async function sendSuccessfulProxyResponse(
           teardown('strip_transform_error', err instanceof Error ? err.message : String(err));
         });
         if (spyStream) {
-          nodeStream.pipe(errorObserver).pipe(stripTransform).pipe(spyStream).pipe(res);
+          headStream.pipe(stripTransform).pipe(spyStream).pipe(res);
         } else {
-          nodeStream.pipe(errorObserver).pipe(stripTransform).pipe(res);
+          headStream.pipe(stripTransform).pipe(res);
         }
       }
 
@@ -9493,7 +9748,16 @@ async function sendSuccessfulProxyResponse(
     }
     return;
   }
-  const normalizedUpstream = normalizeGatewayChatCompletionBody(success.providerName, upstreamData);
+  let normalizedUpstream = normalizeGatewayChatCompletionBody(success.providerName, upstreamData);
+  if (success.toolCallIdReverseMap && success.toolCallIdReverseMap.size > 0) {
+    try {
+      normalizedUpstream = JSON.parse(
+        restoreToolCallIdsInText(JSON.stringify(normalizedUpstream), success.toolCallIdReverseMap)
+      );
+    } catch {
+      // Keep original object if serialization round-trip ever fails
+    }
+  }
   const data = stripReasoningMetadata(normalizedUpstream) as Record<string, unknown>;
 
   if (logTracker) {
@@ -9575,14 +9839,15 @@ export function fallbackExecutionPlan(fallbackRoute: FallbackModel, body?: any) 
       const m = findCatalogModel(modelId) || findProviderModel(modelId) || resolveFallbackAliasMetadata(modelId);
       return {
         contextLength: m?.contextLength || DEFAULT_CONTEXT_LENGTH,
-        outputTokens: m?.outputTokens || DEFAULT_OUTPUT_TOKENS,
-        supportsImages: Boolean(m?.supportsImages),
+        outputTokens: m ? modelMaxOutputTokens(m) : DEFAULT_OUTPUT_TOKENS,
+        supportsImages: m ? modelSupportsImages(m) : false,
         supportsTools: m?.supportsTools ?? true,
         supportsCache: Boolean(m?.supportsCache),
         supportsReasoning: m ? modelSupportsReasoning(m) : false,
         // The dial count, not the capability: a caller who chose a level needs a
         // model that can be told that level.
-        reasoningLevelCount: m ? reasoningEffortLevels(m).length : 0
+        reasoningLevelCount: m ? reasoningEffortLevels(m).length : 0,
+        isBatchOnly: isBatchOnlyModelStep(modelId)
       };
     }).eligible;
   })();
@@ -9774,18 +10039,24 @@ function directShapingFacts(source: {
   clampedTokens?: { requested: number; clamped: number };
   droppedFields?: string[];
   reasoningCoerced?: { from: string; to: string; reason: string };
+  contextTranslation?: Record<string, unknown>;
+  autoHealedFields?: string[];
 }): {
   outbound?: TrajectoryReceipt;
   clampedTokens?: { requested: number; clamped: number };
   droppedFields?: string[];
   reasoningCoerced?: { from: string; to: string; reason: string };
+  contextTranslation?: Record<string, unknown>;
+  autoHealedFields?: string[];
 } {
   const receipt = source.outboundBody ? storeReceipt(source.outboundBody) : undefined;
   return {
     ...(receipt ? { outbound: receipt } : {}),
     ...(source.clampedTokens ? { clampedTokens: source.clampedTokens } : {}),
     ...(source.droppedFields && source.droppedFields.length > 0 ? { droppedFields: source.droppedFields } : {}),
-    ...(source.reasoningCoerced ? { reasoningCoerced: source.reasoningCoerced } : {})
+    ...(source.reasoningCoerced ? { reasoningCoerced: source.reasoningCoerced } : {}),
+    ...(source.contextTranslation ? { contextTranslation: source.contextTranslation } : {}),
+    ...(source.autoHealedFields && source.autoHealedFields.length > 0 ? { autoHealedFields: source.autoHealedFields } : {})
   };
 }
 
@@ -10065,7 +10336,26 @@ async function handleChatCompletion(req: Request, res: Response, bodyOverrides?:
       req.headers
     );
     const clientName = clientResolution.client;
-    const fallbackRoute = findFallbackModel(model);
+    const normalizedRequested = normalizeFallbackRouteId(String(model));
+    const isPrivateTeeRequest = normalizedRequested === PRIVATE_TEE_ROUTE_ID;
+    let fallbackRoute = findFallbackModel(model);
+    if (isPrivateTeeRequest) {
+      const sourceRoute = fallbackRoute || findSystemFallback();
+      const activeSourceModels = sourceRoute ? activeFallbackModels(sourceRoute) : [];
+      const privateModels = activeSourceModels.filter((step) => isPrivateTeeOrZdrModel(step));
+      if (privateModels.length === 0) {
+        return res.status(503).json({
+          error: 'local-router/private-tee failed closed: no verified :tee confidential enclave, Wafer ZDR, or local backend models are configured in your fallback chain.',
+          errorType: 'private_tee_unavailable',
+          provider: 'local-router'
+        });
+      }
+      fallbackRoute = {
+        id: PRIVATE_TEE_ROUTE_ID,
+        models: privateModels,
+        disabledModels: []
+      };
+    }
     const logTracker = new LogEntryTracker(
       clientName,
       String(model),
@@ -10245,12 +10535,13 @@ async function executeFallbackRoute(
     const m = findCatalogModel(modelId) || findProviderModel(modelId) || resolveFallbackAliasMetadata(modelId);
     return {
       contextLength: m?.contextLength || DEFAULT_CONTEXT_LENGTH,
-      outputTokens: m?.outputTokens || DEFAULT_OUTPUT_TOKENS,
-      supportsImages: Boolean(m?.supportsImages),
+      outputTokens: m ? modelMaxOutputTokens(m) : DEFAULT_OUTPUT_TOKENS,
+      supportsImages: m ? modelSupportsImages(m) : false,
       supportsTools: m?.supportsTools ?? true,
       supportsCache: Boolean(m?.supportsCache),
       supportsReasoning: m ? modelSupportsReasoning(m) : false,
-      reasoningLevelCount: m ? reasoningEffortLevels(m).length : 0
+      reasoningLevelCount: m ? reasoningEffortLevels(m).length : 0,
+      isBatchOnly: isBatchOnlyModelStep(modelId)
     };
   });
 
@@ -10413,18 +10704,24 @@ async function executeFallbackRoute(
     clampedTokens?: { requested: number; clamped: number };
     droppedFields?: string[];
     reasoningCoerced?: { from: string; to: string; reason: string };
+    contextTranslation?: Record<string, unknown>;
+    autoHealedFields?: string[];
   }): {
     outbound?: TrajectoryReceipt;
     clampedTokens?: { requested: number; clamped: number };
     droppedFields?: string[];
     reasoningCoerced?: { from: string; to: string; reason: string };
+    contextTranslation?: Record<string, unknown>;
+    autoHealedFields?: string[];
   } => {
     const receipt = source.outboundBody ? storeReceipt(source.outboundBody) : undefined;
     return {
       ...(receipt ? { outbound: receipt } : {}),
       ...(source.clampedTokens ? { clampedTokens: source.clampedTokens } : {}),
       ...(source.droppedFields && source.droppedFields.length > 0 ? { droppedFields: source.droppedFields } : {}),
-      ...(source.reasoningCoerced ? { reasoningCoerced: source.reasoningCoerced } : {})
+      ...(source.reasoningCoerced ? { reasoningCoerced: source.reasoningCoerced } : {}),
+      ...(source.contextTranslation ? { contextTranslation: source.contextTranslation } : {}),
+      ...(source.autoHealedFields && source.autoHealedFields.length > 0 ? { autoHealedFields: source.autoHealedFields } : {})
     };
   };
 
@@ -10481,6 +10778,7 @@ async function executeFallbackRoute(
         targetModel: stage.model,
         totalStages: plan.length,
         primaryStage: stage.primary,
+        requirePrivateTee: fallbackRoute.id === PRIVATE_TEE_ROUTE_ID,
         failoverErrorType: isClassifiedFailoverError(lastFailure?.errorType || '') ? (lastFailure as AttemptFailure).errorType : undefined
       };
 
@@ -10857,86 +11155,373 @@ async function resolveModalityProxyTarget(
   return { ok: true, providerName, provider, actualModel, targetUrl, headers };
 }
 
+type ModalityKind = 'image' | 'video' | 'audio-tts' | 'audio-stt' | 'rerank' | 'extraction' | 'batch';
+
+function extractMultipartFormField(buf: Buffer, fieldName: string): string | undefined {
+  // Scan only the non-binary header/small-field text safely via latin1 (1:1 byte preserving).
+  const text = buf.toString('latin1');
+  const escaped = fieldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`Content-Disposition:\\s*form-data;[^\\r\\n]*name="${escaped}"[^\\r\\n]*\\r?\\n\\r?\\n([^\\r\\n]+)`, 'i');
+  const m = text.match(re);
+  return m && m[1] ? m[1].trim() : undefined;
+}
+
+function replaceMultipartFormField(buf: Buffer, fieldName: string, nextValue: string): Buffer {
+  const text = buf.toString('latin1');
+  const escaped = fieldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(Content-Disposition:\\s*form-data;[^\\r\\n]*name="${escaped}"[^\\r\\n]*\\r?\\n\\r?\\n)([^\\r\\n]+)`, 'i');
+  if (!re.test(text)) return buf;
+  return Buffer.from(text.replace(re, `$1${nextValue}`), 'latin1');
+}
+
 async function forwardModalityProxyRequest(
   req: Request,
   res: Response,
   options: {
     method: 'GET' | 'POST';
     endpointPath: string;
+    modality?: ModalityKind;
     suffix?: string;
     fallbackPath?: string;
+    fallbackRouteId?: string;
     binaryResponse?: boolean;
     requireApiKey?: boolean;
     modelName?: string;
     /** Optional query string keys forwarded upstream (allowlisted). */
     forwardQueryKeys?: string[];
+    /** When true, convert JSON `{ file_b64, filename, mime_type, ... }` into multipart FormData upstream. */
+    multipartAudioJson?: boolean;
   }
 ): Promise<void> {
-  const modelName = options.modelName
-    ?? (options.method === 'POST' && typeof req.body?.model === 'string' ? req.body.model.trim() : undefined);
-  const target = await resolveModalityProxyTarget(req, {
-    endpointPath: options.endpointPath,
-    modelName,
-    fallbackPath: options.fallbackPath,
-    requireApiKey: options.requireApiKey
-  });
-  if (!target.ok) {
-    res.status(target.status).json({ error: target.error });
+  const startedAt = Date.now();
+  const multipartModel = options.method === 'POST' && Buffer.isBuffer(req.body)
+    ? extractMultipartFormField(req.body, 'model')
+    : undefined;
+  const queryModel = typeof req.query.model === 'string' && req.query.model.trim()
+    ? req.query.model.trim()
+    : undefined;
+  const requestedModel = options.modelName
+    ?? (options.method === 'POST' && typeof req.body?.model === 'string' ? req.body.model.trim() : undefined)
+    ?? multipartModel
+    ?? queryModel;
+
+  const clientResolution = resolveTrajectoryClient(
+    req.headers['x-local-router-client'],
+    typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    req.headers
+  );
+
+  // Check if the caller targeted a purpose-scoped modality fallback route
+  // (e.g. `local-router/fallback-image`, `local-router/fallback-audio-tts`, `local-router/fallback-rerank`).
+  const matchedFallbackRoute = requestedModel ? findFallbackModel(requestedModel) : undefined;
+  const isUnconfiguredModalityFallback = !matchedFallbackRoute
+    && Boolean(requestedModel)
+    && Boolean(options.fallbackRouteId)
+    && normalizeFallbackRouteId(requestedModel!) === options.fallbackRouteId;
+  const candidateModels: Array<string | undefined> = matchedFallbackRoute && options.method === 'POST'
+    ? activeFallbackModels(matchedFallbackRoute)
+    : isUnconfiguredModalityFallback
+      ? []
+      : [requestedModel];
+
+  if ((matchedFallbackRoute || isUnconfiguredModalityFallback) && candidateModels.length === 0) {
+    const routeId = matchedFallbackRoute?.id || options.fallbackRouteId || requestedModel || options.endpointPath;
+    const errMsg = `Modality fallback route "${routeId}" has no active configured targets.`;
+    if (options.modality) {
+      recordModalityTrajectory({
+        modality: options.modality,
+        endpointPath: options.endpointPath,
+        presentedModel: requestedModel || options.endpointPath,
+        routeId,
+        client: clientResolution.client,
+        clientSource: clientResolution.clientSource,
+        userAgent: clientResolution.userAgent,
+        status: 503,
+        durationMs: Date.now() - startedAt,
+        errorType: 'fallback_exhaustion',
+        errorMessage: errMsg,
+        stages: []
+      });
+    }
+    res.status(503).json({ error: errMsg, routeId });
     return;
   }
-  const urlObj = new URL(`${target.targetUrl.replace(/\/+$/, '')}${options.suffix || ''}`);
-  if (options.forwardQueryKeys) {
-    for (const key of options.forwardQueryKeys) {
-      const val = req.query[key];
-      if (typeof val === 'string' && val.length > 0 && val.length <= 256) {
-        urlObj.searchParams.set(key, val);
-      }
-    }
-  }
-  try {
-    const forwardBody = options.method === 'POST' && req.body && typeof req.body === 'object'
-      ? JSON.stringify({
-          ...req.body,
-          ...(target.actualModel ? { model: target.actualModel } : {})
-        })
-      : undefined;
-    const upstreamRes = await safeFetch(urlObj.toString(), {
-      method: options.method,
-      headers: {
-        ...target.headers,
-        ...(forwardBody ? { 'Content-Type': 'application/json' } : {})
-      },
-      ...(forwardBody ? { body: forwardBody } : {})
+
+  const stages: TrajectoryStage[] = [];
+  let lastStatus = 502;
+  let lastErrorText = 'Upstream modality request failed.';
+
+  for (let idx = 0; idx < candidateModels.length; idx += 1) {
+    const candidateModel = candidateModels[idx];
+    const stageStart = Date.now();
+    const target = await resolveModalityProxyTarget(req, {
+      endpointPath: options.endpointPath,
+      modelName: candidateModel,
+      fallbackPath: options.fallbackPath,
+      requireApiKey: options.requireApiKey
     });
-    const contentType = upstreamRes.headers.get('content-type') || 'application/json';
-    res.setHeader('x-local-router-provider', target.providerName);
-    res.setHeader('x-local-router-upstream-endpoint', options.endpointPath);
-    if (options.binaryResponse || /^(video|image|audio|application\/octet-stream)/i.test(contentType)) {
-      const buf = Buffer.from(await upstreamRes.arrayBuffer());
-      res.status(upstreamRes.status).type(contentType).send(buf);
+    if (!target.ok) {
+      lastStatus = target.status;
+      lastErrorText = target.error;
+      stages.push({
+        stage: matchedFallbackRoute ? `step-${idx + 1}` : 'direct',
+        targetModel: candidateModel || options.endpointPath,
+        provider: null,
+        actualModel: null,
+        attempt: 1,
+        stageAttempts: 1,
+        outcome: 'failed',
+        errorType: 'modality_target_error',
+        status: target.status,
+        errorMessage: sanitizeDiagnosticText(target.error, 220),
+        ms: Date.now() - stageStart
+      });
+      if (idx < candidateModels.length - 1) continue;
+      if (options.modality) {
+        recordModalityTrajectory({
+          modality: options.modality,
+          endpointPath: options.endpointPath,
+          presentedModel: requestedModel || options.endpointPath,
+          routeId: matchedFallbackRoute?.id ?? null,
+          client: clientResolution.client,
+          clientSource: clientResolution.clientSource,
+          userAgent: clientResolution.userAgent,
+          status: target.status,
+          durationMs: Date.now() - startedAt,
+          errorType: 'modality_target_error',
+          errorMessage: target.error,
+          stages
+        });
+      }
+      res.status(target.status).json({ error: target.error });
       return;
     }
-    const text = await upstreamRes.text();
-    res.status(upstreamRes.status).type(contentType).send(text);
-  } catch (err: any) {
-    res.status(502).json({
-      error: `Upstream ${options.endpointPath} request failed for "${target.providerName}": ${sanitizeDiagnosticText(String(err?.message || err))}`
+
+    const urlObj = new URL(`${target.targetUrl.replace(/\/+$/, '')}${options.suffix || ''}`);
+    if (options.forwardQueryKeys) {
+      for (const key of options.forwardQueryKeys) {
+        const val = req.query[key];
+        if (typeof val === 'string' && val.length > 0 && val.length <= 256) {
+          urlObj.searchParams.set(key, val);
+        }
+      }
+    }
+
+    try {
+      const fetchHeaders: Record<string, string> = { ...target.headers };
+      let fetchBody: any = undefined;
+
+      if (options.method === 'POST') {
+        const reqContentType = String(req.headers['content-type'] || '');
+        if (options.multipartAudioJson && reqContentType.includes('multipart/form-data') && Buffer.isBuffer(req.body)) {
+          delete fetchHeaders['content-type'];
+          fetchHeaders['Content-Type'] = reqContentType;
+          fetchBody = target.actualModel && multipartModel && target.actualModel !== multipartModel
+            ? replaceMultipartFormField(req.body, 'model', target.actualModel)
+            : req.body;
+        } else if (options.multipartAudioJson && req.body && typeof req.body === 'object' && typeof req.body.file_b64 === 'string') {
+          delete fetchHeaders['Content-Type'];
+          delete fetchHeaders['content-type'];
+          const form = new FormData();
+          const audioBuf = Buffer.from(req.body.file_b64, 'base64');
+          const mimeType = typeof req.body.mime_type === 'string' && req.body.mime_type.trim() ? req.body.mime_type.trim() : 'audio/wav';
+          const filename = typeof req.body.filename === 'string' && req.body.filename.trim() ? req.body.filename.trim() : 'audio.wav';
+          form.append('file', new Blob([audioBuf], { type: mimeType }), filename);
+          if (target.actualModel) form.append('model', target.actualModel);
+          for (const [k, v] of Object.entries(req.body)) {
+            if (k === 'file_b64' || k === 'filename' || k === 'mime_type' || k === 'model') continue;
+            if (v !== undefined && v !== null) form.append(k, String(v));
+          }
+          fetchBody = form;
+        } else if (req.body && typeof req.body === 'object') {
+          fetchHeaders['Content-Type'] = 'application/json';
+          fetchBody = JSON.stringify({
+            ...req.body,
+            ...(target.actualModel ? { model: target.actualModel } : {})
+          });
+        }
+      }
+
+      const upstreamRes = await safeFetch(urlObj.toString(), {
+        method: options.method,
+        headers: fetchHeaders,
+        ...(fetchBody !== undefined ? { body: fetchBody } : {})
+      });
+      const contentType = upstreamRes.headers.get('content-type') || 'application/json';
+      const isBinary = Boolean(options.binaryResponse) || /^(video|image|audio|application\/octet-stream)/i.test(contentType);
+
+      if (!upstreamRes.ok && idx < candidateModels.length - 1) {
+        const errPreview = sanitizeDiagnosticText(await upstreamRes.text().catch(() => ''), 260);
+        lastStatus = upstreamRes.status;
+        lastErrorText = errPreview || `HTTP ${upstreamRes.status}`;
+        stages.push({
+          stage: matchedFallbackRoute ? `step-${idx + 1}` : 'direct',
+          targetModel: candidateModel || options.endpointPath,
+          provider: target.providerName,
+          actualModel: target.actualModel || null,
+          attempt: 1,
+          stageAttempts: 1,
+          outcome: 'failed',
+          errorType: `upstream_http_${upstreamRes.status}`,
+          status: upstreamRes.status,
+          errorMessage: `Provider error (${upstreamRes.status})`,
+          providerErrorPreview: errPreview,
+          ms: Date.now() - stageStart
+        });
+        continue;
+      }
+
+      res.setHeader('x-local-router-provider', target.providerName);
+      if (target.actualModel) res.setHeader('x-local-router-model', target.actualModel);
+      res.setHeader('x-local-router-upstream-endpoint', options.endpointPath);
+
+      let bytesOut = 0;
+      let errPreview = '';
+      if (isBinary && upstreamRes.ok) {
+        const buf = Buffer.from(await upstreamRes.arrayBuffer());
+        bytesOut = buf.length;
+        res.status(upstreamRes.status).type(contentType).send(buf);
+      } else {
+        const text = await upstreamRes.text();
+        bytesOut = Buffer.byteLength(text, 'utf8');
+        if (!upstreamRes.ok) errPreview = sanitizeDiagnosticText(text, 260);
+        res.status(upstreamRes.status).type(contentType).send(text);
+      }
+
+      stages.push({
+        stage: matchedFallbackRoute ? `step-${idx + 1}` : 'direct',
+        targetModel: candidateModel || options.endpointPath,
+        provider: target.providerName,
+        actualModel: target.actualModel || null,
+        attempt: 1,
+        stageAttempts: 1,
+        outcome: upstreamRes.ok ? 'answered' : 'failed',
+        status: upstreamRes.status,
+        ...(errPreview ? { providerErrorPreview: errPreview, errorMessage: `Provider error (${upstreamRes.status})` } : {}),
+        ms: Date.now() - stageStart
+      });
+
+      if (options.modality) {
+        recordModalityTrajectory({
+          modality: options.modality,
+          endpointPath: options.endpointPath,
+          presentedModel: requestedModel || options.endpointPath,
+          routeId: matchedFallbackRoute?.id ?? null,
+          client: clientResolution.client,
+          clientSource: clientResolution.clientSource,
+          userAgent: clientResolution.userAgent,
+          status: upstreamRes.status,
+          durationMs: Date.now() - startedAt,
+          bytesOut,
+          answeredBy: upstreamRes.ok ? { provider: target.providerName, model: target.actualModel || options.endpointPath } : null,
+          errorType: upstreamRes.ok ? null : `upstream_http_${upstreamRes.status}`,
+          errorMessage: errPreview || null,
+          stages
+        });
+      }
+      return;
+    } catch (err: any) {
+      const msg = sanitizeDiagnosticText(String(err?.message || err), 220);
+      lastStatus = 502;
+      lastErrorText = msg;
+      stages.push({
+        stage: matchedFallbackRoute ? `step-${idx + 1}` : 'direct',
+        targetModel: candidateModel || options.endpointPath,
+        provider: target.providerName,
+        actualModel: target.actualModel || null,
+        attempt: 1,
+        stageAttempts: 1,
+        outcome: 'failed',
+        errorType: 'proxy_runtime',
+        status: 502,
+        errorMessage: msg,
+        ms: Date.now() - stageStart
+      });
+      if (idx < candidateModels.length - 1) continue;
+    }
+  }
+
+  if (options.modality) {
+    recordModalityTrajectory({
+      modality: options.modality,
+      endpointPath: options.endpointPath,
+      presentedModel: requestedModel || options.endpointPath,
+      routeId: matchedFallbackRoute?.id ?? null,
+      client: clientResolution.client,
+      clientSource: clientResolution.clientSource,
+      userAgent: clientResolution.userAgent,
+      status: lastStatus,
+      durationMs: Date.now() - startedAt,
+      errorType: 'fallback_exhaustion',
+      errorMessage: lastErrorText,
+      stages
     });
   }
+  res.status(lastStatus).json({
+    error: `Upstream ${options.endpointPath} request failed: ${lastErrorText}`,
+    attempts: stages
+  });
+}
+
+function allDiscoveredCatalogModels(): ProviderModel[] {
+  const byKey = new Map<string, ProviderModel>();
+  for (const model of endpointModelsCache) {
+    byKey.set(endpointModelCurationKey(model), model);
+  }
+  for (const model of activeProviderModelList()) {
+    const key = endpointModelCurationKey(model);
+    if (!byKey.has(key)) byKey.set(key, model);
+  }
+  return Array.from(byKey.values());
 }
 
 app.get('/api/model-endpoints', (_req: Request, res: Response) => {
-  const endpoints = collectDiscoveredEndpointPaths(endpointModelsCache);
+  const allModels = allDiscoveredCatalogModels();
+  const endpoints = collectDiscoveredEndpointPaths(allModels);
+  const modalities = {
+    totalModels: allModels.length,
+    vision: allModels.filter((m) => modelSupportsImages(m)).length,
+    reasoning: allModels.filter((m) => modelSupportsReasoning(m)).length,
+    tools: allModels.filter((m) => Boolean(m.supportsTools)).length,
+    embeddings: allModels.filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/embeddings$/i.test(ep)))
+      || /embed/i.test(`${m.id} ${m.model}`)
+    )).length,
+    images: allModels.filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/images(\/|$)/i.test(ep)))
+      || /image|flux|imagen|nano-banana|muse-image|seedream|sdxl/i.test(`${m.id} ${m.model}`)
+    )).length,
+    videos: allModels.filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/videos(\/|$)/i.test(ep)))
+      || /video|veo|sora|kling|hailuo|seedance|wan2|luma|runway/i.test(`${m.id} ${m.model}`)
+    )).length,
+    audio: allModels.filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/audio\//i.test(ep)))
+      || /audio|tts|whisper|transcrib|speech|voice|lyria|kokoro/i.test(`${m.id} ${m.model}`)
+    )).length,
+    rerank: allModels.filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/rerank$/i.test(ep)))
+      || /rerank/i.test(`${m.id} ${m.model}`)
+    )).length,
+    batch: allModels.filter((m) => isBatchOnlyEndpointList(m.endpoints) || /:batch$/i.test(m.model)).length,
+    decisions: allModels.filter((m) => isDecisionModelId(m.model) || isDecisionModelId(m.id)).length,
+    confidentialTee: allModels.filter((m) => (
+      m.variant === 'confidential-tee'
+      || inferModelVariant(m.model, m.endpoints) === 'confidential-tee'
+      || /:tee$/i.test(m.model)
+    )).length
+  };
   res.json({
-    totalModels: endpointModelsCache.length,
+    totalModels: allModels.length,
     endpointCount: endpoints.length,
+    modalities,
     endpoints
   });
 });
 
 // ---- Batches API (async /api/v1/batches) ----
 app.post('/v1/batches', async (req: Request, res: Response) => {
-  await forwardModalityProxyRequest(req, res, { method: 'POST', endpointPath: '/api/v1/batches' });
+  await forwardModalityProxyRequest(req, res, { method: 'POST', endpointPath: '/api/v1/batches', modality: 'batch' });
 });
 
 app.get('/v1/batches', async (req: Request, res: Response) => {
@@ -10969,6 +11554,7 @@ app.post('/v1/batches/:batchId/cancel', async (req: Request, res: Response) => {
   await forwardModalityProxyRequest(req, res, {
     method: 'POST',
     endpointPath: '/api/v1/batches',
+    modality: 'batch',
     suffix: `/${encodeURIComponent(batchId)}/cancel`
   });
 });
@@ -10983,8 +11569,11 @@ app.get('/v1/images/models', async (req: Request, res: Response) => {
     });
     return;
   }
-  const data = endpointModelsCache
-    .filter((m) => Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/images(\/|$)/i.test(ep)))
+  const data = allDiscoveredCatalogModels()
+    .filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/images(\/|$)/i.test(ep)))
+      || /image|flux|imagen|nano-banana|muse-image|seedream|sdxl/i.test(`${m.id} ${m.model}`)
+    ))
     .map((m) => openAIModelEntry(m));
   res.json({ object: 'list', data });
 });
@@ -10993,6 +11582,9 @@ app.post(['/v1/images', '/v1/images/generations'], async (req: Request, res: Res
   await forwardModalityProxyRequest(req, res, {
     method: 'POST',
     endpointPath: '/api/v1/images',
+    fallbackPath: '/v1/images/generations',
+    modality: 'image',
+    fallbackRouteId: IMAGE_FALLBACK_ROUTE_ID,
     binaryResponse: false
   });
 });
@@ -11001,7 +11593,9 @@ app.post('/v1/images/edits', async (req: Request, res: Response) => {
   await forwardModalityProxyRequest(req, res, {
     method: 'POST',
     endpointPath: '/api/v1/images/edits',
-    fallbackPath: '/api/v1/images'
+    fallbackPath: '/api/v1/images',
+    modality: 'image',
+    fallbackRouteId: IMAGE_FALLBACK_ROUTE_ID
   });
 });
 
@@ -11015,8 +11609,11 @@ app.get('/v1/videos/models', async (req: Request, res: Response) => {
     });
     return;
   }
-  const data = endpointModelsCache
-    .filter((m) => Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/videos(\/|$)/i.test(ep)))
+  const data = allDiscoveredCatalogModels()
+    .filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/videos(\/|$)/i.test(ep)))
+      || /video|veo|sora|kling|hailuo|seedance|wan2|luma|runway/i.test(`${m.id} ${m.model}`)
+    ))
     .map((m) => openAIModelEntry(m));
   res.json({ object: 'list', data });
 });
@@ -11024,7 +11621,10 @@ app.get('/v1/videos/models', async (req: Request, res: Response) => {
 app.post('/v1/videos', async (req: Request, res: Response) => {
   await forwardModalityProxyRequest(req, res, {
     method: 'POST',
-    endpointPath: '/api/v1/videos'
+    endpointPath: '/api/v1/videos',
+    fallbackPath: '/v1/videos',
+    modality: 'video',
+    fallbackRouteId: VIDEO_FALLBACK_ROUTE_ID
   });
 });
 
@@ -11055,11 +11655,79 @@ app.get('/v1/videos/:videoId/content', async (req: Request, res: Response) => {
   });
 });
 
+// ---- Audio API (/v1/audio/models, /v1/audio/speech, /v1/audio/transcriptions, /v1/audio/translations) ----
+app.get('/v1/audio/models', (_req: Request, res: Response) => {
+  const data = allDiscoveredCatalogModels()
+    .filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/audio\//i.test(ep)))
+      || /audio|tts|whisper|transcrib|speech|voice|lyria|kokoro/i.test(`${m.id} ${m.model}`)
+    ))
+    .map((m) => openAIModelEntry(m));
+  res.json({ object: 'list', data });
+});
+
+app.post('/v1/audio/speech', async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/audio/speech',
+    fallbackPath: '/v1/audio/speech',
+    modality: 'audio-tts',
+    fallbackRouteId: AUDIO_TTS_FALLBACK_ROUTE_ID,
+    binaryResponse: true
+  });
+});
+
+const rawAudioMultipart = express.raw({ type: 'multipart/form-data', limit: '50mb' });
+
+app.post('/v1/audio/transcriptions', rawAudioMultipart, async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/audio/transcriptions',
+    fallbackPath: '/v1/audio/transcriptions',
+    modality: 'audio-stt',
+    fallbackRouteId: AUDIO_STT_FALLBACK_ROUTE_ID,
+    multipartAudioJson: true
+  });
+});
+
+app.post('/v1/audio/translations', rawAudioMultipart, async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/audio/translations',
+    fallbackPath: '/v1/audio/translations',
+    modality: 'audio-stt',
+    fallbackRouteId: AUDIO_STT_FALLBACK_ROUTE_ID,
+    multipartAudioJson: true
+  });
+});
+
+// ---- Rerank API (/v1/rerank/models, /v1/rerank) ----
+app.get('/v1/rerank/models', (_req: Request, res: Response) => {
+  const data = allDiscoveredCatalogModels()
+    .filter((m) => (
+      (Array.isArray(m.endpoints) && m.endpoints.some((ep) => /\/rerank$/i.test(ep)))
+      || /rerank/i.test(`${m.id} ${m.model}`)
+    ))
+    .map((m) => openAIModelEntry(m));
+  res.json({ object: 'list', data });
+});
+
+app.post('/v1/rerank', async (req: Request, res: Response) => {
+  await forwardModalityProxyRequest(req, res, {
+    method: 'POST',
+    endpointPath: '/api/v1/rerank',
+    fallbackPath: '/v1/rerank',
+    modality: 'rerank',
+    fallbackRouteId: RERANK_FALLBACK_ROUTE_ID
+  });
+});
+
 // ---- Extractions API (/v1/extractions, /api/alpha/extractions — legacy; prefer /v1/decisions Value Questions) ----
 app.post(['/v1/extractions', '/api/alpha/extractions'], async (req: Request, res: Response) => {
   await forwardModalityProxyRequest(req, res, {
     method: 'POST',
-    endpointPath: '/api/alpha/extractions'
+    endpointPath: '/api/alpha/extractions',
+    modality: 'extraction'
   });
 });
 

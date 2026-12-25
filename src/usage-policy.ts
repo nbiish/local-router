@@ -135,7 +135,7 @@ export function parseResetHint(bodyText: string): ResetEvidence | null {
  */
 export function looksLikeWindowExhaustion(bodyText: string): boolean {
   const text = String(bodyText || '').toLowerCase();
-  return /usage limit|freeusagelimiterror|free usage limit|quota exceeded|out of quota|limit resets|window|daily limit|hourly limit|monthly limit|plan limit|credits exhausted/.test(text);
+  return /usage limit|freeusagelimiterror|free usage limit|quota exceeded|quota exhausted|out of quota|"type"\s*:\s*"limitation"|limit resets|window|daily limit|hourly limit|monthly limit|plan limit|credits exhausted/.test(text);
 }
 
 export interface CooldownDecision {

@@ -31,11 +31,13 @@ export interface ModelCapabilitySpecs {
    * still have no dial, so it cannot honour a caller-chosen level.
    */
   reasoningLevelCount?: number;
+  /** True when this model is async Batch API only (`:batch`) and invalid for sync chat. */
+  isBatchOnly?: boolean;
 }
 
 export interface SkippedCandidate {
   model: string;
-  reason: 'context_window_too_small' | 'no_multimodal_support' | 'no_tools_support' | 'unconfigured_key' | 'no_reasoning_dial';
+  reason: 'context_window_too_small' | 'no_multimodal_support' | 'no_tools_support' | 'unconfigured_key' | 'no_reasoning_dial' | 'batch_only_model';
   contextLength: number;
   supportsImages: boolean;
   supportsTools?: boolean;
@@ -303,20 +305,36 @@ export function filterEligibleFallbackModels(
       contextLength: specs.contextLength || 64000,
       supportsImages: Boolean(specs.supportsImages),
       supportsTools: Boolean(specs.supportsTools),
-      reasoningLevelCount: Number(specs.reasoningLevelCount) || 0
+      reasoningLevelCount: Number(specs.reasoningLevelCount) || 0,
+      isBatchOnly: Boolean(specs.isBatchOnly)
     };
   });
 
   const eligible: string[] = [];
   const skipped: SkippedCandidate[] = [];
 
+  // Step 0.5: Exclude async Batch API-only models from synchronous chat routes
+  // up front so they never waste a runtime stage or emit a noisy HTTP 400.
+  let candidates = candidatesWithSpecs.filter((c) => {
+    if (c.isBatchOnly) {
+      skipped.push({
+        model: c.modelId,
+        reason: 'batch_only_model',
+        contextLength: c.contextLength,
+        supportsImages: c.supportsImages,
+        supportsTools: c.supportsTools
+      });
+      return false;
+    }
+    return true;
+  });
+
   // Step 1: Multimodal filter
-  let candidates = candidatesWithSpecs;
   if (requiresMultimodal) {
-    candidates = [];
-    for (const c of candidatesWithSpecs) {
+    const multimodalCapable: typeof candidatesWithSpecs = [];
+    for (const c of candidates) {
       if (c.supportsImages) {
-        candidates.push(c);
+        multimodalCapable.push(c);
       } else {
         skipped.push({
           model: c.modelId,
@@ -326,6 +344,7 @@ export function filterEligibleFallbackModels(
         });
       }
     }
+    candidates = multimodalCapable;
 
     if (candidates.length === 0) {
       return {
