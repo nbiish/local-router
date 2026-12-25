@@ -22,7 +22,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -622,7 +622,7 @@ async function runMockShowcase(opts, scrubFn) {
   try {
     // Load built-in PQC engine from build/ to prove real FIPS 203 custody in isolated dir.
     const { setBuiltinPqcEntries, readBuiltinPqcEntries, verifyBuiltinPqcBundle } = await import(
-      path.join(ROOT_DIR, 'build', 'pqc-builtin-engine.js')
+      pathToFileURL(path.join(ROOT_DIR, 'build', 'pqc-builtin-engine.js')).href
     );
 
     const canaryKeyValue = ['lr', 'showcase', 'pqc', 'canary', '948271', 'verified'].join('-');
@@ -1212,7 +1212,7 @@ async function main() {
 
   let scrubFn = null;
   try {
-    const traceCrypto = await import(path.join(ROOT_DIR, 'build', 'trace-crypto.js'));
+    const traceCrypto = await import(pathToFileURL(path.join(ROOT_DIR, 'build', 'trace-crypto.js')).href);
     scrubFn = traceCrypto.scrubSensitiveText;
   } catch {
     scrubFn = null;
