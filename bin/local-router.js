@@ -80,6 +80,7 @@ function usage() {
     '  local-router account <status|pair|refresh|unpair> [options]',
     '  local-router bridge-key [options]',
     '  local-router bridge <status|start|stop> [options]',
+    '  local-router traces [--limit N] [--export] [--full --confirm-plaintext] [--json]',
     '',
     'Behavior:',
     '  - start: launches proxy only when nothing else is listening on the target port.',
@@ -105,7 +106,32 @@ function usage() {
 }
 
 function ensureConfigDir() {
-  fs.mkdirSync(CONFIG_DIR, { recursive: true });
+  fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+}
+
+function openPrivateLogFd(filePath) {
+  const fd = fs.openSync(filePath, 'a', 0o600);
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(filePath, 0o600);
+    } catch {
+      // Best-effort permission tightening.
+    }
+  }
+  return fd;
+}
+
+function tightenPrivateLogFile(filePath) {
+  if (process.platform === 'win32') return;
+  try {
+    if (!fs.existsSync(filePath)) {
+      const fd = fs.openSync(filePath, 'a', 0o600);
+      fs.closeSync(fd);
+    }
+    fs.chmodSync(filePath, 0o600);
+  } catch {
+    // Best-effort permission tightening.
+  }
 }
 
 function parseOptions(args) {
@@ -170,6 +196,23 @@ function parseOptions(args) {
     }
     if (token === '--force-gui') {
       options.forceGui = true;
+      continue;
+    }
+    if (token === '--export') {
+      options.export = true;
+      continue;
+    }
+    if (token === '--full') {
+      options.full = true;
+      continue;
+    }
+    if (token === '--confirm-plaintext') {
+      options.confirmPlaintext = true;
+      continue;
+    }
+    if (token === '--limit') {
+      options.limit = Number.parseInt(args[i + 1] || '', 10);
+      i += 1;
       continue;
     }
     if (!token.startsWith('-')) {
@@ -413,7 +456,9 @@ async function cmdStart(options) {
   } catch {
     // A log that cannot be rotated must not stop the router from starting.
   }
-  const logFd = fs.openSync(logPath, 'a');
+  tightenPrivateLogFile(path.join(CONFIG_DIR, 'launchd.log'));
+  tightenPrivateLogFile(path.join(CONFIG_DIR, 'launchd.err'));
+  const logFd = openPrivateLogFd(logPath);
 
   const child = spawn(entry.command, entry.args, {
     cwd: path.resolve(__dirname, '..'),
@@ -673,7 +718,7 @@ async function ensureOllamaBackendOnPort(backendPort) {
 
   ensureConfigDir();
   const logPath = path.join(CONFIG_DIR, `ollama-backend-${backendPort}.log`);
-  const logFd = fs.openSync(logPath, 'a');
+  const logFd = openPrivateLogFd(logPath);
   const child = spawn(binary, ['serve'], {
     detached: true,
     stdio: ['ignore', logFd, logFd],
@@ -1091,7 +1136,9 @@ function installWatchdogLaunchAgent(ensureArgs) {
     '</dict>',
     '</plist>'
   ].join('\n');
-  fs.writeFileSync(plistPath, plistContent, 'utf8');
+  tightenPrivateLogFile(path.join(CONFIG_DIR, 'launchd.log'));
+  tightenPrivateLogFile(path.join(CONFIG_DIR, 'launchd.err'));
+  fs.writeFileSync(plistPath, plistContent, { encoding: 'utf8', mode: 0o600 });
   const ok = reloadLaunchAgent(plistPath, label);
   return { ok, plistPath, label, plistContent };
 }
@@ -2033,6 +2080,54 @@ async function cmdUpdate(options) {
   return 0;
 }
 
+async function cmdTraces(options) {
+  if (options.full && !options.confirmPlaintext) {
+    console.error('Refusing full plaintext export without explicit confirmation.');
+    console.error('Re-run with --full --confirm-plaintext (or omit --full for redacted export).');
+    return 1;
+  }
+  const baseUrl = `http://${options.host}:${options.port}`;
+  const limit = Number.isInteger(options.limit) && options.limit > 0 ? Math.min(options.limit, 500) : 25;
+
+  if (options.export) {
+    const query = options.full
+      ? '?mode=full&confirm=plaintext'
+      : '?mode=redacted';
+    const res = await fetchWithTimeout(`${baseUrl}/api/trajectories/export${query}`, 15000);
+    if (!res || !res.ok) {
+      console.error(`Failed to export trajectories from ${baseUrl} (${res ? `HTTP ${res.status}` : 'server unreachable'}).`);
+      return 1;
+    }
+    const text = await res.text();
+    process.stdout.write(text);
+    return 0;
+  }
+
+  const res = await fetchWithTimeout(`${baseUrl}/api/trajectories?limit=${limit}`, 10000);
+  if (!res || !res.ok) {
+    console.error(`Failed to fetch trajectories from ${baseUrl} (${res ? `HTTP ${res.status}` : 'server unreachable'}).`);
+    return 1;
+  }
+  const payload = await res.json();
+  if (options.json) {
+    console.log(JSON.stringify(payload, null, 2));
+    return 0;
+  }
+  const rows = Array.isArray(payload.trajectories) ? payload.trajectories : [];
+  if (rows.length === 0) {
+    console.log('No trajectories recorded yet.');
+    return 0;
+  }
+  for (const t of rows) {
+    const winner = t.answeredBy ? `${t.answeredBy.provider}/${t.answeredBy.model}` : `none(${t.errorType || 'error'})`;
+    const ttft = t.ttftMs != null ? ` ttft=${t.ttftMs}ms` : '';
+    const tps = t.tokensPerSecond != null ? ` ${t.tokensPerSecond}tok/s` : '';
+    const fin = t.finishReason ? ` finish=${t.finishReason}` : '';
+    console.log(`${t.timestamp} [${t.status}] ${t.presentedModel} -> ${winner} (${t.durationMs}ms${ttft}${tps}${fin}) client=${t.client} id=${t.id}`);
+  }
+  return 0;
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const command = argv[0] || 'start';
@@ -2121,6 +2216,10 @@ async function main() {
   }
   if (command === 'stop') {
     process.exitCode = await cmdStop(options);
+    return;
+  }
+  if (command === 'traces') {
+    process.exitCode = await cmdTraces(options);
     return;
   }
   if (command === 'status') {

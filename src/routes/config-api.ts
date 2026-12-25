@@ -59,14 +59,16 @@ import { syncCodexHarnessConfig } from '../agent-codex-config';
 import { syncHermesHarnessConfig } from '../agent-hermes-config';
 import { syncPiHarnessConfig } from '../agent-pi-config';
 import { collectAgentHarnessStatus, verifyAgentHarness, type AgentHarnessName } from '../agent-harness-status';
-import { getExpertLogs, importExpertLogs, clearExpertLogs, analyzeLogs } from '../expert-logs';
+import { getExpertLogs, exportExpertLogs, importExpertLogs, clearExpertLogs, analyzeLogs } from '../expert-logs';
 import {
   listTrajectorySummaries,
   getTrajectory,
   readReceiptPayload,
-  readTrajectoryLogRaw,
+  exportTrajectories,
   analyzeTrajectories,
   clearTrajectories,
+  findPermanentModelErrors,
+  getTrajectoryDecryptionFailureCount,
   trajectoryDir
 } from '../trajectories';
 import { healthRegistry, healthStatePath } from '../health-registry';
@@ -1926,9 +1928,26 @@ app.get('/api/logs', (req: Request, res: Response) => {
 });
 
 app.get('/api/logs/export', (req: Request, res: Response) => {
+  const requestedMode = String(req.query.mode || 'redacted').trim().toLowerCase();
+  if (requestedMode !== 'redacted' && requestedMode !== 'full') {
+    return res.status(400).json({ error: 'Invalid export mode. Use mode=redacted (default) or mode=full&confirm=plaintext.' });
+  }
+  if (requestedMode === 'full') {
+    const confirm = String(req.query.confirm || '').trim().toLowerCase();
+    if (confirm !== 'plaintext' && confirm !== '1' && confirm !== 'true') {
+      return res.status(400).json({
+        error: 'Full plaintext export requires explicit confirmation (?mode=full&confirm=plaintext).'
+      });
+    }
+  }
+  const mode = requestedMode as 'redacted' | 'full';
   res.setHeader('Content-Type', 'application/json');
-  res.setHeader('Content-Disposition', 'attachment; filename="expert-logs.json"');
-  return res.json(getExpertLogs());
+  res.setHeader('X-Local-Router-Export-Mode', mode);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${mode === 'full' ? 'expert-logs-full.json' : 'expert-logs-redacted.json'}"`
+  );
+  return res.json(exportExpertLogs({ mode }));
 });
 
 app.post('/api/logs/import', (req: Request, res: Response) => {
@@ -1967,20 +1986,21 @@ app.get('/api/trajectories', (req: Request, res: Response) => {
 app.get('/api/trajectories/health', (_req: Request, res: Response) => {
   // chainHealth: live quarantine state (plan T5) beside the window analysis —
   // agents get "why is this member skipped" and "what class of error" in one call.
-  return res.json({ ...analyzeTrajectories(), chainHealth: healthRegistry.snapshot() });
+  return res.json({
+    ...analyzeTrajectories(),
+    chainHealth: healthRegistry.snapshot(),
+    decryptionFailures: getTrajectoryDecryptionFailureCount()
+  });
 });
 
 /**
  * Advisory chain recommendations.
  *
- * The auto-disable machinery (`planAutoDisable`) was written and tested but
- * never called from production code, so a member failing for a day was still a
- * chain member — skipped forever on the 5-minute cooldown cycle. This endpoint
- * exposes that reasoning WITHOUT applying it: the router never writes
- * `disabledModels`, because the chain is operator-authored truth and an
- * automatic edit there is an unattended change to the routing behaviour of every
- * agent on this machine. The operator reads the recommendation, then edits the
- * chain (which the file watcher applies live).
+ * Exposes both 24-hour sustained-failure candidates (`planAutoDisable`) AND
+ * immediate `permanent_model_error` recommendations (3+ consecutive permanent
+ * invalid-model 400/404 failures with zero successes) WITHOUT mutating the
+ * chain: the router never writes `disabledModels`, because the chain is
+ * operator-authored truth.
  */
 app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
   const health = analyzeTrajectories();
@@ -1994,6 +2014,67 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
   }
 
   const recommendations: Array<Record<string, unknown>> = [];
+  const emittedKeys = new Set<string>();
+
+  // 1. Immediate permanent invalid-model recommendations (3+ consecutive
+  //    permanent 400/404 model/route failures, zero successes — no 24h wait).
+  const permanentMinFailures = Math.max(
+    1,
+    Number(process.env.LOCAL_ROUTER_PERMANENT_ERROR_RECOMMEND_AFTER || 3) || 3
+  );
+  const permByKey = new Map<string, {
+    routeId: string;
+    model: string;
+    consecutiveFailures: number;
+    errorType: string;
+    lastErrorPreview?: string | null;
+  }>();
+  for (const item of healthRegistry.permanentFailureCandidates(permanentMinFailures)) {
+    const routeId = item.chainId || '(direct)';
+    const key = `${routeId}::${item.model}`;
+    permByKey.set(key, {
+      routeId,
+      model: item.model,
+      consecutiveFailures: item.permanentFailures,
+      errorType: item.errorType
+    });
+  }
+  for (const item of findPermanentModelErrors(undefined, permanentMinFailures)) {
+    const key = `${item.routeId}::${item.model}`;
+    const existing = permByKey.get(key);
+    if (!existing || item.consecutiveFailures > existing.consecutiveFailures) {
+      permByKey.set(key, {
+        routeId: item.routeId,
+        model: item.model,
+        consecutiveFailures: item.consecutiveFailures,
+        errorType: item.errorType,
+        lastErrorPreview: item.lastErrorPreview
+      });
+    }
+  }
+  for (const item of permByKey.values()) {
+    const route = health.routes.find((entry) => entry.routeId === item.routeId);
+    const configuredModels = route ? route.models.map((m) => m.model) : [item.model];
+    const wouldEmptyChain = configuredModels.length <= 1 && configuredModels[0] === item.model;
+    const key = `${item.routeId}::${item.model}`;
+    emittedKeys.add(key);
+    recommendations.push({
+      routeId: item.routeId,
+      model: item.model,
+      reason: 'permanent_model_error',
+      errorType: item.errorType,
+      consecutiveFailures: item.consecutiveFailures,
+      failureRate: 1,
+      action: wouldEmptyChain ? 'keep' : 'disable',
+      why: wouldEmptyChain
+        ? `Permanent invalid-model error (${item.errorType}, ${item.consecutiveFailures} consecutive failures, 0 successes), but kept because disabling it would empty the chain.`
+        : `Permanent invalid-model error (${item.errorType}, ${item.consecutiveFailures} consecutive failures with 0 successes). Verify the upstream model ID or disable/remove this step.`,
+      ...(item.lastErrorPreview ? { lastErrorPreview: item.lastErrorPreview } : {}),
+      applied: false
+    });
+  }
+
+  // 2. Sustained-failure candidates past the 24h threshold.
   for (const [chainId, members] of byChain.entries()) {
     const route = health.routes.find((entry) => entry.routeId === chainId);
     const configuredModels = route ? route.models.map((model) => model.model) : members.map((m) => m.model);
@@ -2009,10 +2090,14 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
     });
     const kept = new Map(plan.kept.map((entry) => [entry.model, entry.why]));
     for (const member of members) {
+      const key = `${chainId}::${member.model}`;
+      if (emittedKeys.has(key)) continue;
+      emittedKeys.add(key);
       const wouldDisable = plan.disable.some((entry) => entry.model === member.model);
       recommendations.push({
         routeId: chainId,
         model: member.model,
+        reason: 'sustained_failure',
         failingHours: Math.round((member.failingMs / 3_600_000) * 10) / 10,
         failureRate: healthRegistry.failureRate(member.chainId, member.model),
         action: wouldDisable ? 'disable' : 'keep',
@@ -2030,14 +2115,33 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
     advisoryOnly: true,
     note: 'The router never edits the chain. Apply a recommendation by disabling the model in the fallback editor or router-settings.json.',
     thresholdHours: Number(process.env.LOCAL_ROUTER_AUTO_DISABLE_AFTER_HOURS || 24),
+    permanentErrorMinFailures: permanentMinFailures,
     recommendations
   });
 });
 
-app.get('/api/trajectories/export', (_req: Request, res: Response) => {
+app.get('/api/trajectories/export', (req: Request, res: Response) => {
+  const requestedMode = String(req.query.mode || 'redacted').trim().toLowerCase();
+  if (requestedMode !== 'redacted' && requestedMode !== 'full') {
+    return res.status(400).json({ error: 'Invalid export mode. Use mode=redacted (default) or mode=full&confirm=plaintext.' });
+  }
+  if (requestedMode === 'full') {
+    const confirm = String(req.query.confirm || '').trim().toLowerCase();
+    if (confirm !== 'plaintext' && confirm !== '1' && confirm !== 'true') {
+      return res.status(400).json({
+        error: 'Full plaintext export requires explicit confirmation (?mode=full&confirm=plaintext).'
+      });
+    }
+  }
+  const mode = requestedMode as 'redacted' | 'full';
+  const includePayloads = mode === 'full' && (req.query.payloads === '1' || req.query.payloads === 'true');
   res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
-  res.setHeader('Content-Disposition', 'attachment; filename="trajectories.jsonl"');
-  return res.send(readTrajectoryLogRaw());
+  res.setHeader('X-Local-Router-Export-Mode', mode);
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="${mode === 'full' ? 'trajectories-full.jsonl' : 'trajectories-redacted.jsonl'}"`
+  );
+  return res.send(exportTrajectories({ mode, includePayloads }));
 });
 
 app.get('/api/trajectories/:id', (req: Request, res: Response) => {

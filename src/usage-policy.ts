@@ -135,7 +135,7 @@ export function parseResetHint(bodyText: string): ResetEvidence | null {
  */
 export function looksLikeWindowExhaustion(bodyText: string): boolean {
   const text = String(bodyText || '').toLowerCase();
-  return /usage limit|quota exceeded|out of quota|limit resets|window|daily limit|hourly limit|plan limit|credits exhausted/.test(text);
+  return /usage limit|freeusagelimiterror|free usage limit|quota exceeded|out of quota|limit resets|window|daily limit|hourly limit|monthly limit|plan limit|credits exhausted/.test(text);
 }
 
 export interface CooldownDecision {
@@ -157,6 +157,8 @@ export interface CooldownInput {
   defaultRetrySeconds: number;
   /** Class default for auth/payment failures (seconds). */
   defaultAuthSeconds: number;
+  /** Class default for quota exhaustion when no header/window is published (seconds). */
+  defaultQuotaSeconds?: number;
 }
 
 /**
@@ -202,7 +204,15 @@ export function decideCooldown(input: CooldownInput): CooldownDecision {
   }
 
   // Tier 3: class default, recorded as a guess.
-  const seconds = isAuthClass ? input.defaultAuthSeconds : input.defaultRetrySeconds;
+  // Quota exhaustion (e.g. OpenCode Zen FreeUsageLimitError) gets the longer
+  // quota default rather than the 5-minute transient burst default so free-tier
+  // quota limits stop thrashing every few minutes.
+  const isQuotaClass = errorType === 'upstream_http_quota';
+  const seconds = isAuthClass
+    ? input.defaultAuthSeconds
+    : isQuotaClass
+      ? (input.defaultQuotaSeconds ?? input.defaultAuthSeconds)
+      : input.defaultRetrySeconds;
   return {
     seconds,
     evidence: { seconds, source: 'default', inferred: true, detail: `${errorType} class default` },

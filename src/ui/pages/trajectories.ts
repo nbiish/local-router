@@ -20,11 +20,11 @@ export function renderTrajectoriesPage(params: {
           </div>
         </div>
         <div class="routing-info-box" style="margin-top:14px; background:var(--surface-soft);">
-          <p style="margin:0 0 8px; font-weight:600; color:var(--text);">Where the log lives</p>
+          <p style="margin:0 0 8px; font-weight:600; color:var(--text);">Where the log lives (PQC-encrypted at rest)</p>
           <ul style="margin:0; padding-left:20px; color:var(--muted); line-height:1.6;">
-            <li><strong>On disk:</strong> <code>~/.config/local-router/trajectories/trajectories.jsonl</code> &mdash; append-only JSONL, one record per model call; large payloads spill to <code>spill/&lt;sha256&gt;.txt</code> and are referenced by <code>sha:</code> receipts.</li>
-            <li><strong>API:</strong> <code>GET /api/trajectories</code> (summaries), <code>GET /api/trajectories/health</code> (per-chain analysis), <code>GET /api/trajectories/:id</code> (full record, <code>?part=request|response|thinking|toolCalls</code> for payloads), <code>GET /api/trajectories/export</code> (raw JSONL).</li>
-            <li><strong>Agents:</strong> grep the JSONL directly or curl the API &mdash; every skipped chain member carries its reason (<code>disabled_toggle</code>, <code>no_configured_key</code>, <code>context_window_too_small</code>, &hellip;).</li>
+            <li><strong>On disk:</strong> <code>~/.config/local-router/trajectories/trajectories.jsonl</code> &mdash; append-only machine-bound FIPS 203 ML-KEM-768 + AES-256-GCM envelopes (<code>0600</code>); large payloads spill gzip-compressed &amp; encrypted to <code>spill/&lt;sha256&gt;.pqc</code> (zero plaintext prompts/responses on disk).</li>
+            <li><strong>API:</strong> <code>GET /api/trajectories</code> (summaries), <code>GET /api/trajectories/health</code> (per-chain analysis), <code>GET /api/trajectories/:id</code> (full record, <code>?part=request|response|thinking|toolCalls|outbound&amp;stage=N</code>), <code>GET /api/trajectories/export</code> (redacted by default; <code>?mode=full&amp;confirm=plaintext</code> opt-in).</li>
+            <li><strong>CLI:</strong> run <code>local-router traces</code> (or <code>local-router traces --export</code>) to inspect or export decrypted traces from the local authenticated server.</li>
           </ul>
         </div>
       </div>
@@ -68,7 +68,8 @@ export function renderTrajectoriesPage(params: {
               <option value="failure">failures only</option>
             </select>
             <button type="button" class="button-secondary" onclick="loadTrajectoryList()">🔄 Refresh</button>
-            <a class="button button-secondary" href="/api/trajectories/export" style="text-decoration:none;">Export JSONL</a>
+            <a class="button button-secondary" href="/api/trajectories/export" style="text-decoration:none;">Export Redacted JSONL</a>
+            <button type="button" class="button-secondary" onclick="exportFullTrajectories()">Export Full Plaintext&hellip;</button>
             <button type="button" onclick="clearTrajectories()">Clear log</button>
           </div>
         </div>

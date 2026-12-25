@@ -37,7 +37,8 @@ export function registerDecisionRoutes(app: express.Express, service: DecisionSe
     const presentedModel = String((req.body && (req.body.model as string)) || '');
     const clientResolution = resolveTrajectoryClient(
       req.headers['x-local-router-client'],
-      typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined
+      typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+      req.headers
     );
     const trajectory = presentedModel
       ? new TrajectoryTracker(

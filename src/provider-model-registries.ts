@@ -162,6 +162,8 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     { id: 'auto', supportsTools: true, tier: 'subscription', note: 'Cursor Auto — routes each request to the best entitled model; served via the headless cursor-agent bridge' },
     { id: 'claude-sonnet-4.6', contextLength: 200000, outputTokens: 32000, supportsTools: true, supportsImages: true, tier: 'subscription' },
     { id: 'claude-opus-4.6', contextLength: 200000, outputTokens: 32000, supportsTools: true, tier: 'subscription' },
+    { id: 'deepseek-v41-flash', contextLength: 1048576, outputTokens: 384000, supportsTools: true, supportsImages: true, supportsReasoning: true, tier: 'subscription', note: 'DeepSeek V4.1 Flash (1M ctx / 384K out; cross-provider spec reconciled)' },
+    { id: 'deepseek-v41-flash-1017', contextLength: 1048576, outputTokens: 384000, supportsTools: true, supportsImages: true, supportsReasoning: true, tier: 'subscription', note: 'DeepSeek V4.1 Flash 1017 snapshot on Cursor (1M ctx / 384K out)' },
     { id: 'gpt-5-mini', contextLength: 264000, outputTokens: 64000, supportsTools: true, supportsImages: true, tier: 'subscription' },
     { id: 'cursor-small', contextLength: 128000, outputTokens: 8192, supportsTools: true, tier: 'subscription' },
   ],
@@ -1327,7 +1329,7 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     { id: 'google/gemini-3.7-flash', contextLength: 1048576, supportsImages: true, tier: 'paid' },
     { id: 'z-ai/glm-5.3', contextLength: 1000000, tier: 'paid' },
     { id: 'x-ai/grok-4.6', contextLength: 500000, supportsImages: true, tier: 'paid' },
-    { id: 'z-ai/glm-5.3-free', contextLength: 1000000, tier: 'free' },
+    // Retired 2026-12-24: ZenMux returns HTTP 404 "Requested model is not valid" for z-ai/glm-5.3-free.
     { id: 'deepseek/deepseek-v4-pro', contextLength: 1000000, tier: 'paid' },
     { id: 'sapiens-ai/agnes-2.5-flash', contextLength: 524288, supportsImages: true, tier: 'free' },
     { id: 'inclusionai/ling-3.0-tiny', contextLength: 262144, tier: 'free' },

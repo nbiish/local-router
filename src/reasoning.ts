@@ -1,16 +1,18 @@
 import {
   applyReasoningPolicy,
+  applyReasoningPolicyWithTrace,
   DEFAULT_THINKING_LEVEL,
   hasProviderPolicy,
   normalizeThinkingLevel,
   resolveReasoningPolicy,
   THINKING_LEVEL_ORDER,
   type ReasoningPolicy,
+  type ReasoningShapingTrace,
   type ThinkingLevel
 } from './provider-policy';
 
 export { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_ORDER };
-export type { ThinkingLevel };
+export type { ReasoningShapingTrace, ThinkingLevel };
 
 type JsonObject = Record<string, any>;
 
@@ -209,6 +211,34 @@ export function reasoningPolicyFor(target?: ProviderReasoningTarget): ReasoningP
  *      unsupported parameter (`gpt-4o-mini` + `reasoning_effort` → HTTP 400
  *      `invalid_reasoning_effort`) only ever sees what the caller sent.
  */
+export function sanitizeProviderRequestBodyWithTrace<T extends JsonObject>(
+  body: T,
+  options?: {
+    providerName?: string;
+    modelName?: string;
+    /** Deprecated (2026-09-04 operator contract): the proxy never sets a
+     *  thinking default. Retained for signature compatibility; a no-op. */
+    thinkingLevel?: ThinkingLevel;
+    applyProxyThinking?: boolean;
+    supportsReasoning?: boolean;
+  }
+): { body: T; trace: ReasoningShapingTrace } {
+  const emptyTrace: ReasoningShapingTrace = { strippedFields: [] };
+  const providerName = options?.providerName?.trim();
+  if (!providerName || !hasProviderPolicy(providerName)) {
+    return { body: applyPortableThinking({ ...body }) as T, trace: emptyTrace };
+  }
+
+  const policy = resolveReasoningPolicy(providerName, options?.modelName);
+  if (policy.dialect === 'none' || policy.dialect === 'model-id') {
+    const next: JsonObject = { ...body };
+    delete next.think;
+    return { body: next as T, trace: emptyTrace };
+  }
+
+  return applyReasoningPolicyWithTrace({ ...body }, policy);
+}
+
 export function sanitizeProviderRequestBody<T extends JsonObject>(
   body: T,
   options?: {
@@ -221,24 +251,5 @@ export function sanitizeProviderRequestBody<T extends JsonObject>(
     supportsReasoning?: boolean;
   }
 ): T {
-  const providerName = options?.providerName?.trim();
-  if (!providerName || !hasProviderPolicy(providerName)) {
-    // No policy row means no factual contract to translate against: an operator's
-    // custom provider, or a library caller that named none. The portable passthrough
-    // contract applies, so their own thinking parameters keep working untouched.
-    return applyPortableThinking({ ...body }) as T;
-  }
-
-  const policy = resolveReasoningPolicy(providerName, options?.modelName);
-  if (policy.dialect === 'none' || policy.dialect === 'model-id') {
-    // No request dial exists for this pairing, so nothing is added. The caller's
-    // own parameters still pass through untouched: an upstream should only ever
-    // see what the caller sent, and silently deleting a field the harness set is
-    // how a working client breaks after a router upgrade.
-    const next: JsonObject = { ...body };
-    delete next.think;
-    return next as T;
-  }
-
-  return applyReasoningPolicy({ ...body }, policy) as T;
+  return sanitizeProviderRequestBodyWithTrace(body, options).body;
 }

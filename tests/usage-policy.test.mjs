@@ -129,6 +129,19 @@ test('auth failures get the auth default, never the retry default', () => {
   assert.equal(decision.seconds, 1800);
 });
 
+test('upstream_http_quota without header parks for the longer quota cooldown instead of 5m burst default', () => {
+  const decision = decideCooldown({
+    policy: { class: 'free', note: 'opencode-zen free tier' },
+    errorType: 'upstream_http_quota',
+    bodyText: '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}',
+    defaultRetrySeconds: 300,
+    defaultAuthSeconds: 1800,
+    defaultQuotaSeconds: 1800
+  });
+  assert.equal(decision.seconds, 1800);
+  assert.equal(looksLikeWindowExhaustion('FreeUsageLimitError: Free usage limit reached'), true);
+});
+
 test('the same inputs always produce the same cooldown (determinism)', () => {
   const input = {
     policy: { class: 'paid', note: 'x' },

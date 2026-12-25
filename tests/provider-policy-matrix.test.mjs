@@ -115,6 +115,7 @@ function budgetFor(level) {
     case 'medium': return 4096;
     case 'high': return 16384;
     case 'xhigh': return 32768;
+    case 'max': return 32768;
     default: return 0;
   }
 }
@@ -312,7 +313,20 @@ test('an explicit opt-out always wins', () => {
       if (levels.length === 0) continue;
       const policy = resolveReasoningPolicy(pairing.provider, pairing.model);
       const sent = levelAsSent(DIALECT_FIELD[policy.dialect], outbound[DIALECT_FIELD[policy.dialect]]);
-      if (sent !== 'none') {
+      if (policy.alwaysOn || !levels.includes('none')) {
+        // Always-on thinking models (e.g. zai/glm-5.4 HTTP 400 code 1210)
+        // must coerce opt-out to the lowest supported level and strip disable flags.
+        const expectedLowest = levels[0];
+        if (sent !== expectedLowest) {
+          failures.push(`${pairing.id} (alwaysOn) ${JSON.stringify(extra)} -> ${sent} (expected ${expectedLowest})`);
+        }
+        if (outbound.enable_thinking === false) {
+          failures.push(`${pairing.id} (alwaysOn) leaked enable_thinking=false`);
+        }
+        if (outbound.thinking && outbound.thinking.type === 'disabled') {
+          failures.push(`${pairing.id} (alwaysOn) leaked thinking.type=disabled`);
+        }
+      } else if (sent !== 'none') {
         failures.push(`${pairing.id} ${JSON.stringify(extra)} -> ${sent}`);
       }
     }
@@ -662,5 +676,39 @@ test('the Nebius rows advertise exactly the levels the wire accepts', () => {
     assert.deepEqual(policy.levels, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'],
       `${provider}: level ladder must match the measured enum`);
     assert.equal(policy.acceptsXhigh, true, `${provider}: xhigh was measured to return 200`);
+  }
+});
+
+test('zai/glm-5.4 advertises ["low","high","max"] always-on thinking and coerces opt-out to low', () => {
+  const policy = resolveReasoningPolicy('zai', 'glm-5.4');
+  assert.equal(policy.dialect, 'openai-effort');
+  assert.deepEqual(policy.levels, ['low', 'high', 'max']);
+  assert.equal(policy.alwaysOn, true);
+  assert.deepEqual(reasoningLevelsFor('zai', 'glm-5.4'), ['low', 'high', 'max']);
+
+  // Calling with thinking disabled must coerce to 'low' and remove disable flags (prevents HTTP 400 code 1210).
+  for (const disableBody of [
+    { reasoning_effort: 'none' },
+    { enable_thinking: false },
+    { think: false },
+    { thinking: { type: 'disabled' } },
+    { reasoning_effort: 'none', enable_thinking: false }
+  ]) {
+    const outbound = sanitizeProviderRequestBody(
+      { model: 'glm-5.4', messages: [{ role: 'user', content: 'hi' }], ...disableBody },
+      { providerName: 'zai', modelName: 'glm-5.4' }
+    );
+    assert.equal(outbound.reasoning_effort, 'low', `disable payload ${JSON.stringify(disableBody)} must coerce to low`);
+    assert.equal(outbound.enable_thinking, undefined, 'enable_thinking=false must be stripped');
+    assert.equal(outbound.thinking, undefined, 'thinking disabled block must be stripped');
+  }
+
+  // Supported levels pass through cleanly; xhigh maps to max.
+  for (const [ask, expected] of [['low', 'low'], ['high', 'high'], ['max', 'max'], ['xhigh', 'max']]) {
+    const outbound = sanitizeProviderRequestBody(
+      { model: 'glm-5.4', messages: [{ role: 'user', content: 'hi' }], reasoning_effort: ask },
+      { providerName: 'zai', modelName: 'glm-5.4' }
+    );
+    assert.equal(outbound.reasoning_effort, expected);
   }
 });

@@ -69,6 +69,8 @@ test('pickBaselineModel matches a dated live id to its curated family row', () =
 
   assert.equal(pickBaselineModel(rows, 'deepseek-ai/DeepSeek-V4.1-Flash')?.contextLength, 1048576);
   assert.equal(pickBaselineModel(rows, 'deepseek-v4.1-flash-1017')?.contextLength, 1048576);
+  assert.equal(pickBaselineModel(rows, 'deepseek-v41-flash-1017')?.contextLength, 1048576);
+  assert.equal(pickBaselineModel(rows, 'deepseek-v4.1-flash-ultra-fast')?.contextLength, 1048576);
   assert.equal(pickBaselineModel(rows, 'glm-5.3-flash')?.contextLength, 1048576);
   assert.equal(pickBaselineModel(rows, 'unrelated-model'), undefined);
 });

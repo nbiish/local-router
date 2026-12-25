@@ -41,7 +41,7 @@ function getOAuthStateSafe(name: string): OAuthProviderState | undefined {
   if (!isOAuthProviderName(name)) return undefined;
   return getOAuthState(name as OAuthProviderId);
 }
-import { hasExplicitThinkingRequest, sanitizeProviderRequestBody, stripReasoningMetadata, ThinkingLevel, DEFAULT_THINKING_LEVEL } from './reasoning';
+import { hasExplicitThinkingRequest, sanitizeProviderRequestBody, sanitizeProviderRequestBodyWithTrace, stripReasoningMetadata, ThinkingLevel, DEFAULT_THINKING_LEVEL } from './reasoning';
 import {
   anthropicThinkingToChatFields,
   countCacheMarkers,
@@ -61,7 +61,8 @@ import {
 import { loadExpertLogs, LogEntryTracker, createUsageSpyStream } from './expert-logs';
 import { durability, installCrashGuards, installShutdown, trackInFlight } from './durability';
 import { rotateKnownLogs } from './log-rotation';
-import { TrajectoryTracker, TrajectoryChain, TrajectoryExcludedTarget, TrajectoryRecord, TrajectoryReceipt, resolveTrajectoryClient, storeReceipt } from './trajectories';
+import { TrajectoryTracker, TrajectoryChain, TrajectoryExcludedTarget, TrajectoryRecord, TrajectoryReceipt, migrateLegacyTracesIfNeeded, resolveTrajectoryClient, storeReceipt } from './trajectories';
+import { scrubSensitiveText } from './trace-crypto';
 import { healthRegistry, selectForcedLastPassMembers } from './health-registry';
 import { buildWraparoundExecutionPlan, buildEscalatingWraparoundPlan, buildMultiPassExecutionPlan, DEFAULT_FALLBACK_ROUNDS } from './execution-plan';
 import {
@@ -303,6 +304,8 @@ type AttemptFailure = {
   clampedTokens?: { requested: number; clamped: number };
   /** Fields dropped because the target's schema would have rejected them. */
   droppedFields?: string[];
+  /** Thinking level coerced by an always-on reasoning model policy (e.g. zai/glm-5.4 none -> low). */
+  reasoningCoerced?: { from: string; to: string; reason: string };
 };
 
 type AttemptSuccess = {
@@ -325,6 +328,8 @@ type AttemptSuccess = {
   clampedTokens?: { requested: number; clamped: number };
   /** Fields dropped because this surface's schema would have rejected them. */
   droppedFields?: string[];
+  /** Thinking level coerced by an always-on reasoning model policy (e.g. zai/glm-5.4 none -> low). */
+  reasoningCoerced?: { from: string; to: string; reason: string };
 };
 
 type AttemptResult =
@@ -671,13 +676,7 @@ const systemPromptConfig: { enabled: boolean; prompt: string; thinkingLevel: Thi
 };
 const SECRET_FIELD_PATTERN = /(authorization|api[_-]?key|token|secret|password|cookie|set-cookie)/i;
 function sanitizeDiagnosticText(value: string, maxLength = 180) {
-  const redacted = value
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
-    .replace(/([A-Za-z0-9_]*(?:api[_-]?key|token|secret|password)[A-Za-z0-9_]*\s*[:=]\s*)([^,\s]+)/gi, '$1[REDACTED]')
-    .trim();
-
-  if (redacted.length <= maxLength) return redacted;
-  return `${redacted.slice(0, maxLength)}…`;
+  return scrubSensitiveText(value, maxLength);
 }
 
 let catalogProviderSummariesCache: ProviderSummary[] | null = null;
@@ -2454,6 +2453,7 @@ function persistSystemPrompt(): void {
 }
 
 let pqcBundleLoaded = false;
+let pqcLastLoadError: string | null = null;
 const HEALTH_STATE_PATH = path.join(LOCAL_ROUTER_CONFIG_DIR, 'health.json');
 const HEALTH_PROBE_INTERVAL_MS = 15 * 60 * 1000;
 // ── Thinking Level Configuration ───────────────────────────────────────────
@@ -4373,7 +4373,81 @@ function lookupFallbackStepSpec(stepId: string, purposeRoute: boolean): Provider
       if (decisionRow) return decisionRow;
     }
   }
+  const reconciled = resolveFallbackAliasMetadata(stepId);
+  if (reconciled) return reconciled;
   return null;
+}
+
+/**
+ * Fallback metadata lookup when a chain step (e.g. `cursor-deepseek-v41-flash-1017`)
+ * is absent from both `provider-models.json` and `endpoint-models-cache.json`.
+ * Matches only context/output limits and factual capabilities across the curated
+ * registry and cached models while preserving the step's own provider & model ID
+ * (never copying URLs, endpoints, or another provider's reasoning dialect).
+ */
+function resolveFallbackAliasMetadata(modelId: string): ProviderModel | null {
+  const target = resolveModelTarget(modelId);
+  if (!target || !target.actualModel) return null;
+
+  const sameReg = (PROVIDER_MODEL_REGISTRY[target.providerName] || []).map((row) => ({
+    model: row.id,
+    contextLength: row.contextLength,
+    outputTokens: row.outputTokens,
+    supportsTools: row.supportsTools,
+    supportsImages: row.supportsImages,
+    supportsCache: row.supportsCache,
+    supportsReasoning: row.supportsReasoning
+  }));
+  let match = pickBaselineModel(sameReg, target.actualModel);
+
+  if (!match) {
+    const allRegRows: typeof sameReg = [];
+    for (const rows of Object.values(PROVIDER_MODEL_REGISTRY)) {
+      for (const row of rows) {
+        allRegRows.push({
+          model: row.id,
+          contextLength: row.contextLength,
+          outputTokens: row.outputTokens,
+          supportsTools: row.supportsTools,
+          supportsImages: row.supportsImages,
+          supportsCache: row.supportsCache,
+          supportsReasoning: row.supportsReasoning
+        });
+      }
+    }
+    match = pickBaselineModel(allRegRows, target.actualModel);
+  }
+
+  if (!match && endpointModelsCache.length > 0) {
+    const cachedMatch = pickBaselineModel(endpointModelsCache, target.actualModel);
+    if (cachedMatch) {
+      match = {
+        model: cachedMatch.model,
+        contextLength: cachedMatch.contextLength,
+        outputTokens: cachedMatch.outputTokens,
+        supportsTools: cachedMatch.supportsTools,
+        supportsImages: cachedMatch.supportsImages,
+        supportsCache: cachedMatch.supportsCache,
+        supportsReasoning: cachedMatch.supportsReasoning
+      };
+    }
+  }
+
+  if (!match) return null;
+  const ctx = match.contextLength && match.contextLength > 0 ? match.contextLength : DEFAULT_CONTEXT_LENGTH;
+  const out = match.outputTokens && match.outputTokens > 0 ? match.outputTokens : DEFAULT_OUTPUT_TOKENS;
+  return {
+    id: modelId,
+    provider: target.providerName,
+    model: target.actualModel,
+    display: modelId,
+    contextLength: ctx,
+    outputTokens: out,
+    supportsTools: match.supportsTools ?? true,
+    supportsImages: Boolean(match.supportsImages),
+    supportsCache: Boolean(match.supportsCache),
+    supportsReasoning: Boolean(match.supportsReasoning)
+  };
 }
 
 function isStepSyncChatCapable(stepId: string, spec: ProviderModel | null, purposeRoute: boolean): boolean {
@@ -5847,12 +5921,17 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
       return '';
     })();
     const message = lastError instanceof Error ? lastError.message : String(lastError);
-    return { ok: false, error: `export failed: ${message}${stderr ? ` — stderr: ${sanitizeDiagnosticText(stderr).slice(0, 300)}` : ''}` };
+    const errText = `export failed: ${message}${stderr ? ` — stderr: ${sanitizeDiagnosticText(stderr).slice(0, 300)}` : ''}`;
+    pqcLastLoadError = sanitizeDiagnosticText(errText, 260);
+    return { ok: false, error: errText };
   }
 
   // A successful export is a loaded bundle even when no entry maps to a
   // provider; the health warning is about decryption, not mapping.
-  if (anySuccess) pqcBundleLoaded = true;
+  if (anySuccess) {
+    pqcBundleLoaded = true;
+    pqcLastLoadError = null;
+  }
 
   const combinedModalProxyKey = getModalProxyApiKey();
   if (combinedModalProxyKey) {
@@ -5896,6 +5975,7 @@ function loadPqcSecrets(): void {
 
   const bin = getPqcBinPath();
   if (!bin) {
+    pqcLastLoadError = 'pqc-secrets binary not found';
     console.log(`[PQC] pqc-secrets binary not found — install at bin/pqc-secrets or run 'uv tool install' to enable bundle loading.`);
     console.log(`[PQC] Falling back to environment variables and process.env for provider keys.`);
     const envCount = loadKeysFromEnvironment();
@@ -5912,6 +5992,7 @@ function loadPqcSecrets(): void {
   const bundleExists = fs.existsSync(bundlePath);
 
   if (!bundleExists) {
+    pqcLastLoadError = `secrets bundle missing at ${bundlePath}`;
     console.log(`[PQC] No secrets bundle found at ${bundlePath}.`);
     console.log(`[PQC] To create one: run 'bin/pqc-secrets keygen' then 'bin/pqc-secrets pack' (pipe KEY=VAL lines via stdin).`);
     console.log(`[PQC] Falling back to environment variables for provider keys.`);
@@ -5927,6 +6008,7 @@ function loadPqcSecrets(): void {
 
   const sync = syncKeysFromPqcBundle({ force: true });
   if (sync.ok) {
+    pqcLastLoadError = null;
     if (sync.loaded.length > 0) {
       pqcBundleLoaded = true;
     console.log(`[PQC] Loaded ${sync.loaded.length} provider key(s) from bundle: ${sync.loaded.join(', ')}`);
@@ -5935,6 +6017,7 @@ function loadPqcSecrets(): void {
       console.log(`[PQC] Env vars not mapped to providers: ${sync.skipped.join(', ')}`);
     }
   } else {
+    pqcLastLoadError = sanitizeDiagnosticText(sync.error || 'pqc bundle export failed', 260);
     console.log(`[PQC] Failed to load bundle: ${sync.error}`);
     console.log(`[PQC] Falling back to environment variables.`);
   }
@@ -7755,6 +7838,10 @@ const OUT_OF_FUNDS_RE = /insufficient[_\s-]?quota|exceeded your current quota|in
 // working providers on every request whose reasoning text mentioned an author.
 // Measured live 2026-11-20: 45 stages were 200 completions classified as auth.
 const AUTH_RE = /invalid[_\s-]?api[_\s-]?key|unauthorized|(^|[^a-z])auth(entication|orization)?[_\s-]?(failed|error|required|denied)|credentials|access[_\s-]?denied|token[_\s-]?invalid|expired[_\s-]?key/;
+// Free-tier / plan quota exhaustion patterns that often arrive on HTTP 429
+// (e.g. OpenCode Zen `FreeUsageLimitError: Free usage limit reached`) and must
+// park as quota exhaustion rather than a short burst rate limit.
+const QUOTA_EXHAUSTION_RE = /free[_\s-]?usage[_\s-]?limit|freeusagelimiterror|usage[_\s-]?limit[_\s-]?reached|daily[_\s-]?limit[_\s-]?(?:reached|exceeded)|monthly[_\s-]?limit[_\s-]?(?:reached|exceeded)|quota[_\s-]?exceeded|out[_\s-]?of[_\s-]?quota/;
 const USAGE_LIMIT_RE = /rate[_\s-]?limit|too many requests|usage[_\s-]?limit|quota|requests per/;
 const USAGE_ERROR_RE = /api[_\s-]?usage[_\s-]?error|unknown model|context[_\s-]?length|invalid[_\s-]?request|bad[_\s-]?request|validation|does not support|maximum.*tokens/;
 const UNAVAILABLE_RE = /unavailable|maintenance|downtime|temporarily[_\s-]?unavailable|service[_\s-]?unavailable/;
@@ -7763,11 +7850,10 @@ const UNAVAILABLE_RE = /unavailable|maintenance|downtime|temporarily[_\s-]?unava
 // lives. Measured live 2026-11-18: 93 of 202 catch-all failures were 404s whose
 // body was literally "Route POST:/v1/chat/completions not found".
 const ROUTE_NOT_FOUND_RE = /route .*not found|no route|endpoint .*not found|path .*not found|404 page/;
-// Deliberately narrow. "unknown model: foo" in a 200 body is a REQUEST error
-// (the caller asked for something wrong); "model not found" on a 404 is a
-// permanent provider-side absence. Only the latter shape qualifies here, and
-// the 404 branch below is what actually decides permanence.
-const MODEL_NOT_FOUND_RE = /model [^:]*not found|model .*does not exist|no such model|model_not_found/;
+// Permanent provider-side model rejection shapes observed on HTTP 400/404/422:
+// OpenRouter returns 400 "<id> is not a valid model ID", ZenMux returns 404
+// "Requested model is not valid", OpenAI/Anthropic return 404 "model ... not found".
+const MODEL_NOT_FOUND_RE = /model [^:]*not found|model .*does not exist|no such model|model_not_found|is not a valid model(?: id)?|requested model is not valid|invalid[_\s-]?model(?:[_\s-]?id)?/;
 
 /**
  * Does this body look like an actual completion rather than an error report?
@@ -7806,6 +7892,10 @@ export function classifyHttpFailure(status: number, bodyText: string): AttemptFa
   if (OUT_OF_FUNDS_RE.test(lower)) return 'upstream_http_payment_required';
   if (status === 401 || status === 403) return 'upstream_http_auth';
   if (AUTH_RE.test(lower)) return 'upstream_http_auth';
+  // Explicit quota / free-usage exhaustion (e.g. OpenCode Zen FreeUsageLimitError
+  // on HTTP 429) must classify as quota so it parks immediately with a longer
+  // cooldown rather than retrying as a burst rate limit every few minutes.
+  if (status === 429 && QUOTA_EXHAUSTION_RE.test(lower)) return 'upstream_http_quota';
   if (status === 429) return 'upstream_http_rate_limit';
   if (status >= 500 && status < 600) return 'upstream_http_unavailable';
   if (UNAVAILABLE_RE.test(lower)) return 'upstream_http_unavailable';
@@ -7814,6 +7904,12 @@ export function classifyHttpFailure(status: number, bodyText: string): AttemptFa
   if (status === 404) {
     if (MODEL_NOT_FOUND_RE.test(lower) || /unknown model/.test(lower)) return 'upstream_model_not_found';
     return 'upstream_route_not_found';
+  }
+  // OpenRouter and other gateways return HTTP 400/422 for permanently invalid
+  // model IDs ("<id> is not a valid model ID"). Classify as permanent
+  // `upstream_model_not_found` so it fails fast on attempt 1 and quarantines.
+  if ((status === 400 || status === 422) && MODEL_NOT_FOUND_RE.test(lower)) {
+    return 'upstream_model_not_found';
   }
   // 413 is payload-too-large: a request shape problem, not a rate limit.
   if (status === 400 || status === 413 || status === 422) return 'upstream_http_invalid_request';
@@ -7864,6 +7960,9 @@ export function isClassifiedFailoverError(errorType: string): boolean {
 export function isRetryableAgainstSameMember(errorType: string): boolean {
   if (errorType === 'upstream_route_not_found') return false;
   if (errorType === 'upstream_model_not_found') return false;
+  if (errorType === 'upstream_http_auth') return false;
+  if (errorType === 'upstream_http_payment_required') return false;
+  if (errorType === 'upstream_http_quota') return false;
   if (errorType === 'unknown_model') return false;
   if (errorType === 'provider_not_found') return false;
   if (errorType === 'provider_config') return false;
@@ -8819,15 +8918,16 @@ async function proxyModelAttempt(
   const effectiveBody = thinkingProxyEnabled
     ? applyConfiguredThinkingLevel(requestBody, target.providerName)
     : requestBody;
-  const safeRequestBody = sanitizeProviderRequestBody(effectiveBody, {
+  const reasoningResult = sanitizeProviderRequestBodyWithTrace(effectiveBody, {
     providerName: target.providerName,
     modelName: target.actualModel
   });
+  const safeRequestBody = reasoningResult.body;
   // Output ceiling (measured live 2026-11-20: 30 failures were a client max
   // budget above the target's own limit, rejected as invalid_request). Applied
   // after dialect sanitizing so it sees the field name this provider will read,
   // and before caching/formatBody so nothing downstream re-introduces it.
-  const targetModel = findCatalogModel(targetModelName) || findProviderModel(targetModelName);
+  const targetModel = findCatalogModel(targetModelName) || findProviderModel(targetModelName) || resolveFallbackAliasMetadata(targetModelName);
   const clamped = clampOutputTokens(
     safeRequestBody,
     targetModel ? modelMaxOutputTokens(targetModel) : DEFAULT_OUTPUT_TOKENS
@@ -8844,9 +8944,11 @@ async function proxyModelAttempt(
   // previously unavailable. The trajectory spills it and keeps only a sha:
   // handle, so this string does not outlive the attempt.
   const outboundBody = JSON.stringify(finalBody);
+  const allDroppedFields = Array.from(new Set([...reasoningResult.trace.strippedFields, ...fieldGate.dropped]));
   const shaping = {
     ...(clamped.clamped ? { clampedTokens: clamped.clamped } : {}),
-    ...(fieldGate.dropped.length > 0 ? { droppedFields: fieldGate.dropped } : {})
+    ...(allDroppedFields.length > 0 ? { droppedFields: allDroppedFields } : {}),
+    ...(reasoningResult.trace.coerced ? { reasoningCoerced: reasoningResult.trace.coerced } : {})
   };
 
   const attemptStartedAt = Date.now();
@@ -9324,7 +9426,7 @@ export function fallbackExecutionPlan(fallbackRoute: FallbackModel, body?: any) 
   const eligible = (() => {
     if (!body) return active;
     return filterEligibleFallbackModels(active, body, (modelId) => {
-      const m = findCatalogModel(modelId) || findProviderModel(modelId);
+      const m = findCatalogModel(modelId) || findProviderModel(modelId) || resolveFallbackAliasMetadata(modelId);
       return {
         contextLength: m?.contextLength || DEFAULT_CONTEXT_LENGTH,
         outputTokens: m?.outputTokens || DEFAULT_OUTPUT_TOKENS,
@@ -9525,16 +9627,19 @@ function directShapingFacts(source: {
   outboundBody?: string;
   clampedTokens?: { requested: number; clamped: number };
   droppedFields?: string[];
+  reasoningCoerced?: { from: string; to: string; reason: string };
 }): {
   outbound?: TrajectoryReceipt;
   clampedTokens?: { requested: number; clamped: number };
   droppedFields?: string[];
+  reasoningCoerced?: { from: string; to: string; reason: string };
 } {
   const receipt = source.outboundBody ? storeReceipt(source.outboundBody) : undefined;
   return {
     ...(receipt ? { outbound: receipt } : {}),
     ...(source.clampedTokens ? { clampedTokens: source.clampedTokens } : {}),
-    ...(source.droppedFields && source.droppedFields.length > 0 ? { droppedFields: source.droppedFields } : {})
+    ...(source.droppedFields && source.droppedFields.length > 0 ? { droppedFields: source.droppedFields } : {}),
+    ...(source.reasoningCoerced ? { reasoningCoerced: source.reasoningCoerced } : {})
   };
 }
 
@@ -9612,7 +9717,8 @@ async function handleEmbeddingRequest(req: Request, res: Response) {
   const embeddingStartedAt = Date.now();
   const embeddingClientResolution = resolveTrajectoryClient(
     req.headers['x-local-router-client'],
-    typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined
+    typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+    req.headers
   );
   const embeddingClient = embeddingClientResolution.client;
   const trajectory = new TrajectoryTracker(
@@ -9809,7 +9915,8 @@ async function handleChatCompletion(req: Request, res: Response, bodyOverrides?:
     // `pi/1.5.2 (darwin; node/...; arm64)`.
     const clientResolution = resolveTrajectoryClient(
       req.headers['x-local-router-client'],
-      typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined
+      typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
+      req.headers
     );
     const clientName = clientResolution.client;
     const fallbackRoute = findFallbackModel(model);
@@ -9843,6 +9950,7 @@ async function handleChatCompletion(req: Request, res: Response, bodyOverrides?:
     }
 
     // Direct model — try it, then cascade to system fallback on failure
+    logTracker.markAttemptStart(Date.now());
     const directModelResult = await proxyModelAttempt(
       body,
       requestRoute,
@@ -9988,7 +10096,7 @@ async function executeFallbackRoute(
 ) {
   const activeModels = activeFallbackModels(fallbackRoute);
   const filterResult = filterEligibleFallbackModels(activeModels, body, (modelId) => {
-    const m = findCatalogModel(modelId) || findProviderModel(modelId);
+    const m = findCatalogModel(modelId) || findProviderModel(modelId) || resolveFallbackAliasMetadata(modelId);
     return {
       contextLength: m?.contextLength || DEFAULT_CONTEXT_LENGTH,
       outputTokens: m?.outputTokens || DEFAULT_OUTPUT_TOKENS,
@@ -10005,6 +10113,7 @@ async function executeFallbackRoute(
   // Disabled/no-key models are invisible in `attemptLog` — this is where the
   // "a configured model silently stopped being tried" bug class becomes
   // detectable after the fact.
+  const advertisedSummary = buildFallbackServingSummary(resolveCurrentFallbackTarget(fallbackRoute));
   const chainSnapshot: TrajectoryChain = {
     routeId: fallbackRoute.id,
     configuredTargets: fallbackRoute.models.slice(),
@@ -10014,16 +10123,31 @@ async function executeFallbackRoute(
     requiredContext: filterResult.requiredContext,
     requiresMultimodal: filterResult.requiresMultimodal,
     requiresTools: filterResult.requiresTools,
-    planStageCount: 0
+    planStageCount: 0,
+    ...(currentFallbackMeta ? { fallbackRevision: currentFallbackMeta.revision } : {}),
+    ...(advertisedSummary
+      ? {
+          advertisedServingModel: {
+            id: advertisedSummary.id,
+            contextLength: advertisedSummary.context_length,
+            maxOutputTokens: advertisedSummary.max_output_tokens,
+            source: advertisedSummary.source
+          }
+        }
+      : {}),
+    pqcBundleLoaded
   };
   const activeSet = new Set(activeModels);
   const disabledSet = new Set(fallbackRoute.disabledModels || []);
+  let hasUnkeyedExclusion = false;
   for (const model of fallbackRoute.models) {
     if (activeSet.has(model)) continue;
-    chainSnapshot.excludedTargets.push({
-      model,
-      reason: disabledSet.has(model) ? 'disabled_toggle' : 'no_configured_key'
-    });
+    const reason = disabledSet.has(model) ? 'disabled_toggle' : 'no_configured_key';
+    if (reason === 'no_configured_key') hasUnkeyedExclusion = true;
+    chainSnapshot.excludedTargets.push({ model, reason });
+  }
+  if (hasUnkeyedExclusion || !pqcBundleLoaded) {
+    chainSnapshot.pqcError = pqcLastLoadError;
   }
   for (const s of filterResult.skipped) {
     chainSnapshot.excludedTargets.push({ model: s.model, reason: s.reason });
@@ -10079,7 +10203,7 @@ async function executeFallbackRoute(
   }
 
   const eligible = filterResult.eligible;
-  if (eligible.length === 0) {
+  if (eligible.length === 0 && degraded.length === 0) {
     const status = 502;
     const errorMsg = `Fallback model "${fallbackRoute.id}" has no active or eligible targets (requiredContext: ${filterResult.requiredContext}).`;
     if (logTracker) {
@@ -10100,11 +10224,12 @@ async function executeFallbackRoute(
     });
   }
 
-  const tier1Plan = fallbackExecutionPlan(fallbackRoute, body);
+  const tier1Plan = eligible.length > 0 ? fallbackExecutionPlan(fallbackRoute, body) : [];
   // Tier 2: the same escalating wraparound over the dial-less members, appended
   // so it is reached only after every dial-capable member has failed across its
-  // full retry budget. Labelled `degraded-` so a reader of the plan (and of the
-  // trajectory stage name) can tell the two tiers apart at a glance.
+  // full retry budget (or immediately when all dial-capable members were
+  // excluded/unkeyed/disabled). Labelled `degraded-` so a reader of the plan
+  // (and of the trajectory stage name) can tell the two tiers apart at a glance.
   const tier2Plan = degraded.length > 0
     ? buildEscalatingWraparoundPlan(degraded, {
         skipRevisitsFor: (model) => !healthRegistry.mayAttempt(fallbackRoute.id, model).allowed
@@ -10141,16 +10266,19 @@ async function executeFallbackRoute(
     outboundBody?: string;
     clampedTokens?: { requested: number; clamped: number };
     droppedFields?: string[];
+    reasoningCoerced?: { from: string; to: string; reason: string };
   }): {
     outbound?: TrajectoryReceipt;
     clampedTokens?: { requested: number; clamped: number };
     droppedFields?: string[];
+    reasoningCoerced?: { from: string; to: string; reason: string };
   } => {
     const receipt = source.outboundBody ? storeReceipt(source.outboundBody) : undefined;
     return {
       ...(receipt ? { outbound: receipt } : {}),
       ...(source.clampedTokens ? { clampedTokens: source.clampedTokens } : {}),
-      ...(source.droppedFields && source.droppedFields.length > 0 ? { droppedFields: source.droppedFields } : {})
+      ...(source.droppedFields && source.droppedFields.length > 0 ? { droppedFields: source.droppedFields } : {}),
+      ...(source.reasoningCoerced ? { reasoningCoerced: source.reasoningCoerced } : {})
     };
   };
 
@@ -10211,6 +10339,7 @@ async function executeFallbackRoute(
       };
 
       const attemptStartedAt = Date.now();
+      logTracker?.markAttemptStart(attemptStartedAt);
       attemptedModels.add(stage.model);
       const result = await proxyModelAttempt(
         preservedBody,
@@ -10279,8 +10408,11 @@ async function executeFallbackRoute(
         providerErrorPreview: sanitizeDiagnosticText(result.error.responseText || '', 280)
       };
 
-      if (attempt < stage.attempts || stageIndex < plan.length - 1) {
-        const waitSeconds = attempt < stage.attempts ? fallbackRetryDelaySeconds(attempt) : 0;
+      const canRetrySameMember = isRetryableAgainstSameMember(result.error.errorType);
+      const willRetrySameMember = canRetrySameMember && attempt < stage.attempts;
+
+      if (willRetrySameMember || stageIndex < plan.length - 1) {
+        const waitSeconds = willRetrySameMember ? fallbackRetryDelaySeconds(attempt) : 0;
         entry.waitBeforeRetrySeconds = waitSeconds;
         attemptLog.push(entry);
         trajectory?.addStage({
@@ -10300,6 +10432,9 @@ async function executeFallbackRoute(
           ...degradedMarker(stage.model),
           ...outboundFacts(result.error)
         });
+        if (!canRetrySameMember) {
+          break;
+        }
         if (waitSeconds > 0) {
           await waitMs(waitSeconds * 1000);
         }
@@ -10321,6 +10456,9 @@ async function executeFallbackRoute(
           ...degradedMarker(stage.model),
           ...outboundFacts(result.error)
         });
+        if (!canRetrySameMember) {
+          break;
+        }
       }
     }
   }
@@ -10342,6 +10480,7 @@ async function executeFallbackRoute(
     const member = forcedMembers[i];
     const forcedStage = `last-pass-${i + 1}`;
     const attemptStartedAt = Date.now();
+    logTracker?.markAttemptStart(attemptStartedAt);
     const result = await proxyModelAttempt(
       buildFailoverPreservedBody(body, member.model),
       requestRoute,
@@ -10448,7 +10587,8 @@ async function executeFallbackRoute(
   // each stage returned, so the truth is not lost — it is relocated from the
   // status line into evidence.
   const status = 503;
-  const terminalMessage = `Fallback model "${fallbackRoute.id}" exhausted all ${eligible.length} eligible targets across ${DEFAULT_FALLBACK_ROUNDS} retry passes.`;
+  const totalCandidates = eligible.length + degraded.length;
+  const terminalMessage = `Fallback model "${fallbackRoute.id}" exhausted all ${totalCandidates} eligible targets across ${DEFAULT_FALLBACK_ROUNDS} retry passes.`;
 
   if (logTracker) {
     logTracker.onFailure(
@@ -10471,6 +10611,7 @@ async function executeFallbackRoute(
       id: fallbackRoute.id,
       configuredTargets: fallbackRoute.models,
       eligibleTargets: eligible,
+      ...(degraded.length > 0 ? { degradedTargets: degraded } : {}),
       requiredContext: filterResult.requiredContext,
       requiresMultimodal: filterResult.requiresMultimodal,
       requiresTools: filterResult.requiresTools,
@@ -12006,6 +12147,7 @@ app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 loadExpertLogs();
+migrateLegacyTracesIfNeeded();
 loadPqcSecrets();
 runCatalogHealthCheck();
 // Boot-time config round-trip: once keys are in memory, re-check provider

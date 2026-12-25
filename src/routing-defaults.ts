@@ -27,7 +27,6 @@ export const DEFAULT_FALLBACK_FREE_IDS: readonly string[] = [
   'ollama-deepseek-v4-flash-cloud',
   'nous-portal-longcat-2.5-free',
   'cline-deepseek-deepseek-v4-flash-free',
-  'zenmux-glm-5.3-free',
   'openrouter-free',
   'opencode-zen-deepseek-v4-flash-free'
 ] as const;

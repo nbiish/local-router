@@ -142,17 +142,23 @@ export function normalizeModelAlias(modelId: string): string {
     .replace(/^~/, '')
     .replace(/\[1m\]$/, '')
     .replace(/:(cloud|free|latest|batch)$/, '')
-    .replace(/-(free|batch|latest|highspeed|legal)$/, '')
+    .replace(/-(?:ultra-fast|fast|free|batch|latest|highspeed|legal)$/, '')
     .replace(/-\d{4}$/, '');
 }
 
 function aliasKeys(modelId: string): string[] {
   const normalized = normalizeModelAlias(modelId);
   if (!normalized) return [];
-  const keys = [normalized];
+  const keys = new Set<string>([normalized]);
   const withoutNamespace = normalized.replace(/^[a-z0-9._-]+\//, '');
-  if (withoutNamespace !== normalized) keys.push(withoutNamespace);
-  return keys;
+  if (withoutNamespace !== normalized) keys.add(withoutNamespace);
+  // Match undotted major.minor tokens across providers (e.g. Cursor's
+  // `deepseek-v41-flash-1017` <-> canonical `deepseek-v4.1-flash`).
+  for (const key of Array.from(keys)) {
+    const compactVersion = key.replace(/v(\d+)\.(\d+)/g, 'v$1$2');
+    if (compactVersion !== key) keys.add(compactVersion);
+  }
+  return Array.from(keys);
 }
 
 /**
