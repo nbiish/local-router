@@ -117,7 +117,7 @@ import {
 
 export interface ConfigApiDeps {
   agentProxyConfig?: AgentProxyConfig;
-  persistPqcSecrets: () => { ok: boolean; persisted: number; error?: string };
+  persistPqcSecrets: () => { ok: boolean; persisted: number; engine?: string; error?: string };
   pqcStatusReport: () => any;
   pqcResync: () => { ok: boolean; loaded: string[]; skipped: string[]; error?: string; loadedProviderCount: number };
   state: {
@@ -482,6 +482,7 @@ app.post('/api/keys', async (req: Request, res: Response) => {
       configured: true,
       configuredSource: 'memory',
       persisted: persistence.ok,
+      ...(persistence.engine ? { pqcEngine: persistence.engine } : {}),
       ...(persistence.ok ? {} : { warning: `Key is active in memory but could not be persisted to the PQC bundle: ${persistence.error || 'unknown error'}` }),
       sharedProviders: providerSummariesForEnvVar(summary.keyEnvVar).map((entry) => entry.name),
       discovered
@@ -2905,9 +2906,14 @@ function buildPqcCustodyPayload() {
     },
     localKeyStore: pqcReport
       ? {
-          available: Boolean(pqcReport.available ?? true),
-          keyCount: typeof pqcReport.keyCount === 'number' ? pqcReport.keyCount : (Array.isArray(pqcReport.keys) ? pqcReport.keys.length : undefined),
-          bundlePath: pqcReport.bundle || pqcReport.store || null
+          available: true,
+          engine: pqcReport.engine || 'local-router-node-mlkem',
+          algorithm: pqcReport.algorithm || 'ML-KEM-768 + AES-256-GCM + SHA3-256',
+          bundleLoaded: Boolean(pqcReport.bundleLoaded),
+          keyCount: Array.isArray(pqcReport.loadedProviders) ? pqcReport.loadedProviders.length : 0,
+          bundlePath: pqcReport.builtinEngine?.bundlePath || (pqcReport.selectedStore ? path.join(pqcReport.selectedStore, 'secrets.bundle.json') : null),
+          zeroPlaintext: true,
+          externalCliAvailable: Boolean(pqcReport.externalCli?.available)
         }
       : { available: false }
   };

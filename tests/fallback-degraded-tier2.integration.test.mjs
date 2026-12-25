@@ -255,7 +255,7 @@ test('tier-2 degradedTargets execute when eligibleTargets is empty and record re
   assert.equal(rec.schema_version, 4);
   assert.deepEqual(rec.chain.eligibleTargets, [], 'dial-capable eligibleTargets must be empty');
   assert.ok(rec.chain.degradedTargets.includes('mock-dialless/dialless-fast'), 'dial-less model must be in tier-2 degradedTargets');
-  assert.equal(rec.chain.pqcBundleLoaded, false);
+  assert.equal(rec.chain.pqcBundleLoaded, true, 'built-in PQC vault persists saved provider keys automatically');
   assert.ok(rec.chain.advertisedServingModel, 'v4 chain snapshot carries advertisedServingModel');
 
   const answeredStage = rec.stages.find((s) => s.outcome === 'answered');

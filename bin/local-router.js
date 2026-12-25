@@ -80,6 +80,7 @@ function usage() {
     '  local-router account <status|pair|refresh|unpair> [options]',
     '  local-router bridge-key [options]',
     '  local-router bridge <status|start|stop> [options]',
+    '  local-router secrets <status|list|set|del|verify|keygen> [options]',
     '  local-router traces [--limit N] [--export] [--full --confirm-plaintext] [--json]',
     '',
     'Behavior:',
@@ -2080,6 +2081,189 @@ async function cmdUpdate(options) {
   return 0;
 }
 
+function loadBuiltinPqcEngineModule() {
+  const builtPath = path.join(__dirname, '..', 'build', 'pqc-builtin-engine.js');
+  if (!fs.existsSync(builtPath)) {
+    throw new Error('Built-in PQC engine not compiled yet. Run `npm run build` first.');
+  }
+  // eslint-disable-next-line global-require, import/no-dynamic-require
+  return require(builtPath);
+}
+
+function loadPqcBinPathModule() {
+  const builtPath = path.join(__dirname, '..', 'build', 'pqc-bin-path.js');
+  if (!fs.existsSync(builtPath)) return null;
+  // eslint-disable-next-line global-require, import/no-dynamic-require
+  return require(builtPath);
+}
+
+function resolveCliPqcStoreDir() {
+  const explicit = (process.env.PQC_CONFIG_DIR || process.env.PQC_SECRETS_DIR || '').trim();
+  if (explicit) return path.resolve(explicit);
+  return path.join(os.homedir(), '.config', 'pqc-secrets');
+}
+
+function cmdSecrets(subArgs) {
+  const sub = String(subArgs[0] || 'status').trim().toLowerCase();
+  const rest = subArgs.slice(1);
+  const asJson = rest.includes('--json');
+  const cleanRest = rest.filter((arg) => arg !== '--json');
+
+  const engine = loadBuiltinPqcEngineModule();
+  const storeDir = resolveCliPqcStoreDir();
+  const compat = engine.canBuiltinEngineHandleDir(storeDir);
+
+  if (!compat.ok && sub !== 'status') {
+    const binMod = loadPqcBinPathModule();
+    const externalBin = binMod ? binMod.getPqcBinPath() : '';
+    if (externalBin) {
+      const forwarded = spawnSync(externalBin, [sub, ...rest], {
+        stdio: 'inherit',
+        env: { ...process.env, PQC_CONFIG_DIR: storeDir, PATH: binMod.defaultChildPathEnv() }
+      });
+      return typeof forwarded.status === 'number' ? forwarded.status : 1;
+    }
+    console.error(`Store at ${storeDir} cannot be opened by the built-in engine (${compat.detail}).`);
+    console.error(`Set PQC_CONFIG_DIR=${engine.getBuiltinFallbackStoreDir()} to manage Local Router's isolated built-in vault.`);
+    return 1;
+  }
+
+  if (sub === 'status') {
+    const bundlePath = path.join(storeDir, 'secrets.bundle.json');
+    const exists = fs.existsSync(bundlePath);
+    const verify = compat.ok && exists ? engine.verifyBuiltinPqcBundle(storeDir) : null;
+    const binMod = loadPqcBinPathModule();
+    const externalBin = binMod ? binMod.getPqcBinPath() : '';
+    const info = {
+      engine: engine.BUILTIN_PQC_ENGINE_NAME,
+      algorithm: engine.BUILTIN_PQC_ALGORITHM,
+      storeDir,
+      bundlePath,
+      bundleExists: exists,
+      builtinCompatible: compat.ok,
+      ...(!compat.ok ? { compatibilityReason: compat.reason, compatibilityDetail: compat.detail } : {}),
+      valid: verify ? verify.valid : null,
+      keyCount: verify && verify.valid ? verify.count : 0,
+      externalCliAvailable: Boolean(externalBin),
+      externalCliPath: externalBin || null,
+      zeroPlaintext: true
+    };
+    if (asJson) {
+      console.log(JSON.stringify(info, null, 2));
+      return 0;
+    }
+    console.log(`Built-in PQC Secrets Engine: ${info.engine} (${info.algorithm})`);
+    console.log(`  Store:        ${info.storeDir}`);
+    console.log(`  Bundle:       ${info.bundleExists ? 'present' : 'not yet initialized (created on first key save)'}`);
+    if (verify) {
+      console.log(`  Integrity:    ${verify.valid ? `valid (${verify.count} key(s))` : `FAILED (${verify.error})`}`);
+    }
+    if (!compat.ok) {
+      console.log(`  Store mode:   external (${compat.reason}: ${compat.detail})`);
+    }
+    console.log(`  External CLI: ${info.externalCliAvailable ? info.externalCliPath : 'not installed (not required)'}`);
+    console.log('  Custody:      FIPS 203 ML-KEM-768 + AES-256-GCM at rest (zero plaintext .env/config files)');
+    return 0;
+  }
+
+  if (sub === 'keygen') {
+    const force = cleanRest.includes('--force') || cleanRest.includes('-f');
+    const result = engine.ensureBuiltinPqcKeypair(storeDir, { force });
+    if (asJson) {
+      console.log(JSON.stringify(result, null, 2));
+      return 0;
+    }
+    console.log(result.created ? 'ML-KEM-768 keypair generated.' : 'ML-KEM-768 keypair already exists (preserved).');
+    console.log(`  Store:      ${result.dir}`);
+    console.log(`  Public key: ${result.pubkeyPath}`);
+    console.log(`  SHA3-256:   ${result.publicKeySha3Hex}`);
+    return 0;
+  }
+
+  if (sub === 'list') {
+    const bundlePath = path.join(storeDir, 'secrets.bundle.json');
+    const names = fs.existsSync(bundlePath) ? engine.listBuiltinPqcNames(storeDir) : [];
+    if (asJson) {
+      console.log(JSON.stringify({ bundle: bundlePath, count: names.length, names }, null, 2));
+      return 0;
+    }
+    console.log(`${names.length} secret name(s) in ${bundlePath}:`);
+    for (const name of names) console.log(`  ${name}`);
+    return 0;
+  }
+
+  if (sub === 'verify') {
+    const result = engine.verifyBuiltinPqcBundle(storeDir);
+    if (asJson) {
+      console.log(JSON.stringify(result, null, 2));
+      return result.valid ? 0 : 1;
+    }
+    if (!result.valid) {
+      console.error(`Bundle verification FAILED: ${result.error}`);
+      return 1;
+    }
+    console.log(`Bundle valid: ${result.count} key(s) (${result.alg || 'ML-KEM-768'}, engine=${result.engine || engine.BUILTIN_PQC_ENGINE_NAME})`);
+    for (const name of result.names) console.log(`  ${name}`);
+    return 0;
+  }
+
+  if (sub === 'set') {
+    const updates = {};
+    if (cleanRest.length === 1 && cleanRest[0] === '--stdin') {
+      const raw = fs.readFileSync(0, 'utf8');
+      for (const rawLine of raw.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#') || !line.includes('=')) continue;
+        const eq = line.indexOf('=');
+        updates[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+      }
+    } else if (cleanRest.length === 2 && !cleanRest[0].includes('=')) {
+      updates[cleanRest[0].trim()] = cleanRest[1];
+    } else if (cleanRest.length > 0 && cleanRest.every((item) => item.includes('='))) {
+      for (const item of cleanRest) {
+        const eq = item.indexOf('=');
+        updates[item.slice(0, eq).trim()] = item.slice(eq + 1);
+      }
+    } else {
+      console.error('Usage: local-router secrets set NAME=VALUE [...] | NAME VALUE | --stdin');
+      return 2;
+    }
+    if (Object.keys(updates).length === 0) {
+      console.error('No NAME=VALUE pairs provided.');
+      return 1;
+    }
+    const result = engine.setBuiltinPqcEntries(storeDir, updates);
+    if (asJson) {
+      console.log(JSON.stringify({ ok: true, count: result.count, added: result.added, updated: result.updated, bundlePath: result.bundlePath }, null, 2));
+      return 0;
+    }
+    console.log(`Encrypted ${result.added + result.updated} secret(s) (${result.added} added, ${result.updated} updated); ${result.count} total in ${result.bundlePath}`);
+    return 0;
+  }
+
+  if (sub === 'del' || sub === 'delete' || sub === 'rm') {
+    if (cleanRest.length === 0) {
+      console.error('Usage: local-router secrets del NAME [NAME2 ...]');
+      return 2;
+    }
+    const result = engine.deleteBuiltinPqcEntries(storeDir, cleanRest);
+    if (asJson) {
+      console.log(JSON.stringify({ ok: true, deleted: result.deleted, missing: result.missing, count: result.count, bundlePath: result.bundlePath }, null, 2));
+      return 0;
+    }
+    if (result.deleted.length > 0) {
+      console.log(`Deleted ${result.deleted.length} secret(s): ${result.deleted.join(', ')}; ${result.count} remaining in ${result.bundlePath}`);
+    } else {
+      console.log(`Nothing deleted (${result.missing.join(', ')} not found in ${result.bundlePath}).`);
+    }
+    return 0;
+  }
+
+  console.error(`Unknown secrets subcommand: ${sub}`);
+  console.error('Expected one of: status, list, set, del, verify, keygen');
+  return 2;
+}
+
 async function cmdTraces(options) {
   if (options.full && !options.confirmPlaintext) {
     console.error('Refusing full plaintext export without explicit confirmation.');
@@ -2137,6 +2321,11 @@ async function main() {
     return;
   }
 
+
+  if (command === 'secrets') {
+    process.exitCode = cmdSecrets(argv.slice(1));
+    return;
+  }
 
   if (command === 'route') {
     const subcommand = argv[1] || 'status';
