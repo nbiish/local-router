@@ -2593,8 +2593,27 @@ export function renderLayout(
           }
         }
 
+        async function loadPqcVaultStatus() {
+          const el = document.getElementById('pqcVaultStatus');
+          if (!el) return;
+          try {
+            const res = await fetch('/api/pqc/status');
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const data = await res.json();
+            const count = Array.isArray(data.loadedProviders) ? data.loadedProviders.length : 0;
+            const alg = data.algorithm || 'ML-KEM-768 + AES-256-GCM + SHA3-256';
+            const storePath = data.builtinEngine?.bundlePath || data.selectedStore || '~/.config/pqc-secrets/secrets.bundle.json';
+            const interop = data.externalCli?.available ? ' · external pqc-secrets CLI interop active' : ' · standalone built-in engine (no external CLI required)';
+            const errNote = data.lastError ? ' · Warning: ' + data.lastError : '';
+            el.textContent = '🔒 Built-in PQC Vault (' + alg + '): ' + count + ' provider key(s) loaded · ' + storePath + interop + errNote;
+          } catch {
+            el.textContent = '🔒 Built-in PQC Vault (ML-KEM-768 + AES-256-GCM) active — zero plaintext API keys on disk.';
+          }
+        }
+
         async function loadProviderConfigs() {
           try {
+            loadPqcVaultStatus();
             // Fire-and-rerender, never block the page: a cold uv cache can
             // hold the first bundle sync for up to a minute.
             syncPqcBundleKeys(false).then((payload) => {
@@ -2646,15 +2665,18 @@ export function renderLayout(
 
           keyInputEl.value = '';
           const discovered = payload?.discovered;
+          const persistSuffix = payload?.persisted
+            ? ' Encrypted at rest via built-in PQC vault (ML-KEM-768 + AES-256-GCM).'
+            : (payload?.warning ? ' Warning: ' + payload.warning : '');
           if (discovered && discovered.count > 0) {
             const sourceLabels = { live: 'live upstream', registry: 'curated registry', catalog: 'static catalog' };
-            setMessage('Provider key saved. Discovered ' + discovered.count + ' model(s) from ' +
+            setMessage('Provider key saved.' + persistSuffix + ' Discovered ' + discovered.count + ' model(s) from ' +
               (sourceLabels[discovered.source] || discovered.source) +
               ' — all toggled off by default' +
               (discovered.deselectedCount > 0 ? ' (previous selection of ' + discovered.deselectedCount + ' backed up)' : '') +
               '. Check the few you want to serve below.', 'success');
           } else {
-            setMessage('Provider key saved in-memory successfully.', 'success');
+            setMessage('Provider key saved.' + persistSuffix, payload?.persisted === false ? 'error' : 'success');
           }
           await loadProviderConfigs();
           await loadCatalog();

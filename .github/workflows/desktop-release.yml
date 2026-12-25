@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Native cross-platform desktop application with account lrk_ API key & Primary routing controls, direct DeepSeek provider, resilient PQC multi-device sync, external browser links, OFSL 1.0.0 tribal sovereignty licensing, and 24 built-in model providers."
+          releaseBody: "Native cross-platform desktop application with built-in zero-dependency FIPS 203 PQC secrets vault (ML-KEM-768 + AES-256-GCM; zero plaintext keys on disk), preserved authored fallback-chain ordering across updates, tier-2 degraded fallback & Z.AI always-on reasoning fixes, PQC-encrypted local traces/logs with v4 telemetry, resilient PQC multi-device sync, OFSL 1.0.0 tribal sovereignty licensing, and 24 built-in model providers."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true

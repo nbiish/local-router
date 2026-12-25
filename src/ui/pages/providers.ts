@@ -59,7 +59,8 @@ export function renderProvidersPage(params: {
           </div>
         </div>
         <h2>Local Router Secure Key Configuration</h2>
-        <p class="muted">API keys are held in memory while the server runs and persisted to your PQC-encrypted secrets bundle (<code>~/.config/pqc-secrets/</code>) whenever you save from this UI.</p>
+        <p class="muted">API keys are encrypted at rest with Local Router&apos;s built-in post-quantum vault (<strong>FIPS 203 ML-KEM-768 + AES-256-GCM</strong>) and held only in volatile memory while serving. Zero plaintext API keys are ever written to <code>.env</code> or config files.</p>
+        <div id="pqcVaultStatus" class="muted" style="margin:8px 0 12px;padding:8px 12px;border-radius:6px;border:1px solid var(--border-color, #333);font-size:12px;">Checking built-in PQC key vault status…</div>
         <details class="endpoint-help">
           <summary>Proxy vs upstream endpoints</summary>
           <p class="muted">Clients talk to Local Router at <code>http://127.0.0.1:11434</code>. Custom vendors must expose an OpenAI-compatible HTTPS API.</p>

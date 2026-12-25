@@ -59,6 +59,18 @@ import {
   getPqcBinPath
 } from './pqc-bin-path';
 import {
+  BUILTIN_PQC_ALGORITHM,
+  BUILTIN_PQC_ENGINE_NAME,
+  canBuiltinEngineHandleDir,
+  deleteBuiltinPqcEntries,
+  ensureBuiltinPqcKeypair,
+  getBuiltinFallbackStoreDir,
+  listBuiltinPqcNames,
+  readBuiltinPqcEntries,
+  setBuiltinPqcEntries,
+  verifyBuiltinPqcBundle
+} from './pqc-builtin-engine';
+import {
   orderChainByCostThenCapability,
   type TopologyCandidate
 } from './fallback-topology';
@@ -5493,10 +5505,81 @@ function getPqcConfigDirCandidates(): string[] {
     }
   }
 
+  // Built-in isolated fallback store (`~/.config/local-router/pqc-secrets`):
+  // included when present on disk so keys persisted there when an external
+  // `vault.pqc` store is locked or CLI-less are always loaded and drift-checked.
+  const builtinFallback = getBuiltinFallbackStoreDir();
+  if (fs.existsSync(path.join(builtinFallback, 'secrets.bundle.json')) && !candidates.includes(builtinFallback)) {
+    candidates.push(builtinFallback);
+  }
+
   if (candidates.length === 0) {
     candidates.push(dot);
   }
   return candidates;
+}
+
+/**
+ * Resolve the store directory where the built-in pure-Node FIPS 203 engine
+ * writes when persisting secrets. Prefers the primary `pqc-secrets` directory
+ * (`~/.config/pqc-secrets` or `PQC_CONFIG_DIR`) whenever it is fresh or
+ * file-backed (100% interoperable with external `pqc-secrets` CLI), and falls
+ * back to `~/.config/local-router/pqc-secrets` ONLY when the primary directory
+ * holds an external-only identity root (`vault.pqc`, OS keychain, or legacy
+ * `rust-fips203`) so we never touch or downgrade an external vault.
+ */
+function resolveBuiltinWriteDir(): string {
+  const primary = getPqcConfigDir();
+  if (canBuiltinEngineHandleDir(primary).ok) return primary;
+  return getBuiltinFallbackStoreDir();
+}
+
+function parseExportLinesToMap(output: string): Record<string, string> {
+  const entries: Record<string, string> = {};
+  for (const rawLine of String(output || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const match = line.match(/^export\s+([A-Z0-9_]+)=(.+)$/);
+    if (!match) continue;
+    entries[match[1]] = unquoteSecretValue(match[2]);
+  }
+  return entries;
+}
+
+/**
+ * Read decrypted `NAME -> VALUE` entries from a single PQC store directory.
+ * Uses the built-in pure-Node FIPS 203 engine whenever the store is file-backed,
+ * and delegates `vault.pqc` / keychain / legacy stores to the external CLI.
+ */
+function readEntriesFromStoreDir(dir: string): { entries: Record<string, string>; engine: 'builtin' | 'external-cli' } {
+  const compat = canBuiltinEngineHandleDir(dir);
+  if (compat.ok) {
+    return { entries: readBuiltinPqcEntries(dir), engine: 'builtin' };
+  }
+  const bin = getPqcBinPath();
+  if (!bin) {
+    throw new Error(`${compat.detail} Install external pqc-secrets CLI to unlock this external store.`);
+  }
+  const output = execPqcBin(['export'], { env: { PQC_CONFIG_DIR: dir }, timeout: 120000 });
+  return { entries: parseExportLinesToMap(output || ''), engine: 'external-cli' };
+}
+
+/** List secret names (never values) from a single PQC store directory. */
+function listNamesFromStoreDir(dir: string): { names: string[]; engine: 'builtin' | 'external-cli' } {
+  const compat = canBuiltinEngineHandleDir(dir);
+  if (compat.ok) {
+    return { names: listBuiltinPqcNames(dir), engine: 'builtin' };
+  }
+  const bin = getPqcBinPath();
+  if (!bin) {
+    throw new Error(`${compat.detail} Install external pqc-secrets CLI to inspect this external store.`);
+  }
+  const output = execPqcBin(['list'], { env: { PQC_CONFIG_DIR: dir }, timeout: 60000 });
+  const names: string[] = [];
+  for (const rawLine of (output || '').split(/\r?\n/)) {
+    const match = rawLine.match(/^\s{2,}([A-Z0-9_]+)\s*$/);
+    if (match) names.push(match[1]);
+  }
+  return { names, engine: 'external-cli' };
 }
 
 function getPqcConfigDir(): string {
@@ -5749,53 +5832,51 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
     return { ok: false, error: 'cooldown' };
   }
 
-  const bin = getPqcBinPath();
-  if (!bin) return { ok: false, error: 'pqc-secrets binary not found' };
-
   const candidates = getPqcConfigDirCandidates();
   const bundleDirs = candidates.filter((dir) => fs.existsSync(path.join(dir, 'secrets.bundle.json')));
 
   if (bundleDirs.length === 0) {
-    const defaultDir = getPqcConfigDir();
-    const defaultBundle = path.join(defaultDir, 'secrets.bundle.json');
+    const writeDir = resolveBuiltinWriteDir();
+    const defaultBundle = path.join(writeDir, 'secrets.bundle.json');
     if (Object.keys(keyStore).some((k) => k !== 'ollama' && keyStore[k])) {
       persistPqcSecrets();
     }
     if (!fs.existsSync(defaultBundle)) {
-      return { ok: false, error: `no bundle at ${defaultBundle}` };
+      lastPqcSyncAt = Date.now();
+      pqcLastLoadError = null;
+      return { ok: true, loaded: [], skipped: [] };
     }
-    bundleDirs.push(defaultDir);
+    bundleDirs.push(writeDir);
   }
 
   const loaded: string[] = [];
   const skipped: string[] = [];
-  const perDir: { dir: string; secrets: number; providers: number }[] = [];
+  const perDir: { dir: string; engine: string; secrets: number; providers: number }[] = [];
   let anySuccess = false;
   let lastError: unknown = null;
 
   for (const dir of bundleDirs) {
-    let output: string | null = null;
+    let entries: Record<string, string> | null = null;
+    let engineUsed = 'unknown';
     try {
-      output = execPqcBin(['export'], { env: { PQC_CONFIG_DIR: dir }, timeout: 120000 });
+      const readResult = readEntriesFromStoreDir(dir);
+      entries = readResult.entries;
+      engineUsed = readResult.engine;
       anySuccess = true;
     } catch (err) {
       lastError = err;
-      perDir.push({ dir, secrets: 0, providers: 0 });
+      perDir.push({ dir, engine: 'error', secrets: 0, providers: 0 });
       continue;
     }
-    if (!output) {
-      perDir.push({ dir, secrets: 0, providers: 0 });
+    if (!entries) {
+      perDir.push({ dir, engine: engineUsed, secrets: 0, providers: 0 });
       continue;
     }
 
     let dirSecrets = 0;
     let dirProviders = 0;
-    for (const rawLine of output.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      const match = line.match(/^export\s+([A-Z0-9_]+)=(.+)$/);
-      if (!match) continue;
-      const fullName = match[1];
-      let value = unquoteSecretValue(match[2]);
+    for (const [fullName, rawVal] of Object.entries(entries)) {
+      let value = String(rawVal || '');
       if (value.startsWith('Authorization: Bearer ')) {
         value = value.slice('Authorization: Bearer '.length).trim();
       }
@@ -5840,17 +5921,17 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
         }
       }
     }
-    perDir.push({ dir, secrets: dirSecrets, providers: dirProviders });
+    perDir.push({ dir, engine: engineUsed, secrets: dirSecrets, providers: dirProviders });
   }
 
   // Cross-store visibility (2026-09-20): names/counts only, never values —
   // makes "keys aren't syncing" diagnosable from the boot log alone.
   console.log(`[PQC] sync: ${candidates.length} candidate store(s) checked, ${bundleDirs.length} with bundle`);
   for (const entry of perDir) {
-    console.log(`[PQC] sync: ${entry.dir}: ${entry.secrets} secret(s), ${entry.providers} provider-mapped`);
+    console.log(`[PQC] sync: ${entry.dir} [${entry.engine}]: ${entry.secrets} secret(s), ${entry.providers} provider-mapped`);
   }
   if (bundleDirs.length > 0 && loaded.length === 0) {
-    console.warn(`[PQC] sync: 0 provider keys across ${bundleDirs.length} store(s) — stores hold no provider-mapped keys; re-pack via 'pqc-secrets sync' or a /config/providers save`);
+    console.warn(`[PQC] sync: 0 provider keys across ${bundleDirs.length} store(s) — stores hold no provider-mapped keys; save a key in /config/providers or run 'local-router secrets set'`);
   }
 
   if (!anySuccess && bundleDirs.length > 0) {
@@ -5890,14 +5971,14 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
 function loadPqcSecrets(): void {
   if (process.env.LOCAL_ROUTER_SKIP_PQC_LOAD === 'true') {
     const antigravitySession = detectLocalAntigravitySession();
-  if (antigravitySession) {
-    console.log('[oauth] Detected active Antigravity session on host system (' + (antigravitySession.accountLabel || 'authenticated') + ').');
-  }
-  const cursorSession = detectLocalCursorSession();
-  if (cursorSession) {
-    console.log('[oauth] Detected active Cursor session on host system (' + (cursorSession.accountLabel || 'authenticated') + ').');
-  }
-  ensureDefaultOllamaApiKey(keyStore);
+    if (antigravitySession) {
+      console.log('[oauth] Detected active Antigravity session on host system (' + (antigravitySession.accountLabel || 'authenticated') + ').');
+    }
+    const cursorSession = detectLocalCursorSession();
+    if (cursorSession) {
+      console.log('[oauth] Detected active Cursor session on host system (' + (cursorSession.accountLabel || 'authenticated') + ').');
+    }
+    ensureDefaultOllamaApiKey(keyStore);
     pruneDisallowedOllamaCloudRouting();
     return;
   }
@@ -5913,11 +5994,14 @@ function loadPqcSecrets(): void {
     console.warn(`[PQC] Could not initialize built-in machine bridge key: ${String(err?.message || err)}`);
   }
 
-  const bin = getPqcBinPath();
-  if (!bin) {
-    pqcLastLoadError = 'pqc-secrets binary not found';
-    console.log(`[PQC] pqc-secrets binary not found — install at bin/pqc-secrets or run 'uv tool install' to enable bundle loading.`);
-    console.log(`[PQC] Falling back to environment variables and process.env for provider keys.`);
+  const candidates = getPqcConfigDirCandidates();
+  const hasAnyBundle = candidates.some((dir) => fs.existsSync(path.join(dir, 'secrets.bundle.json')));
+
+  if (!hasAnyBundle) {
+    pqcLastLoadError = null;
+    const writeDir = resolveBuiltinWriteDir();
+    console.log(`[PQC] Built-in FIPS 203 PQC secrets engine active (${BUILTIN_PQC_ALGORITHM}; store=${writeDir}).`);
+    console.log(`[PQC] No keys saved yet — add provider API keys in /config/providers or via 'local-router secrets set' (zero plaintext files on disk).`);
     const envCount = loadKeysFromEnvironment();
     if (envCount > 0) {
       console.log(`[PQC] Loaded ${envCount} provider key(s) from environment.`);
@@ -5925,24 +6009,14 @@ function loadPqcSecrets(): void {
     ensureDefaultOllamaApiKey(keyStore);
     pruneDisallowedOllamaCloudRouting();
     reportMissingProviders();
-    return;
-  }
-
-  const bundlePath = getPqcBundlePath();
-  const bundleExists = fs.existsSync(bundlePath);
-
-  if (!bundleExists) {
-    pqcLastLoadError = `secrets bundle missing at ${bundlePath}`;
-    console.log(`[PQC] No secrets bundle found at ${bundlePath}.`);
-    console.log(`[PQC] To create one: run 'bin/pqc-secrets keygen' then 'bin/pqc-secrets pack' (pipe KEY=VAL lines via stdin).`);
-    console.log(`[PQC] Falling back to environment variables for provider keys.`);
-    const envCount = loadKeysFromEnvironment();
-    if (envCount > 0) {
-      console.log(`[PQC] Loaded ${envCount} provider key(s) from environment.`);
+    const antigravitySession = detectLocalAntigravitySession();
+    if (antigravitySession) {
+      console.log('[oauth] Detected active Antigravity session on host system (' + (antigravitySession.accountLabel || 'authenticated') + ').');
     }
-    ensureDefaultOllamaApiKey(keyStore);
-    pruneDisallowedOllamaCloudRouting();
-    reportMissingProviders();
+    const cursorSession = detectLocalCursorSession();
+    if (cursorSession) {
+      console.log('[oauth] Detected active Cursor session on host system (' + (cursorSession.accountLabel || 'authenticated') + ').');
+    }
     return;
   }
 
@@ -5951,7 +6025,7 @@ function loadPqcSecrets(): void {
     pqcLastLoadError = null;
     if (sync.loaded.length > 0) {
       pqcBundleLoaded = true;
-    console.log(`[PQC] Loaded ${sync.loaded.length} provider key(s) from bundle: ${sync.loaded.join(', ')}`);
+      console.log(`[PQC] Loaded ${sync.loaded.length} provider key(s) from PQC bundle: ${sync.loaded.join(', ')}`);
     }
     if (sync.skipped.length > 0) {
       console.log(`[PQC] Env vars not mapped to providers: ${sync.skipped.join(', ')}`);
@@ -5959,7 +6033,7 @@ function loadPqcSecrets(): void {
   } else {
     pqcLastLoadError = sanitizeDiagnosticText(sync.error || 'pqc bundle export failed', 260);
     console.log(`[PQC] Failed to load bundle: ${sync.error}`);
-    console.log(`[PQC] Falling back to environment variables.`);
+    console.log(`[PQC] Built-in FIPS 203 PQC engine (${BUILTIN_PQC_ALGORITHM}) remains active for saving new keys; checking environment variables.`);
   }
   const envCount = loadKeysFromEnvironment();
   if (envCount > 0) {
@@ -6013,6 +6087,7 @@ export type PqcStoreReport = {
   dir: string;
   bundlePath: string;
   exists: boolean;
+  engine?: 'builtin' | 'external-cli';
   secretNames: string[];
   mapped: PqcSecretMapping[];
   auxiliary?: PqcAuxiliaryKey[];
@@ -6028,6 +6103,22 @@ export type PqcStoreReport = {
  */
 export function pqcStatusReport(): {
   selectedStore: string;
+  engine: string;
+  algorithm: string;
+  builtinEngine: {
+    available: true;
+    name: string;
+    algorithm: string;
+    storeDir: string;
+    bundlePath: string;
+    exists: boolean;
+    zeroPlaintext: true;
+  };
+  externalCli: {
+    available: boolean;
+    path: string | null;
+  };
+  lastError: string | null;
   stores: PqcStoreReport[];
   bundleLoaded: boolean;
   lastSyncAt: string | null;
@@ -6056,11 +6147,9 @@ export function pqcStatusReport(): {
     };
     if (report.exists) {
       try {
-        const output = execPqcBin(['list'], { env: { PQC_CONFIG_DIR: dir }, timeout: 60000 });
-        for (const rawLine of (output || '').split(/\r?\n/)) {
-          const match = rawLine.match(/^\s{2,}([A-Z0-9_]+)\s*$/);
-          if (!match) continue;
-          const name = match[1];
+        const listed = listNamesFromStoreDir(dir);
+        report.engine = listed.engine;
+        for (const name of listed.names) {
           report.secretNames.push(name);
           const providers = resolveProvidersForKey(name, summaries);
           const mapping: PqcSecretMapping = {
@@ -6097,17 +6186,58 @@ export function pqcStatusReport(): {
     });
   }
 
+  const externalBin = getPqcBinPath();
+  const builtinDir = resolveBuiltinWriteDir();
+  const builtinBundlePath = path.join(builtinDir, 'secrets.bundle.json');
+
   // Engine-side store resolution (2026-10-29): the same answer `pqc-secrets
   // store --json` gives any shell, so operators can compare platforms.
   let engineStore: unknown = null;
-  try {
-    engineStore = JSON.parse(execPqcBin(['store', '--json'], { timeout: 30000 }));
-  } catch {
-    engineStore = null;
+  if (externalBin) {
+    try {
+      engineStore = JSON.parse(execPqcBin(['store', '--json'], { timeout: 30000 }));
+    } catch {
+      engineStore = null;
+    }
   }
+  if (!engineStore) {
+    const verify = fs.existsSync(builtinBundlePath) ? verifyBuiltinPqcBundle(builtinDir) : null;
+    engineStore = {
+      engine: BUILTIN_PQC_ENGINE_NAME,
+      algorithm: BUILTIN_PQC_ALGORITHM,
+      store: builtinDir,
+      bundleExists: fs.existsSync(builtinBundlePath),
+      keyCount: verify?.valid ? verify.count : 0,
+      source: process.env.PQC_CONFIG_DIR || process.env.PQC_SECRETS_DIR ? 'env' : 'builtin'
+    };
+  }
+
+  const usedExternal = stores.some((s) => s.exists && s.engine === 'external-cli');
+  const usedBuiltin = stores.some((s) => s.exists && s.engine === 'builtin');
+  const activeEngine = usedExternal && usedBuiltin
+    ? `${BUILTIN_PQC_ENGINE_NAME}+external-cli`
+    : usedExternal
+      ? 'external-cli'
+      : BUILTIN_PQC_ENGINE_NAME;
 
   return {
     selectedStore: getPqcConfigDir(),
+    engine: activeEngine,
+    algorithm: BUILTIN_PQC_ALGORITHM,
+    builtinEngine: {
+      available: true,
+      name: BUILTIN_PQC_ENGINE_NAME,
+      algorithm: BUILTIN_PQC_ALGORITHM,
+      storeDir: builtinDir,
+      bundlePath: builtinBundlePath,
+      exists: fs.existsSync(builtinBundlePath),
+      zeroPlaintext: true
+    },
+    externalCli: {
+      available: Boolean(externalBin),
+      path: externalBin || null
+    },
+    lastError: pqcLastLoadError,
     stores,
     bundleLoaded: pqcBundleLoaded,
     lastSyncAt: lastPqcSyncAt > 0 ? new Date(lastPqcSyncAt).toISOString() : null,
@@ -6203,21 +6333,171 @@ function clearProviderKeyForProvider(providerName: string): void {
   clearFallbackServingState();
 }
 
-export type PqcPersistResult = { ok: boolean; persisted: number; error?: string };
+export type PqcPersistResult = { ok: boolean; persisted: number; engine?: string; error?: string };
+
+function buildDesiredLocalRouterSecrets(): {
+  desiredEntries: Record<string, string>;
+  packedEnvVars: Set<string>;
+} {
+  const desiredEntries: Record<string, string> = {};
+  const packedEnvVars = new Set<string>();
+  for (const [providerName, keyValue] of Object.entries(keyStore)) {
+    if (!keyValue) continue;
+    if (providerName === 'ollama' && isOllamaPlaceholderKey(keyValue)) continue;
+    const summary = getProviderSummary(providerName);
+    if (summary) {
+      const namespaced = localRouterEnvVarName(summary.keyEnvVar);
+      if (!packedEnvVars.has(namespaced)) {
+        packedEnvVars.add(namespaced);
+        desiredEntries[namespaced] = keyValue;
+      }
+    }
+  }
+  for (const auxName of [
+    'MODAL_PROXY_TOKEN_ID',
+    'MODAL_PROXY_TOKEN_SECRET',
+    'MODAL_PROXY_ENDPOINT',
+    'MODAL_PROXY_URL',
+    'MODAL_SESSION_ID'
+  ]) {
+    if (process.env[auxName]) {
+      desiredEntries[auxName] = process.env[auxName]!;
+    }
+  }
+  return { desiredEntries, packedEnvVars };
+}
+
+function persistWithBuiltinEngine(
+  targetDir: string,
+  desiredEntries: Record<string, string>,
+  packedEnvVars: Set<string>
+): PqcPersistResult {
+  const summaries = allProviderSummaries();
+  const bundlePath = path.join(targetDir, 'secrets.bundle.json');
+  const existingNames = fs.existsSync(bundlePath) ? listBuiltinPqcNames(targetDir) : [];
+  const desiredNames = new Set<string>(Object.keys(desiredEntries));
+  const staleNames = existingNames.filter((name) => {
+    if (desiredNames.has(name)) return false;
+    if (packedEnvVars.has(name)) return true;
+    if (!/^LOCAL[_-]?ROUTER_/.test(name)) return false;
+    return resolveProvidersForKey(name, summaries).length > 0;
+  });
+
+  if (desiredNames.size === 0 && staleNames.length === 0) {
+    return { ok: true, persisted: 0, engine: BUILTIN_PQC_ENGINE_NAME };
+  }
+
+  let result;
+  if (desiredNames.size === 0) {
+    result = deleteBuiltinPqcEntries(targetDir, staleNames);
+  } else {
+    result = setBuiltinPqcEntries(targetDir, desiredEntries, { deleteNames: staleNames });
+  }
+
+  pqcBundleLoaded = true;
+  pqcLastLoadError = null;
+  lastPqcSyncAt = Date.now();
+  const loadedNow = summaries
+    .filter((s) => Boolean(keyStore[s.name]) && !(s.name === 'ollama' && isOllamaPlaceholderKey(keyStore[s.name])))
+    .map((s) => s.name);
+  rememberPqcSyncState(loadedNow);
+  console.log(
+    `[PQC] Persisted ${desiredNames.size} key(s) to ${result.bundlePath} via built-in ML-KEM-768 engine (${result.deleted.length} stale name(s) reconciled).`
+  );
+  return { ok: true, persisted: desiredNames.size, engine: BUILTIN_PQC_ENGINE_NAME };
+}
 
 function persistPqcSecrets(): PqcPersistResult {
   const fail = (error: string): PqcPersistResult => ({ ok: false, persisted: 0, error });
+  const { desiredEntries, packedEnvVars } = buildDesiredLocalRouterSecrets();
+  const primaryDir = getPqcConfigDir();
+  const primaryCompat = canBuiltinEngineHandleDir(primaryDir);
+
+  // Path 1: Built-in pure-Node FIPS 203 engine (default for every fresh and
+  // file-backed store; zero external binary / Python / uv dependency, 100%
+  // byte-for-byte compatible with `~/.config/pqc-secrets/secrets.bundle.json`).
+  if (primaryCompat.ok) {
+    try {
+      return persistWithBuiltinEngine(primaryDir, desiredEntries, packedEnvVars);
+    } catch (err) {
+      const msg = sanitizeDiagnosticText((err as Error).message || String(err));
+      console.error('[PQC] Built-in PQC engine persistence failed:', msg);
+      return fail(msg);
+    }
+  }
+
+  // Path 2: Primary store uses an external identity root (`vault.pqc`, OS
+  // keychain, or legacy `rust-fips203`). Use external `pqc-secrets` CLI when
+  // available so `vault.pqc` custody and audit logs stay intact.
   const bin = getPqcBinPath();
   if (!bin) {
-    console.warn(`[PQC] pqc-secrets binary not found — key changes will not persist across restarts. Install bin/pqc-secrets to enable.`);
-    return fail('pqc-secrets binary not found');
+    // Path 3: External store cannot be unlocked without external CLI; persist
+    // safely in Local Router's isolated built-in FIPS 203 vault without ever
+    // touching the external store or writing plaintext to disk.
+    const fallbackDir = getBuiltinFallbackStoreDir();
+    try {
+      console.log(
+        `[PQC] Primary store (${primaryDir}) uses ${primaryCompat.reason} and external pqc-secrets CLI is unavailable; ` +
+        `encrypting keys in built-in FIPS 203 vault at ${fallbackDir}.`
+      );
+      return persistWithBuiltinEngine(fallbackDir, desiredEntries, packedEnvVars);
+    } catch (err) {
+      const msg = sanitizeDiagnosticText((err as Error).message || String(err));
+      console.error('[PQC] Fallback built-in PQC engine persistence failed:', msg);
+      return fail(msg);
+    }
   }
+
   try {
     const managedEnvVars = new Set<string>();
     for (const summary of allProviderSummaries()) {
       managedEnvVars.add(localRouterEnvVarName(summary.keyEnvVar));
       managedEnvVars.add(summary.keyEnvVar);
     }
+    const desiredNames = new Set<string>(Object.keys(desiredEntries));
+    const desiredLines = Object.entries(desiredEntries).map(([k, v]) => `${k}=${v}`);
+
+    // Preferred path (2026-10-29 skill): upsert only the names Local Router
+    // owns with `set --stdin`, then reconcile deletions with `del`. Unrelated
+    // bundle entries are never re-written, so a key added by another tool
+    // survives local-router saves untouched.
+    try {
+      if (desiredLines.length > 0) {
+        execPqcBin(['set', '--stdin'], { input: desiredLines.join('\n') + '\n', timeout: 60000 });
+      }
+      if (fs.existsSync(getPqcBundlePath())) {
+        const listed = JSON.parse(execPqcBin(['list', '--json'], { timeout: 60000 }));
+        const existing: string[] = Array.isArray(listed?.names) ? listed.names : [];
+        const stale = existing.filter((name) => {
+          if (desiredNames.has(name)) return false;
+          if (packedEnvVars.has(name)) return true;
+          if (!/^LOCAL[_-]?ROUTER_/.test(name)) return false;
+          return resolveProvidersForKey(name, allProviderSummaries()).length > 0;
+        });
+        if (stale.length > 0) {
+          execPqcBin(['del', ...stale], { timeout: 60000 });
+        }
+        if (desiredNames.size > 0) {
+          const verified = JSON.parse(execPqcBin(['list', '--json'], { timeout: 60000 }));
+          const present = new Set<string>(Array.isArray(verified?.names) ? verified.names : []);
+          const missing = Array.from(desiredNames).filter((name) => !present.has(name));
+          if (missing.length > 0) {
+            return fail(`bundle verification failed for ${missing.join(', ')}`);
+          }
+        }
+        pqcBundleLoaded = true;
+        pqcLastLoadError = null;
+        console.log(`[PQC] Persisted ${desiredNames.size} key(s) to ${getPqcBundlePath()} via external pqc-secrets set/del (${stale.length} stale name(s) reconciled).`);
+        return { ok: true, persisted: desiredNames.size, engine: 'external-cli' };
+      }
+      if (desiredNames.size === 0) {
+        return { ok: true, persisted: 0, engine: 'external-cli' };
+      }
+    } catch {
+      // Older vendored engine without set/del/list --json: fall through to
+      // the legacy full rewrite so upgrades stay backward compatible.
+    }
+
     const preservedLines: string[] = [];
     if (fs.existsSync(getPqcBundlePath())) {
       let existingOutput: string | null = null;
@@ -6231,88 +6511,14 @@ function persistPqcSecrets(): PqcPersistResult {
         const line = rawLine.trim();
         const match = line.match(/^export\s+([A-Z0-9_]+)=(.+)$/);
         if (!match) continue;
-        // Any name that resolves to a provider is ours to rewrite into the
-        // canonical LOCALROUTER_<KEY_ENV_VAR> form. Without this, a legacy
-        // alias (LOCAL_ROUTER_XIAOMI_MIMO_API_KEY) would be preserved next to
-        // the canonical key instead of being replaced.
         if (managedEnvVars.has(match[1])) continue;
         if (resolveProvidersForKey(match[1], allProviderSummaries()).length > 0) continue;
-        // `pqc-secrets export` prints `export NAME='value'`; pack REFUSES
-        // shell-quoted values (2026-08-30 guard). Preserving the quotes
-        // verbatim made every later save fail, so keys were never persisted.
         preservedLines.push(`${match[1]}=${unquoteSecretValue(match[2])}`);
       }
     }
 
-    const lines: string[] = [...preservedLines];
-    const packedEnvVars = new Set<string>();
-    for (const [providerName, keyValue] of Object.entries(keyStore)) {
-      if (!keyValue) continue;
-      if (providerName === 'ollama' && isOllamaPlaceholderKey(keyValue)) continue;
-      const summary = getProviderSummary(providerName);
-      if (summary) {
-        const namespaced = localRouterEnvVarName(summary.keyEnvVar);
-        if (!packedEnvVars.has(namespaced)) {
-          packedEnvVars.add(namespaced);
-          lines.push(`${namespaced}=${keyValue}`);
-        }
-      }
-    }
-    if (process.env.MODAL_PROXY_TOKEN_ID) {
-      lines.push(`MODAL_PROXY_TOKEN_ID=${process.env.MODAL_PROXY_TOKEN_ID}`);
-    }
-    if (process.env.MODAL_PROXY_TOKEN_SECRET) {
-      lines.push(`MODAL_PROXY_TOKEN_SECRET=${process.env.MODAL_PROXY_TOKEN_SECRET}`);
-    }
-    if (process.env.MODAL_PROXY_ENDPOINT) {
-      lines.push(`MODAL_PROXY_ENDPOINT=${process.env.MODAL_PROXY_ENDPOINT}`);
-    }
-    if (process.env.MODAL_PROXY_URL) {
-      lines.push(`MODAL_PROXY_URL=${process.env.MODAL_PROXY_URL}`);
-    }
-    if (process.env.MODAL_SESSION_ID) {
-      lines.push(`MODAL_SESSION_ID=${process.env.MODAL_SESSION_ID}`);
-    }
-    if (lines.length === 0) return { ok: true, persisted: 0 };
-
-    // Preferred path (2026-10-29 skill): upsert only the names Local Router
-    // owns with `set --stdin`, then reconcile deletions with `del`. Unrelated
-    // bundle entries are never re-written, so a key added by another tool
-    // survives local-router saves untouched.
-    const desiredNames = new Set<string>(packedEnvVars);
-    for (const name of ['MODAL_PROXY_TOKEN_ID', 'MODAL_PROXY_TOKEN_SECRET', 'MODAL_PROXY_ENDPOINT', 'MODAL_PROXY_URL', 'MODAL_SESSION_ID']) {
-      if (process.env[name]) desiredNames.add(name);
-    }
-    if (desiredNames.size > 0) {
-      try {
-        const setInput = lines
-          .filter((line) => desiredNames.has(line.slice(0, line.indexOf('='))))
-          .join('\n');
-        execPqcBin(['set', '--stdin'], { input: setInput + '\n', timeout: 60000 });
-        const listed = JSON.parse(execPqcBin(['list', '--json'], { timeout: 60000 }));
-        const existing: string[] = Array.isArray(listed?.names) ? listed.names : [];
-        const stale = existing.filter((name) => {
-          if (desiredNames.has(name)) return false;
-          if (packedEnvVars.has(name)) return true;
-          if (!/^LOCAL[_-]?ROUTER_/.test(name)) return false;
-          return resolveProvidersForKey(name, allProviderSummaries()).length > 0;
-        });
-        if (stale.length > 0) {
-          execPqcBin(['del', ...stale], { timeout: 60000 });
-        }
-        const verified = JSON.parse(execPqcBin(['list', '--json'], { timeout: 60000 }));
-        const present = new Set<string>(Array.isArray(verified?.names) ? verified.names : []);
-        const missing = Array.from(desiredNames).filter((name) => !present.has(name));
-        if (missing.length > 0) {
-          return fail(`bundle verification failed for ${missing.join(', ')}`);
-        }
-        console.log(`[PQC] Persisted ${desiredNames.size} key(s) to ${getPqcBundlePath()} via set/del (${stale.length} stale name(s) reconciled).`);
-        return { ok: true, persisted: desiredNames.size };
-      } catch {
-        // Older vendored engine without set/del/list --json: fall through to
-        // the legacy full rewrite so upgrades stay backward compatible.
-      }
-    }
+    const lines: string[] = [...preservedLines, ...desiredLines];
+    if (lines.length === 0) return { ok: true, persisted: 0, engine: 'external-cli' };
 
     if (!ensurePqcKeypair(bin)) {
       console.error(`[PQC] Cannot persist: no keypair at ${getPqcPubkeyPath()}. Run 'bin/pqc-secrets keygen' manually.`);
@@ -6323,9 +6529,6 @@ function persistPqcSecrets(): PqcPersistResult {
       timeout: 30000
     });
 
-    // Verify the write by exporting it back. A pack that silently drops or
-    // renames a key is worse than a visible failure: the UI would claim the
-    // key is configured and the next restart would lose it.
     const verifyOutput = execPqcBin(['export'], { timeout: 120000 });
     const exported = new Set<string>();
     for (const rawLine of (verifyOutput || '').split(/\r?\n/)) {
@@ -6342,10 +6545,12 @@ function persistPqcSecrets(): PqcPersistResult {
       };
     }
 
+    pqcBundleLoaded = true;
+    pqcLastLoadError = null;
     console.log(`[PQC] Persisted ${lines.length} key(s) to ${getPqcBundlePath()} (verified ${packedEnvVars.size} provider key(s)).`);
-    return { ok: true, persisted: packedEnvVars.size };
+    return { ok: true, persisted: packedEnvVars.size, engine: 'external-cli' };
   } catch (err) {
-    console.error('[PQC] Failed to persist secrets:', (err as Error).message);
+    console.error('[PQC] Failed to persist secrets via external CLI:', sanitizeDiagnosticText((err as Error).message || String(err)));
     return fail((err as Error).message || String(err));
   }
 }
@@ -7419,8 +7624,9 @@ function runCatalogHealthCheck(): void {
   if (snapshot.cacheCount === 0) {
     console.warn('[health] WARN: endpoint models cache is empty.');
   }
-  if (!snapshot.pqcBundleLoaded) {
-    console.warn('[health] WARN: PQC bundle not loaded this run — provider keys may be missing.');
+  const hasBundleOnDisk = getPqcConfigDirCandidates().some((dir) => fs.existsSync(path.join(dir, 'secrets.bundle.json')));
+  if (!snapshot.pqcBundleLoaded && (hasBundleOnDisk || pqcLastLoadError)) {
+    console.warn(`[health] WARN: PQC bundle not loaded this run${pqcLastLoadError ? ` (${pqcLastLoadError})` : ''} — provider keys may be missing.`);
   }
   // Shared-bundle drift: another consumer rewriting the store must not go
   // unnoticed while this process keeps serving its in-memory copy.
