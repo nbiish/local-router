@@ -10,7 +10,95 @@
  * here in one place and covered by tests.
  */
 
+import modelSpecsJson from './model-specs.json';
+
 export type NumberRecord = Record<string, unknown>;
+
+export interface AuthoritativeModelSpec {
+  context: number;
+  output: number;
+  tools: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  source?: string;
+}
+
+const AUTHORITATIVE_SPECS: Record<string, AuthoritativeModelSpec> =
+  ((modelSpecsJson as any)?.models || {}) as Record<string, AuthoritativeModelSpec>;
+
+const AUTHORITATIVE_SPECS_BY_LENGTH: Array<[string, AuthoritativeModelSpec]> = Object.entries(AUTHORITATIVE_SPECS)
+  .sort((a, b) => b[0].length - a[0].length);
+
+/**
+ * Look up an authoritative entry in `src/model-specs.json` for a presented or
+ * upstream model id (handles namespaces, `:free`/`:batch`/`:tee`, `-1214`
+ * snapshots, `v41` vs `v4.1`, and `~` gateway prefixes).
+ */
+export function lookupAuthoritativeModelSpec(modelId: string): AuthoritativeModelSpec | undefined {
+  const raw = String(modelId || '').trim().toLowerCase();
+  if (!raw) return undefined;
+  const cleaned = raw
+    .replace(/^~/, '')
+    .replace(/\[1m\]$/, '')
+    .replace(/(?::(?:cloud|free|latest|batch|tee|thinking|fast|nitro|floor|us))+$/, '')
+    .replace(/(?:-(?:paid|free|batch|tee|ultra-fast|fast|highspeed|legal))+$/, '')
+    .replace(/-\d{4}$/, '');
+
+  const candidates = new Set<string>([cleaned]);
+  const slashIdx = cleaned.lastIndexOf('/');
+  if (slashIdx >= 0) candidates.add(cleaned.slice(slashIdx + 1));
+  for (const c of Array.from(candidates)) {
+    candidates.add(c.replace(/v(\d+)\.(\d+)/g, 'v$1$2'));
+    candidates.add(c.replace(/v(\d)(\d)(?=-|$)/g, 'v$1.$2'));
+  }
+
+  for (const key of candidates) {
+    if (AUTHORITATIVE_SPECS[key]) return AUTHORITATIVE_SPECS[key];
+  }
+  // Longest-key-first suffix/infix match for provider-prefixed presented IDs
+  // (e.g. `openrouter-glm-latest-free`, `kilo-deepseek-deepseek-v4.1-flash-1214-paid`).
+  const dotted = cleaned.replace(/v(\d+)-(\d+)/g, 'v$1.$2').replace(/v(\d)(\d)(?=-|$)/g, 'v$1.$2');
+  for (const [specKey, spec] of AUTHORITATIVE_SPECS_BY_LENGTH) {
+    if (
+      dotted === specKey ||
+      dotted.endsWith(`-${specKey}`) ||
+      dotted.endsWith(`/${specKey}`) ||
+      (specKey.length >= 6 && dotted.includes(`-${specKey}-`))
+    ) {
+      return spec;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Cap inflated gateway `outputTokens` (e.g. OpenRouter/Kilo advertising 90% of
+ * 1M context = 943,718 or vLLM advertising `output === context = 1,048,576`)
+ * against the authoritative ceiling in `src/model-specs.json` when available.
+ */
+export function resolveAuthoritativeMaxOutputTokens(
+  modelId: string,
+  reportedOutputTokens: number | undefined,
+  contextLength: number | undefined,
+  defaultOutputTokens: number
+): number {
+  const spec = lookupAuthoritativeModelSpec(modelId);
+  const reported = typeof reportedOutputTokens === 'number' && Number.isFinite(reportedOutputTokens) && reportedOutputTokens > 0
+    ? Math.trunc(reportedOutputTokens)
+    : 0;
+  if (!spec) return reported || defaultOutputTokens;
+  if (!reported || reported === defaultOutputTokens) return spec.output;
+  // Gateway inflation guard: only clamp when the gateway advertised an output
+  // ceiling >= 80% of the context window (e.g. 943,718 on 1M or output === ctx),
+  // which exceeds the authoritative model card ceiling and causes upstream 400s.
+  if (reported > spec.output) {
+    const ctx = typeof contextLength === 'number' && contextLength > 0 ? contextLength : spec.context;
+    if (reported >= Math.floor(ctx * 0.8)) {
+      return spec.output;
+    }
+  }
+  return reported;
+}
 
 function isRecord(value: unknown): value is NumberRecord {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -620,7 +708,12 @@ const KNOWN_ENDPOINT_DESCRIPTIONS: Readonly<Record<string, string>> = {
   '/embeddings': 'Vector embeddings',
   '/images': 'Image generation',
   '/images/generations': 'Image generation',
+  '/images/edits': 'Image editing',
   '/videos': 'Video generation',
+  '/audio/speech': 'Text-to-speech synthesis (TTS)',
+  '/audio/transcriptions': 'Speech-to-text transcription (STT)',
+  '/audio/translations': 'Audio translation',
+  '/rerank': 'Document reranking (RAG)',
   '/extractions': 'Structured extraction',
   '/decisions': 'Typed decision models (System One)'
 };
@@ -634,6 +727,8 @@ const LOCAL_ROUTER_PROXY_PATHS: readonly RegExp[] = [
   /\/embeddings$/i,
   /\/images(?:\/generations|\/edits)?$/i,
   /\/videos$/i,
+  /\/audio\/(?:speech|transcriptions|translations)$/i,
+  /\/rerank$/i,
   /\/extractions$/i,
   /\/decisions$/i
 ];

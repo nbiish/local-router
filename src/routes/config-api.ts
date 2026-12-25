@@ -2123,6 +2123,60 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
     }
   }
 
+  // 3. Immediate unmapped-alias & sync-chain :batch advisories:
+  // Surface configured steps that do not exist in the catalog/registry (so
+  // `resolveModelTarget` would fall back to naive prefix stripping) and async
+  // `:batch` steps sitting in a synchronous chat fallback route right away.
+  const cachedIds = (state.endpointModelsCache || []).map((m) => m.id);
+  for (const [routeId, route] of Object.entries(fallbackModelStore)) {
+    if (!route || !Array.isArray(route.models)) continue;
+    const disabledSet = new Set(route.disabledModels || []);
+    const enabledCount = route.models.filter((m) => !disabledSet.has(m)).length;
+    for (const step of route.models) {
+      if (disabledSet.has(step)) continue;
+      const key = `${routeId}::${step}`;
+      if (emittedKeys.has(key)) continue;
+
+      if (routeId === 'fallback-models' && (/:batch$/i.test(step) || /-batch$/i.test(step))) {
+        emittedKeys.add(key);
+        recommendations.push({
+          routeId,
+          model: step,
+          reason: 'batch_only_in_sync_chain',
+          action: enabledCount <= 1 ? 'keep' : 'disable',
+          why: 'Async Batch API (:batch) models are automatically skipped during synchronous chat failover. Move to a batch workflow or disable from sync fallback-models.',
+          applied: false
+        });
+        continue;
+      }
+
+      const resolvedKnown = findCatalogModel(step) || findProviderModel(step);
+      if (!resolvedKnown && cachedIds.length > 0 && !step.includes('/')) {
+        // Suggest up to 3 closest live catalog IDs sharing trailing tokens (e.g. `muse-ember-1.1`)
+        const parts = step.toLowerCase().split('-').filter((p) => p.length >= 3);
+        const tailTokens = parts.slice(-3);
+        const suggestions = cachedIds
+          .filter((cid) => {
+            const lowerCid = cid.toLowerCase();
+            return tailTokens.length > 0 && tailTokens.filter((tok) => lowerCid.includes(tok)).length >= Math.min(2, tailTokens.length);
+          })
+          .slice(0, 3);
+        emittedKeys.add(key);
+        recommendations.push({
+          routeId,
+          model: step,
+          reason: 'unmapped_model_alias',
+          action: enabledCount <= 1 ? 'keep' : 'disable',
+          why: suggestions.length > 0
+            ? `Model alias "${step}" is not present in the discovered catalog or static registry (naive prefix stripping may 400 upstream). Closest live alternatives: ${suggestions.join(', ')}.`
+            : `Model alias "${step}" is not present in the discovered catalog or static registry. Verify the upstream ID or disable this step.`,
+          ...(suggestions.length > 0 ? { suggestions } : {}),
+          applied: false
+        });
+      }
+    }
+  }
+
   return res.json({
     generatedAt: new Date().toISOString(),
     advisoryOnly: true,

@@ -91,6 +91,14 @@
       "reasoning": true,
       "source": "docs.z.ai GLM-5.4 (November 2026): 1M context (1,000,000), 128K output (131,072), text/image/video/file input, Loop Transformer thinking (thinking.type / reasoning_effort low/high/max); live-verified 200 on zai/glm-5.4 2026-11-25 with reasoning_tokens billed"
     },
+    "glm-latest": {
+      "context": 1048576,
+      "output": 131072,
+      "tools": true,
+      "vision": true,
+      "reasoning": true,
+      "source": "OpenRouter ~z-ai/glm-latest:free / Z.ai GLM-5.x latest alias (1M context, 128K max output, vision + tools + reasoning)"
+    },
     "glm-5.3-flash": {
       "context": 1048576,
       "output": 131072,

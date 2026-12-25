@@ -158,6 +158,10 @@ export interface TrajectoryStage {
   requestedLevel?: string;
   /** v4: thinking level coercion applied for an always-on thinking model (e.g. zai/glm-5.4). */
   reasoningCoerced?: { from: string; to: string; reason: string };
+  /** v4: in-situ cross-model context translation summary (non-zero deltas only). */
+  contextTranslation?: Record<string, unknown>;
+  /** v4: optional fields stripped/adapted during an in-situ recoverable schema-400 self-heal retry. */
+  autoHealedFields?: string[];
 }
 
 export interface TrajectoryExcludedTarget {
@@ -218,8 +222,12 @@ export interface TrajectoryRecord {
   /** Raw User-Agent, kept so a future resolver can improve attribution retroactively. */
   userAgent?: string;
   presentedModel: string;
-  routeKind: 'direct' | 'fallback' | 'direct+cascade';
+  routeKind: 'direct' | 'fallback' | 'direct+cascade' | 'modality';
   routeId: string | null;
+  /** v4: modality category for non-chat routes (`image`, `video`, `audio-tts`, `audio-stt`, `rerank`, `extraction`, `batch`). */
+  modality?: string;
+  /** v4: response payload size in bytes for binary/media modality calls. */
+  bytesOut?: number;
   request: {
     stream: boolean;
     modalities: string[];
@@ -955,6 +963,8 @@ export interface TrajectorySummary {
   shedTo?: string;
   routeKind: TrajectoryRecord['routeKind'];
   routeId: string | null;
+  modality?: TrajectoryRecord['modality'];
+  bytesOut?: number;
   status: number;
   answeredBy: TrajectoryRecord['result']['answeredBy'];
   errorType: string | null;
@@ -990,6 +1000,8 @@ export function summarizeTrajectory(record: TrajectoryRecord): TrajectorySummary
     ...(record.shedding ? { shedTo: record.shedding.to } : {}),
     routeKind: record.routeKind,
     routeId: record.routeId,
+    ...(record.modality ? { modality: record.modality } : {}),
+    ...(typeof record.bytesOut === 'number' ? { bytesOut: record.bytesOut } : {}),
     status: record.result?.status ?? 0,
     answeredBy: record.result?.answeredBy ?? null,
     errorType: record.result?.errorType ?? null,
@@ -1771,4 +1783,77 @@ export class TrajectoryTracker {
     appendTrajectory(record);
     return record;
   }
+}
+
+export interface ModalityTrajectoryInput {
+  modality: 'image' | 'video' | 'audio-tts' | 'audio-stt' | 'rerank' | 'extraction' | 'batch';
+  endpointPath: string;
+  presentedModel: string;
+  routeId?: string | null;
+  client: string;
+  clientSource?: TrajectoryClientSource;
+  userAgent?: string;
+  status: number;
+  durationMs: number;
+  bytesOut?: number;
+  answeredBy?: { provider: string; model: string } | null;
+  errorType?: string | null;
+  errorMessage?: string | null;
+  stages: TrajectoryStage[];
+}
+
+/**
+ * Record an encrypted v4 trajectory for non-chat modality endpoints
+ * (`/v1/images`, `/v1/videos`, `/v1/audio/*`, `/v1/rerank`, `/v1/extractions`,
+ * `/v1/batches`). Stores metadata and scrubbed errors only — never raw binary
+ * media bytes or secret headers.
+ */
+export function recordModalityTrajectory(input: ModalityTrajectoryInput): TrajectoryRecord {
+  const durationMs = Math.max(0, Math.round(input.durationMs || 0));
+  const ok = input.status >= 200 && input.status < 300;
+  const record: TrajectoryRecord = {
+    schema_version: TRAJECTORY_SCHEMA_VERSION,
+    id: `traj-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+    timestamp: new Date().toISOString(),
+    durationMs,
+    client: input.client || 'unknown',
+    clientSource: input.clientSource ?? 'unknown',
+    ...(input.userAgent ? { userAgent: input.userAgent } : {}),
+    presentedModel: input.presentedModel || input.endpointPath,
+    routeKind: 'modality',
+    routeId: input.routeId ?? null,
+    modality: input.modality,
+    ...(typeof input.bytesOut === 'number' && input.bytesOut >= 0 ? { bytesOut: input.bytesOut } : {}),
+    request: {
+      stream: false,
+      modalities: [input.modality],
+      toolCallsRequested: 0,
+      messageCount: 0,
+      promptHash: crypto.createHash('sha256').update(`${input.modality}|${input.endpointPath}|${input.presentedModel}`).digest('hex').slice(0, 16)
+    },
+    chain: null,
+    stages: input.stages,
+    result: {
+      status: input.status,
+      answeredBy: input.answeredBy ?? null,
+      errorType: ok ? null : (input.errorType || 'modality_upstream_error'),
+      errorMessage: input.errorMessage ? scrubSensitiveText(input.errorMessage, PREVIEW_CHARS) : null,
+      finishReason: ok ? 'stop' : 'error',
+      usage: {
+        promptTokens: 0,
+        completionTokens: 0,
+        cachedTokens: 0,
+        cacheWriteTokens: 0
+      },
+      cost: {
+        total: 0,
+        prompt: 0,
+        completion: 0,
+        cached: 0
+      }
+    },
+    receipts: {}
+  };
+  appendTrajectory(record);
+  return record;
 }
