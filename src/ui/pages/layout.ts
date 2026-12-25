@@ -1316,6 +1316,16 @@ export function renderLayout(
         }
 
         async function saveFallbackRoute() {
+          if (fallbackTextareaDebounceTimer) {
+            clearTimeout(fallbackTextareaDebounceTimer);
+            fallbackTextareaDebounceTimer = null;
+          }
+          const textareaEl = document.getElementById('fallbackModelsText');
+          if (textareaEl) {
+            fallbackCandidateStore = parseFallbackTextareaToStore(textareaEl.value || '');
+            renderFallbackCandidateList();
+          }
+          fallbackEditGen += 1;
           const target = currentFallbackEditTarget();
           const id = target.id;
           syncFallbackCandidatesToTextarea();
@@ -1345,8 +1355,11 @@ export function renderLayout(
 
           setMessage('Fallback route saved persistently.', 'success');
           activeFallbackRouteId = (payload && payload.model && payload.model.id) || ('local-router/' + (id.indexOf('local-router/') === 0 ? id.substring('local-router/'.length) : id));
-          await loadFallbackRoutes();
+          await loadFallbackRoutes({ force: true });
           await loadCatalog();
+          if (typeof loadFallbackSyncStatus === 'function') {
+            await loadFallbackSyncStatus();
+          }
         }
 
         async function autoSaveFallbackRoute() {
@@ -1379,6 +1392,9 @@ export function renderLayout(
                 setMessage('Chain auto-save failed: ' + (payload?.error || ('HTTP ' + res.status)), 'error');
               } else if (!fallbackSaveQueued && genSent === fallbackEditGen) {
                 await loadFallbackRoutes({ force: true });
+                if (typeof loadFallbackSyncStatus === 'function') {
+                  loadFallbackSyncStatus();
+                }
               }
             } while (fallbackSaveQueued);
           } catch (e) {
@@ -1551,6 +1567,9 @@ export function renderLayout(
               });
               if (res.ok) {
                 setMessage('Fallback order saved.', 'success');
+                if (typeof loadFallbackSyncStatus === 'function') {
+                  loadFallbackSyncStatus();
+                }
                 return;
               }
             } catch (err) { /* fall through to queued full save */ }

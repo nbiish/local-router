@@ -1790,7 +1790,7 @@ app.post('/api/fallback-chain/reorder', (req: Request, res: Response) => {
   });
 });
 
-app.get('/api/router-settings', (req: Request, res: Response) => {
+function buildLiveRouterSettingsSnapshot(): RouterSettings {
   const settings = loadRouterSettings();
   let fallbackText = settings.fallbackModelsText || '';
   const sysRoute = fallbackModelStore['fallback-models'];
@@ -1798,13 +1798,25 @@ app.get('/api/router-settings', (req: Request, res: Response) => {
     const disabled = new Set(Array.isArray(sysRoute.disabledModels) ? sysRoute.disabledModels : []);
     fallbackText = sysRoute.models.map((m) => (disabled.has(m) ? `${m} disabled` : m)).join('\n');
   }
-  const routes = Object.values(fallbackModelStore).map((model) => cloneFallbackModel(model));
+  const routes = Object.values(fallbackModelStore)
+    .map((model) => cloneFallbackModel(model))
+    .sort((a, b) => a.id.localeCompare(b.id));
   const fallbackMeta = getCurrentFallbackMeta ? getCurrentFallbackMeta() : settings.fallbackMeta;
-  const splitBrain = detectSplitBrainRouterSettings ? detectSplitBrainRouterSettings() : undefined;
-  return res.json({
+  return {
+    ...settings,
     fallbackModelsText: fallbackText,
     routes,
-    ...(fallbackMeta ? { fallbackMeta } : {}),
+    ...(fallbackMeta ? { fallbackMeta } : {})
+  };
+}
+
+app.get('/api/router-settings', (req: Request, res: Response) => {
+  const snapshot = buildLiveRouterSettingsSnapshot();
+  const splitBrain = detectSplitBrainRouterSettings ? detectSplitBrainRouterSettings() : undefined;
+  return res.json({
+    fallbackModelsText: snapshot.fallbackModelsText || '',
+    routes: snapshot.routes || [],
+    ...(snapshot.fallbackMeta ? { fallbackMeta: snapshot.fallbackMeta } : {}),
     ...(splitBrain ? { splitBrain } : {})
   });
 });
@@ -1859,7 +1871,7 @@ app.put('/api/router-settings', (req: Request, res: Response) => {
 
 /** Export only the fallback chain as a versioned, credential-free JSON file. */
 app.get('/api/config/fallback/export', (req: Request, res: Response) => {
-  const bundle = buildFallbackBundle(loadRouterSettings());
+  const bundle = buildFallbackBundle(buildLiveRouterSettingsSnapshot());
   const config = serializeFallbackBundle(bundle);
   const filename = `local-router-fallback-${new Date().toISOString().slice(0, 10)}.json`;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -1882,7 +1894,7 @@ app.post('/api/config/fallback/import', (req: Request, res: Response) => {
     return res.status(400).json({ success: false, error: parsed.error });
   }
 
-  const current = loadRouterSettings();
+  const current = buildLiveRouterSettingsSnapshot();
   const next = bundleToRouterSettings(parsed.bundle);
   const diff = describeChainChange(current, next);
   const previousConfig = serializeFallbackBundle(buildFallbackBundle(current));
