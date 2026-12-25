@@ -33,6 +33,24 @@ export const DEFAULT_MAX_LOG_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_LOG_GENERATIONS = 5;
 
 /**
+ * Enforce owner-only (`0600`) permissions on daemon log files so prompts,
+ * diagnostics, or route metadata in stdout/stderr logs are never world-readable.
+ * Safe no-op on Windows or when the file does not exist.
+ */
+export function tightenLogPermissions(filePath: string): void {
+  if (process.platform === 'win32') return;
+  try {
+    const stats = fs.statSync(filePath);
+    if (!stats.isFile()) return;
+    if ((stats.mode & 0o777) !== 0o600) {
+      fs.chmodSync(filePath, 0o600);
+    }
+  } catch {
+    // Non-fatal: missing file or restricted filesystem.
+  }
+}
+
+/**
  * Rotate `filePath` if it exceeds `maxBytes`.
  *
  * Returns the number of rotations performed (0 or 1), so a caller can log it.
@@ -50,7 +68,9 @@ export function rotateLogIfNeeded(filePath: string, options: RotationOptions = {
     // No file yet: nothing to rotate.
     return 0;
   }
-  if (!stats.isFile() || stats.size <= maxBytes) return 0;
+  if (!stats.isFile()) return 0;
+  tightenLogPermissions(filePath);
+  if (stats.size <= maxBytes) return 0;
 
   try {
     // Shift the chain: .N-1 -> .N, ..., .1 -> .2, live -> .1
@@ -68,6 +88,7 @@ export function rotateLogIfNeeded(filePath: string, options: RotationOptions = {
     }
     try {
       fs.copyFileSync(filePath, `${filePath}.1`);
+      tightenLogPermissions(`${filePath}.1`);
     } catch {
       // If the copy fails, do NOT truncate: losing the only copy of a log is
       // worse than an unbounded log.
@@ -76,6 +97,7 @@ export function rotateLogIfNeeded(filePath: string, options: RotationOptions = {
     // Truncate in place, preserving the inode so a supervisor's open descriptor
     // keeps pointing at this path.
     fs.truncateSync(filePath, 0);
+    tightenLogPermissions(filePath);
     return 1;
   } catch {
     return 0;

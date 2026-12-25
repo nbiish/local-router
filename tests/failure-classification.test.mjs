@@ -14,7 +14,7 @@ test('the real cursor 404 body classifies as route-not-found', () => {
   assert.equal(classifyHttpFailure(404, body), 'upstream_route_not_found');
 });
 
-test('a 404 naming a model classifies as model-not-found', () => {
+test('a 404 or 400 naming an invalid model classifies as model-not-found', () => {
   assert.equal(
     classifyHttpFailure(404, '{"error":{"message":"model not found"}}'),
     'upstream_model_not_found'
@@ -22,6 +22,29 @@ test('a 404 naming a model classifies as model-not-found', () => {
   assert.equal(
     classifyHttpFailure(404, '{"error":"unknown model deepseek-v9"}'),
     'upstream_model_not_found'
+  );
+  // Real ZenMux 404 body observed 2026-12-24
+  assert.equal(
+    classifyHttpFailure(404, '{"error":{"message":"Requested model is not valid"}}'),
+    'upstream_model_not_found'
+  );
+  // Real OpenRouter 400 body observed 2026-12-24
+  assert.equal(
+    classifyHttpFailure(400, '{"error":{"message":"muse-ember-1.1-free is not a valid model ID","code":400}}'),
+    'upstream_model_not_found'
+  );
+});
+
+test('HTTP 429 FreeUsageLimitError classifies as upstream_http_quota (not burst rate limit)', () => {
+  // Real OpenCode Zen 429 body observed 2026-12-24
+  assert.equal(
+    classifyHttpFailure(429, '{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached"}}'),
+    'upstream_http_quota'
+  );
+  // Plain burst 429 stays upstream_http_rate_limit
+  assert.equal(
+    classifyHttpFailure(429, '{"error":{"message":"Too many requests, retry shortly"}}'),
+    'upstream_http_rate_limit'
   );
 });
 

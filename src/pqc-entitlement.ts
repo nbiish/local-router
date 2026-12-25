@@ -25,7 +25,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createDecipheriv, createHash, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
+import { createDecipheriv, createHash, randomBytes, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
 import { machineConfigPath } from './config-paths';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -633,10 +633,9 @@ function defaultDeviceId(devicePubHash: string): string {
   return `${rawHost}-${devicePubHash.slice(0, 8)}`;
 }
 
-/** Load or generate this machine's persistent ML-KEM-768 pairing identity (0600). */
-export function ensureDevicePqcIdentity(): DevicePqcIdentity {
-  const filePath = deviceIdentityPath();
-  if (fs.existsSync(filePath)) {
+function readValidDevicePqcIdentity(filePath: string): DevicePqcIdentity | null {
+  if (!fs.existsSync(filePath)) return null;
+  try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as DevicePqcIdentity;
     if (
       parsed &&
@@ -649,7 +648,18 @@ export function ensureDevicePqcIdentity(): DevicePqcIdentity {
       const devicePubHash = computeDevicePubHash(parsed.publicKeyB64)!;
       return { ...parsed, devicePubHash };
     }
+  } catch {
+    // Possibly mid-write or corrupt; caller handles retry/regeneration.
   }
+  return null;
+}
+
+/** Load or generate this machine's persistent ML-KEM-768 pairing identity (0600). */
+export function ensureDevicePqcIdentity(): DevicePqcIdentity {
+  const filePath = deviceIdentityPath();
+  const existing = readValidDevicePqcIdentity(filePath);
+  if (existing) return existing;
+
   const keys = ml_kem768.keygen();
   const publicKeyB64 = base64urlEncode(keys.publicKey);
   const secretKeyB64 = base64urlEncode(keys.secretKey);
@@ -664,9 +674,33 @@ export function ensureDevicePqcIdentity(): DevicePqcIdentity {
     bridgeKeyEpoch: 1,
     createdAt: new Date().toISOString()
   };
+  const payload = `${JSON.stringify(identity, null, 2)}\n`;
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(filePath, `${JSON.stringify(identity, null, 2)}\n`, { mode: 0o600 });
-  return identity;
+
+  // Atomic race-free creation: write to a private temp file first, then link
+  // exclusively into `filePath` so two concurrent processes booting against a
+  // fresh config dir never overwrite each other's ML-KEM-768 keypair.
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+  try {
+    fs.linkSync(tmpPath, filePath);
+    try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+    return identity;
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') {
+      try { fs.unlinkSync(tmpPath); } catch { /* ignore */ }
+      const winner = readValidDevicePqcIdentity(filePath);
+      if (winner) return winner;
+      // Existing file was invalid/corrupt: replace atomically.
+      const replaceTmp = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+      fs.writeFileSync(replaceTmp, payload, { encoding: 'utf8', mode: 0o600 });
+      fs.renameSync(replaceTmp, filePath);
+      return identity;
+    }
+    // Filesystems without hard-link support (rare): fall back to atomic rename.
+    fs.renameSync(tmpPath, filePath);
+    return identity;
+  }
 }
 
 /** Full 64-char SHA3-256 hash of a bridge access key (matches local-router-dot-com). */

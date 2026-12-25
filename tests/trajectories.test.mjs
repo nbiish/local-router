@@ -350,7 +350,7 @@ test('a chain alias answering as a concrete member records an explicit shed', ()
   const record = tracker.finish(makeLog());
 
   assert.equal(record.schema_version, TRAJECTORY_SCHEMA_VERSION);
-  assert.equal(record.schema_version, 3, 'schema bumped for the additive v3 fields');
+  assert.equal(record.schema_version, 4, 'schema bumped for the additive v4 fields');
   assert.ok(record.shedding, 'a shed must be recorded explicitly, not left to be inferred');
   assert.equal(record.shedding.from, 'local-router/fallback-models');
   assert.equal(record.shedding.to, 'prov-b/winner-b');

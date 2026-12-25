@@ -3854,18 +3854,39 @@ export function renderLayout(
               + '</span></div>';
           }
           if (chain) {
+            const servingInfo = chain.advertisedServingModel
+              ? '<br>advertised serving: <code>' + escapeHtml(chain.advertisedServingModel.id) + '</code>'
+                + ' (' + escapeHtml(String(chain.advertisedServingModel.contextLength)) + ' ctx / '
+                + escapeHtml(String(chain.advertisedServingModel.maxOutputTokens)) + ' out, '
+                + escapeHtml(chain.advertisedServingModel.source) + ')'
+              : '';
+            const revInfo = chain.fallbackRevision != null ? ' (rev ' + escapeHtml(String(chain.fallbackRevision)) + ')' : '';
+            const pqcInfo = chain.pqcBundleLoaded !== undefined
+              ? '<br>PQC bundle: ' + (chain.pqcBundleLoaded ? 'loaded' : '<span style="color:var(--danger-text);">not loaded</span>')
+                + (chain.pqcError ? ' — ' + escapeHtml(chain.pqcError) : '')
+              : '';
             html += '<div style="margin-bottom:8px; font-size:12px;">'
-              + '<strong>Chain ' + escapeHtml(chain.routeId) + '</strong> — configured: ' + escapeHtml((chain.configuredTargets || []).join(', '))
+              + '<strong>Chain ' + escapeHtml(chain.routeId) + revInfo + '</strong> — configured: ' + escapeHtml((chain.configuredTargets || []).join(', '))
               + '<br>eligible: ' + escapeHtml((chain.eligibleTargets || []).join(', ') || '—')
+              + (chain.degradedTargets && chain.degradedTargets.length ? '<br>degraded (tier-2): ' + escapeHtml(chain.degradedTargets.join(', ')) : '')
               + '<br>excluded: ' + escapeHtml((chain.excludedTargets || []).map(function(e) { return e.model + ' (' + e.reason + ')'; }).join(', ') || '—')
               + '<br>plan stages: ' + escapeHtml(String(chain.planStageCount))
+              + servingInfo
+              + pqcInfo
               + '</div>';
           }
           html += '<div style="font-size:12px;">' + (record.stages || []).map(function(s) {
             const reason = s.skipReason
               ? ' — ' + escapeHtml(s.skipReason)
               : (s.errorType ? ' — ' + escapeHtml(s.errorType) + (s.errorMessage ? ': ' + escapeHtml(s.errorMessage) : '') : '');
-            const timing = s.ms != null ? ' <span class="muted">(' + escapeHtml(String(s.ms)) + 'ms)</span>' : '';
+            const timingParts = [];
+            if (s.ms != null) timingParts.push(s.ms + 'ms');
+            if (s.ttftMs != null) timingParts.push('TTFT ' + s.ttftMs + 'ms');
+            if (s.tokensPerSecond != null) timingParts.push(s.tokensPerSecond + ' tok/s');
+            if (s.finishReason) timingParts.push('finish:' + s.finishReason);
+            if (s.reasoningDialDowngraded) timingParts.push('tier-2 downgrade');
+            if (s.reasoningCoerced) timingParts.push('coerced ' + s.reasoningCoerced.from + '→' + s.reasoningCoerced.to);
+            const timing = timingParts.length ? ' <span class="muted">(' + escapeHtml(timingParts.join(', ')) + ')</span>' : '';
             const wait = s.waitBeforeRetrySeconds ? ' <span class="muted">waited ' + escapeHtml(String(s.waitBeforeRetrySeconds)) + 's</span>' : '';
             return '<div style="padding:2px 0; border-bottom:1px solid var(--border);">'
               + trajectoryOutcomeBadge(s.outcome)
@@ -3880,6 +3901,9 @@ export function renderLayout(
             + (result.answeredBy ? ' — answered by <strong>' + escapeHtml(result.answeredBy.provider + '/' + result.answeredBy.model) + '</strong>' : ' — no answer')
             + (result.errorType ? ' (' + escapeHtml(result.errorType) + ')' : '')
             + ' <span class="muted">· ' + escapeHtml(String(record.durationMs || 0)) + 'ms'
+            + (result.ttftMs != null ? ' · TTFT ' + escapeHtml(String(result.ttftMs)) + 'ms' : '')
+            + (result.tokensPerSecond != null ? ' · ' + escapeHtml(String(result.tokensPerSecond)) + ' tok/s' : '')
+            + (result.finishReason ? ' · finish ' + escapeHtml(String(result.finishReason)) : '')
             + ' · prompt ' + escapeHtml(String(result.usage ? result.usage.promptTokens : 0))
             + ' / completion ' + escapeHtml(String(result.usage ? result.usage.completionTokens : 0))
             + ' / cached ' + escapeHtml(String(result.usage ? result.usage.cachedTokens : 0))
@@ -4036,10 +4060,13 @@ export function renderLayout(
                   ? '<span style="color:var(--danger-text); font-weight:600;">disable</span>'
                   : '<span style="color:var(--warning-text);">keep</span>';
                 const rate = (r.failureRate == null) ? '—' : (Math.round(r.failureRate * 100) + '%');
+                const failingLabel = r.failingHours != null
+                  ? (escapeHtml(String(r.failingHours)) + 'h')
+                  : (r.consecutiveFailures != null ? (escapeHtml(String(r.consecutiveFailures)) + 'x perm') : '—');
                 return '<tr>'
                   + '<td style="padding:6px 10px; font-weight:600;">' + escapeHtml(r.model) + '</td>'
                   + '<td style="padding:6px 10px; font-size:12px;">' + escapeHtml(r.routeId) + '</td>'
-                  + '<td style="padding:6px 10px; text-align:right;">' + escapeHtml(String(r.failingHours)) + 'h</td>'
+                  + '<td style="padding:6px 10px; text-align:right;">' + failingLabel + '</td>'
                   + '<td style="padding:6px 10px; text-align:right;">' + escapeHtml(rate) + '</td>'
                   + '<td style="padding:6px 10px;">' + action + '</td>'
                   + '<td style="padding:6px 10px; font-size:12px; color:var(--muted);">' + escapeHtml(r.why || '') + '</td>'
@@ -4093,7 +4120,11 @@ export function renderLayout(
                 + '<code style="font-size:11px;">' + escapeHtml(t.timestamp) + '</code> '
                 + '<strong>' + presented + '</strong> '
                 + '<span class="pill catalog" style="font-size:11px;">' + escapeHtml(t.routeKind) + (t.routeId ? ' · ' + escapeHtml(t.routeId) : '') + '</span> '
-                + '<span class="muted" style="font-size:12px;">→ ' + winner + ' · ' + escapeHtml(stages) + ' · ' + escapeHtml(String(t.durationMs)) + 'ms · $' + escapeHtml(Number(t.costTotal || 0).toFixed(4)) + ' · ' + clientLabel + '</span>'
+                + '<span class="muted" style="font-size:12px;">→ ' + winner + ' · ' + escapeHtml(stages) + ' · ' + escapeHtml(String(t.durationMs)) + 'ms'
+                + (t.ttftMs != null ? ' (TTFT ' + escapeHtml(String(t.ttftMs)) + 'ms)' : '')
+                + (t.tokensPerSecond != null ? ' · ' + escapeHtml(String(t.tokensPerSecond)) + ' tok/s' : '')
+                + (t.finishReason && t.finishReason !== 'stop' ? ' · ' + escapeHtml(String(t.finishReason)) : '')
+                + ' · $' + escapeHtml(Number(t.costTotal || 0).toFixed(4)) + ' · ' + clientLabel + '</span>'
                 + '</div>'
                 + (ok ? '<span class="pill status-pill configured">' + t.status + '</span>' : '<span class="pill status-pill" style="color:var(--danger-text);">' + t.status + '</span>')
                 + '</div>'
@@ -4103,6 +4134,16 @@ export function renderLayout(
           } catch (error) {
             el.innerHTML = '<div class="muted">Failed to load trajectories: ' + escapeHtml(error && error.message ? error.message : String(error)) + '</div>';
           }
+        }
+
+        function exportFullTrajectories() {
+          const ok = window.confirm(
+            'Export FULL PLAINTEXT trajectories?\\n\\n'
+            + 'This decrypts prompt previews, model responses, and tool-call summaries in plaintext. '
+            + 'Use "Export Redacted JSONL" instead when sharing bug reports.'
+          );
+          if (!ok) return;
+          window.location.href = '/api/trajectories/export?mode=full&confirm=plaintext';
         }
 
         async function clearTrajectories() {

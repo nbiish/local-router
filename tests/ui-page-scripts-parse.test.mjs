@@ -16,6 +16,7 @@ const pages = [
   { name: 'agents', load: () => import('../build/ui/pages/agents.js'), render: (m) => m.renderAgentsPage({ defaultFallbackModelsText: 'modal-proxy-a' }) },
   { name: 'account', load: () => import('../build/ui/pages/account.js'), render: (m) => m.renderAccountPage({ defaultFallbackModelsText: 'modal-proxy-a' }) },
   { name: 'efficiency', load: () => import('../build/ui/pages/efficiency.js'), render: (m) => m.renderEfficiencyPage({ defaultFallbackModelsText: 'modal-proxy-a' }) },
+  { name: 'trajectories', load: () => import('../build/ui/pages/trajectories.js'), render: (m) => m.renderTrajectoriesPage({ defaultFallbackModelsText: 'modal-proxy-a' }) },
 ];
 
 for (const page of pages) {

@@ -129,6 +129,16 @@ type MemberState = {
   /** Set when auto-disable fired; cleared on re-enable. */
   autoDisabledAt?: number | null;
   autoDisabledReason?: string | null;
+  /**
+   * Consecutive permanent model/route failure count (`upstream_model_not_found`,
+   * `upstream_route_not_found`). Tracked separately from `consecutiveFailures`
+   * because immediate-quarantine errors reset `consecutiveFailures` to 0.
+   * Used by `/api/chain/recommendations` to surface permanently broken model
+   * IDs immediately without waiting 24 hours.
+   */
+  permanentFailures?: number;
+  lastPermanentErrorType?: string | null;
+  lastPermanentErrorAt?: number | null;
 };
 
 /** Failure-rate window: 24h by operator ask ("fails continuously past a day"). */
@@ -157,6 +167,10 @@ class FallbackHealthRegistry {
     return envInt('LOCAL_ROUTER_HEALTH_COOLDOWN_RETRY_MIN', 5) * 60 * 1000;
   }
 
+  private cooldownQuotaMs(): number {
+    return envInt('LOCAL_ROUTER_HEALTH_COOLDOWN_QUOTA_MIN', 30) * 60 * 1000;
+  }
+
   /** Auto-disable threshold in hours (default 24h, per operator ask). */
   private autoDisableAfterMs(): number {
     return envInt('LOCAL_ROUTER_AUTO_DISABLE_AFTER_HOURS', 24) * 60 * 60 * 1000;
@@ -181,7 +195,8 @@ class FallbackHealthRegistry {
       headers: input.headers,
       bodyText: input.bodyText,
       defaultRetrySeconds: this.cooldownRetryMs() / 1000,
-      defaultAuthSeconds: this.cooldownAuthMs() / 1000
+      defaultAuthSeconds: this.cooldownAuthMs() / 1000,
+      defaultQuotaSeconds: this.cooldownQuotaMs() / 1000
     });
     // A permanent 404 parks like an auth failure: it will not heal in 5 minutes.
     const permanent = errorType === 'upstream_route_not_found' || errorType === 'upstream_model_not_found';
@@ -251,6 +266,50 @@ class FallbackHealthRegistry {
     return out;
   }
 
+  /**
+   * Permanent model/route error candidates: members that hit permanent
+   * `upstream_model_not_found` / `upstream_route_not_found` errors at least
+   * `minFailures` consecutive times with zero successes since the streak began.
+   * Advisory-only feed for `/api/chain/recommendations` so broken model IDs
+   * surface immediately without waiting 24 hours.
+   */
+  public permanentFailureCandidates(minFailures = 3): {
+    chainId: string | null;
+    model: string;
+    permanentFailures: number;
+    errorType: string;
+    lastFailureAt: number;
+  }[] {
+    if (this.disabled()) return [];
+    const threshold = Math.max(1, minFailures);
+    const out: {
+      chainId: string | null;
+      model: string;
+      permanentFailures: number;
+      errorType: string;
+      lastFailureAt: number;
+    }[] = [];
+    for (const [key, state] of this.members) {
+      if (state.autoDisabledAt) continue;
+      const count = state.permanentFailures ?? 0;
+      if (count < threshold) continue;
+      if (state.lastSuccessAt != null && state.lastPermanentErrorAt != null && state.lastSuccessAt >= state.lastPermanentErrorAt) {
+        continue;
+      }
+      const sep = key.indexOf('::');
+      const rawChainId = key.slice(0, sep);
+      const model = key.slice(sep + 2);
+      out.push({
+        chainId: rawChainId === '(direct)' ? null : rawChainId,
+        model,
+        permanentFailures: count,
+        errorType: state.lastPermanentErrorType || 'upstream_model_not_found',
+        lastFailureAt: state.lastPermanentErrorAt ?? state.lastFailureAt ?? Date.now()
+      });
+    }
+    return out;
+  }
+
   /** Record that auto-disable fired for a member (caller performs the chain edit). */
   public markAutoDisabled(chainId: string | null, model: string, reason: string, at?: number): void {
     const state = this.members.get(this.key(chainId, model));
@@ -266,6 +325,9 @@ class FallbackHealthRegistry {
     state.autoDisabledAt = null;
     state.autoDisabledReason = null;
     state.consecutiveFailures = 0;
+    state.permanentFailures = 0;
+    state.lastPermanentErrorType = null;
+    state.lastPermanentErrorAt = null;
     state.quarantineUntil = 0;
     state.quarantineErrorType = null;
     return true;
@@ -291,6 +353,9 @@ class FallbackHealthRegistry {
 
     if (input.outcome === 'answered') {
       state.consecutiveFailures = 0;
+      state.permanentFailures = 0;
+      state.lastPermanentErrorType = null;
+      state.lastPermanentErrorAt = null;
       state.quarantineUntil = 0;
       state.quarantineErrorType = null;
       state.quarantineReason = undefined;
@@ -313,6 +378,11 @@ class FallbackHealthRegistry {
 
     const errorClass = errorClassFor(errorType);
     const permanent = errorType === 'upstream_route_not_found' || errorType === 'upstream_model_not_found';
+    if (permanent) {
+      state.permanentFailures = (state.permanentFailures ?? 0) + 1;
+      state.lastPermanentErrorType = errorType;
+      state.lastPermanentErrorAt = now;
+    }
     const cooldown = this.cooldownFor(input, errorType);
     // Self-healing immediate park: auth/funds/404, explicit quota exhaustion,
     // or any rate-limit carrying a published reset header or subscription window
@@ -582,7 +652,10 @@ class FallbackHealthRegistry {
           history: history.filter((entry) => entry.at >= now - FAILURE_WINDOW_MS).slice(-MAX_HISTORY_ENTRIES),
           failingSince: typeof state.failingSince === 'number' ? state.failingSince : null,
           autoDisabledAt: typeof state.autoDisabledAt === 'number' ? state.autoDisabledAt : null,
-          autoDisabledReason: typeof state.autoDisabledReason === 'string' ? state.autoDisabledReason : null
+          autoDisabledReason: typeof state.autoDisabledReason === 'string' ? state.autoDisabledReason : null,
+          permanentFailures: Number(state.permanentFailures) || 0,
+          lastPermanentErrorType: typeof state.lastPermanentErrorType === 'string' ? state.lastPermanentErrorType : null,
+          lastPermanentErrorAt: typeof state.lastPermanentErrorAt === 'number' ? state.lastPermanentErrorAt : null
         });
         restored += 1;
       }

@@ -27,10 +27,10 @@
  *     trusted where the provider documents it as its native control.
  */
 
-export type ThinkingLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+export type ThinkingLevel = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** Canonical order, weakest to strongest. Used for clamping and unions. */
-export const THINKING_LEVEL_ORDER: readonly ThinkingLevel[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+export const THINKING_LEVEL_ORDER: readonly ThinkingLevel[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 export const DEFAULT_THINKING_LEVEL: ThinkingLevel = 'medium';
 
@@ -60,6 +60,13 @@ export interface ReasoningPolicy {
   levels: ThinkingLevel[];
   defaultLevel: ThinkingLevel;
   acceptsXhigh: boolean;
+  /**
+   * True when the upstream model always engages in thinking and rejects
+   * `none` / disabled thinking (e.g. Z.AI `glm-5.4` HTTP 400 code `1210`).
+   * Explicit opt-out is coerced to the lowest supported level (`levels[0]`)
+   * with conflicting disable flags removed rather than forwarding a 400.
+   */
+  alwaysOn?: boolean;
   /** Only for `anthropic-thinking`: the budget each level buys. */
   budgetPerLevel?: Partial<Record<ThinkingLevel, number>>;
   /** Extra fields that must accompany "thinking on" on this provider. */
@@ -600,6 +607,20 @@ const FAMILY_OVERRIDES: readonly FamilyOverride[] = [
     note: 'llms.txt line 722 — Kimi/Moonshot use enable_thinking'
   },
   {
+    // Measured live 2026-12-24 on zai/glm-5.4 (HTTP 400 code 1210):
+    // "This model always engages in thinking and cannot be disabled; please use low, high, or max"
+    // Also verified 2026-11-25 in model-specs.json (Loop Transformer thinking).
+    match: /(^|[^a-z])glm-5\.4($|[^0-9])/i,
+    reasoning: {
+      dialect: 'openai-effort',
+      levels: ['low', 'high', 'max'],
+      defaultLevel: 'high',
+      acceptsXhigh: false,
+      alwaysOn: true
+    },
+    note: 'docs.z.ai GLM-5.4 + measured 2026-12-24 (HTTP 400 code 1210: always-on thinking, reasoning_effort low/high/max)'
+  },
+  {
     match: /(z-ai\/|zai-org\/|(^|[^a-z])glm)/i,
     reasoning: { dialect: 'enable-thinking', levels: BOOLEAN_TWO },
     note: 'llms.txt line 722 — GLM uses enable_thinking'
@@ -797,8 +818,7 @@ const LEVEL_ALIASES: Record<string, ThinkingLevel> = {
   true: 'medium',
   'x-high': 'xhigh',
   'extra-high': 'xhigh',
-  max: 'xhigh',
-  maximum: 'xhigh'
+  maximum: 'max'
 };
 
 export function normalizeThinkingLevel(value: unknown): ThinkingLevel | undefined {
@@ -821,14 +841,31 @@ export function levelFromThinkingBudget(budget: number): ThinkingLevel {
 }
 
 /**
- * Clamp a requested level to one this policy can express. `xhigh` is never
- * advertised (no configured upstream documents it) but is still accepted, and
- * degrades to `high` rather than being silently dropped.
+ * Clamp a requested level to one this policy can express.
+ *
+ * - Always-on thinking models (`alwaysOn` or `levels` omitting `'none'`, e.g.
+ *   Z.AI `glm-5.4`) coerce `'none'` to the lowest supported level (`levels[0]`)
+ *   so disabling thinking never triggers HTTP 400 code 1210 upstream.
+ * - `xhigh` degrades to `max` when supported (e.g. `glm-5.4`), else `high`
+ *   unless `acceptsXhigh` is true.
+ * - `max` degrades to `xhigh` when `acceptsXhigh`, else `high` unless `max` is
+ *   explicitly in `policy.levels`.
  */
 export function clampThinkingLevel(level: ThinkingLevel, policy: ReasoningPolicy): ThinkingLevel {
-  if (level === 'none') return 'none';
+  const alwaysOn = Boolean(policy.alwaysOn) || (policy.levels.length > 0 && !policy.levels.includes('none'));
+  if (level === 'none') {
+    if (!alwaysOn) return 'none';
+    const lowest = policy.levels.find((supported) => supported !== 'none');
+    return lowest ?? policy.defaultLevel;
+  }
   let candidate = level;
-  if (candidate === 'xhigh' && !policy.acceptsXhigh) candidate = 'high';
+  if (candidate === 'xhigh' && !policy.acceptsXhigh) {
+    if (policy.levels.includes('max')) return 'max';
+    candidate = 'high';
+  }
+  if (candidate === 'max' && !policy.levels.includes('max')) {
+    candidate = policy.acceptsXhigh && policy.levels.includes('xhigh') ? 'xhigh' : 'high';
+  }
   if (policy.levels.includes(candidate)) return candidate;
 
   const targetRank = THINKING_LEVEL_ORDER.indexOf(candidate);
@@ -1025,30 +1062,90 @@ function statedLevel(body: JsonObject, dialect: ReasoningDialect): ThinkingLevel
  * chat-completions parameter on any other dialect and is re-stated in the target
  * dialect's own field.
  */
-export function applyReasoningPolicy<T extends JsonObject>(body: T, policy: ReasoningPolicy): T {
+export interface ReasoningShapingTrace {
+  coerced?: { from: ThinkingLevel; to: ThinkingLevel; reason: string };
+  strippedFields: string[];
+}
+
+function stripConflictingDisableFields(next: JsonObject): string[] {
+  const stripped: string[] = [];
+  if (next.enable_thinking === false) {
+    delete next.enable_thinking;
+    stripped.push('enable_thinking');
+  }
+  if (isObject(next.thinking) && (next.thinking.type === 'disabled' || next.thinking.enabled === false)) {
+    delete next.thinking;
+    stripped.push('thinking');
+  }
+  if (isObject(next.extra_body)) {
+    const extraCopy: JsonObject = { ...next.extra_body };
+    let extraChanged = false;
+    if (extraCopy.enable_thinking === false) {
+      delete extraCopy.enable_thinking;
+      stripped.push('extra_body.enable_thinking');
+      extraChanged = true;
+    }
+    if (extraCopy.reasoning_effort === 'none') {
+      delete extraCopy.reasoning_effort;
+      stripped.push('extra_body.reasoning_effort');
+      extraChanged = true;
+    }
+    if (isObject(extraCopy.chat_template_kwargs) && extraCopy.chat_template_kwargs.enable_thinking === false) {
+      const kwargsCopy = { ...extraCopy.chat_template_kwargs };
+      delete kwargsCopy.enable_thinking;
+      if (Object.keys(kwargsCopy).length === 0) delete extraCopy.chat_template_kwargs;
+      else extraCopy.chat_template_kwargs = kwargsCopy;
+      stripped.push('extra_body.chat_template_kwargs.enable_thinking');
+      extraChanged = true;
+    }
+    if (extraChanged) {
+      if (Object.keys(extraCopy).length === 0) delete next.extra_body;
+      else next.extra_body = extraCopy;
+    }
+  }
+  return stripped;
+}
+
+export function applyReasoningPolicyWithTrace<T extends JsonObject>(
+  body: T,
+  policy: ReasoningPolicy
+): { body: T; trace: ReasoningShapingTrace } {
   const intent = readIntent(body);
   const next: JsonObject = { ...body };
+  const trace: ReasoningShapingTrace = { strippedFields: [] };
+  const alwaysOn = Boolean(policy.alwaysOn) || (policy.levels.length > 0 && !policy.levels.includes('none'));
 
   // `think` is Ollama-native only. Forwarded to a chat-completions upstream it is
   // either ignored or rejected, and its meaning is re-stated below.
   if (policy.dialect !== 'ollama-think') delete next.think;
 
-  if (intent.kind === 'unspecified') return next as T;
+  if (intent.kind === 'unspecified') return { body: next as T, trace };
 
   const requested = intent.kind === 'off' ? 'none' : (intent.level ?? policy.defaultLevel);
   const level = clampThinkingLevel(requested, policy);
 
-  // Nothing to do when the caller already said exactly this, in this dialect.
-  // (An opt-out is checked against the stated value too, so a body that says
-  // "off" one way and "on" another is reconciled rather than left contradictory.)
-  if (hasDialectField(next, policy.dialect) && statedLevel(next, policy.dialect) === level) {
-    return next as T;
+  if (alwaysOn) {
+    trace.strippedFields.push(...stripConflictingDisableFields(next));
+    if (requested === 'none' && level !== 'none') {
+      trace.coerced = { from: 'none', to: level, reason: 'always_on_thinking' };
+    }
+  }
+
+  // Nothing to do when the caller already said exactly this, in this dialect,
+  // and no conflicting disable fields were stripped.
+  if (
+    trace.strippedFields.length === 0
+    && hasDialectField(next, policy.dialect)
+    && statedLevel(next, policy.dialect) === level
+  ) {
+    return { body: next as T, trace };
   }
 
   switch (policy.dialect) {
     case 'openai-effort':
-      // `none` is the documented off switch on the surfaces we reach (measured
-      // 2026-11-07: 0 reasoning tokens), so it is sent explicitly.
+      // `none` is the documented off switch on the surfaces that allow off
+      // (measured 2026-11-07: 0 reasoning tokens). On always-on models `level`
+      // has already been coerced to `levels[0]` (e.g. `low`).
       next.reasoning_effort = level;
       break;
 
@@ -1081,7 +1178,11 @@ export function applyReasoningPolicy<T extends JsonObject>(body: T, policy: Reas
       break;
   }
 
-  return next as T;
+  return { body: next as T, trace };
+}
+
+export function applyReasoningPolicy<T extends JsonObject>(body: T, policy: ReasoningPolicy): T {
+  return applyReasoningPolicyWithTrace(body, policy).body;
 }
 
 // ── Cache policy helpers ────────────────────────────────────────────────────
