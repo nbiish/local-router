@@ -64,7 +64,7 @@ export function renderTrajectoriesPage(params: {
         </div>
         <div id="trajectoryTeamOverview" style="margin-top:10px;">Loading&hellip;</div>
         <p class="muted" style="margin:12px 0 0;">
-          Requests authenticated with a team parent key (<code>lrk_tm_...</code>) or employee/agent sub-key (<code>lrk_sk_...</code>) are cryptographically verified against your ML-DSA-65 lease and rolled up here by team and individual member or agent tooling name.
+          Requests authenticated with a team parent key (<code>lrk_tm_...</code>) or employee/agent sub-key (<code>lrk_sk_...</code>) are cryptographically verified against your ML-DSA-65 lease and rolled up here by team and individual member or agent tooling name. Click any team or member row to filter the trajectories below, or manage keys under <a href="/config/account#acctTeamsCard">Account &rarr; Teams &amp; Sub-Keys</a>.
         </p>
       </div>
 

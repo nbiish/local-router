@@ -17,6 +17,13 @@ export function renderAccountPage(params: {
           </div>
           <span class="pill catalog" id="acctTierPill">checking&hellip;</span>
         </div>
+        <div class="button-row" style="margin-top:10px;gap:6px;flex-wrap:wrap;" aria-label="Account page sections">
+          <a class="button-secondary" href="#acctTeamsCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Teams &amp; Sub-Keys</a>
+          <a class="button-secondary" href="#acctHostedInferenceGuide" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Inference API Key</a>
+          <a class="button-secondary" href="#acctPqcCustodyCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">PQC Custody</a>
+          <a class="button-secondary" href="#acctBridgeCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Bridge &amp; Tunnel</a>
+          <a class="button-secondary" href="#acctMachinesCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Tied Machines</a>
+        </div>
         <div id="acctSummaryBox" class="routing-info-box" style="margin-top:12px;">
           <div id="acctSummaryLine" style="font-weight:600;">Loading local account &amp; PQC status&hellip;</div>
           <div id="acctHashLine" class="muted" style="font-size:12px;margin-top:6px;"></div>
@@ -84,7 +91,7 @@ export function renderAccountPage(params: {
           </div>
           <button class="button-secondary" type="button" onclick="loadAccountTeams()">Refresh Teams</button>
         </div>
-        <div id="acctTeamsQuota" class="muted" style="font-size:12px;margin-top:8px;">Pair a Pro or Business account to manage team &amp; agent sub-keys.</div>
+        <div id="acctTeamsQuota" class="muted" style="font-size:12px;margin-top:8px;">Loading team &amp; sub-key quotas&hellip;</div>
         <div id="acctCreateTeamRow" style="display:none;margin-top:10px;grid-template-columns:2fr 2fr auto;gap:8px;align-items:center;">
           <input id="acctNewTeamName" type="text" maxlength="64" placeholder="Team / Org name (e.g. Acme Engineering or Personal Agents)">
           <input id="acctNewTeamDesc" type="text" maxlength="200" placeholder="Optional description">
@@ -95,9 +102,14 @@ export function renderAccountPage(params: {
           <pre id="acctTeamRevealVal" style="margin:6px 0;padding:8px 10px;border-radius:6px;background:var(--log-bg);color:var(--log-text);font-size:12px;overflow-x:auto;user-select:all;"></pre>
           <div class="button-row" style="align-items:center;">
             <button type="button" onclick="copyAcctTeamReveal()">Copy Key</button>
+            <button class="button-secondary" type="button" onclick="copyAcctTeamOnboardingKit()">Copy Setup Kit</button>
             <button class="button-secondary" type="button" onclick="hideAcctTeamReveal()">I saved it</button>
             <span id="acctTeamCopyMsg" class="muted" style="font-size:12px;"></span>
           </div>
+          <details style="margin-top:8px;" open>
+            <summary style="cursor:pointer;font-size:12px;font-weight:600;">Ready-to-share Employee / Agent Setup Kit</summary>
+            <pre id="acctTeamOnboardingVal" style="margin:6px 0;padding:8px 10px;border-radius:6px;background:var(--log-bg);color:var(--log-text);font-size:11px;overflow-x:auto;user-select:all;"></pre>
+          </details>
         </div>
         <div id="acctTeamsMsg" class="muted" style="font-size:12px;margin-top:8px;"></div>
         <div id="acctTeamsList" style="margin-top:10px;"></div>
@@ -395,8 +407,10 @@ export function renderAccountPage(params: {
                 petStage.textContent = s.paired ? (stage + ' · ' + days + ' day(s) with this PQC lease') : 'Local OSS · no pairing required';
               }
               if (summary) {
-                summary.textContent = (s.email || 'Signed-in account') + ' (' + (s.provider || 'oauth') + ') · Plan: ' + tierLabel + (s.entitlements && s.entitlements.maxDevices ? ' · Limit: ' + s.entitlements.maxDevices + ' machines' : '');
+                const prov = s.provider ? (String(s.provider).charAt(0).toUpperCase() + String(s.provider).slice(1)) : 'OAuth';
+                summary.textContent = (s.email || 'Signed-in account') + ' (' + prov + ') · Plan: ' + tierLabel + (s.entitlements && s.entitlements.maxDevices ? ' · Limit: ' + s.entitlements.maxDevices + ' machines' : '');
               }
+              if (upLink && tierLabel === 'BUSINESS') upLink.textContent = 'View Plans';
               const bindShort = s.pqcBindingHash ? s.pqcBindingHash.slice(0, 21) + '…' : 'n/a';
               if (hashLine) {
                 hashLine.textContent = 'Device: ' + (s.deviceId || 'n/a') + ' · PQC Binding: ' + bindShort + ' · Machine: ' + hwShort + ' · App: ' + appShort;
@@ -412,8 +426,11 @@ export function renderAccountPage(params: {
               if (pairCard) pairCard.style.display = s.valid ? 'none' : 'block';
               if (!s.valid) showRelinkCard('Local lease is ' + (s.reason || 'invalid') + ' — paste a new pairing code to re-link this machine.');
 
-              await loadTiedMachines();
-              await loadAccountInferenceKey();
+              await Promise.allSettled([
+                loadTiedMachines(),
+                loadAccountInferenceKey(),
+                loadAccountTeams()
+              ]);
             } catch (err) {
               if (pill) pill.textContent = 'Unavailable';
               if (summary) summary.textContent = 'Could not load local account status: ' + (err && err.message ? err.message : String(err));
@@ -831,12 +848,30 @@ export function renderAccountPage(params: {
           }
           window.loadPqcCustodySummary = loadPqcCustodySummary;
 
-          function revealAcctTeamKey(title, keyValue) {
+          function buildAcctOnboardingKit(keyValue, meta) {
+            const m = meta || {};
+            const who = m.label ? (m.label + (m.roleTag ? ' (' + m.roleTag + ')' : '')) : (m.teamName || 'Team member / agent');
+            return [
+              '# Local Router — Scoped Setup Kit for ' + who,
+              m.teamName ? ('Team:         ' + m.teamName) : null,
+              'Endpoint URL: https://inference.local-router.com/v1',
+              'Localhost:    http://127.0.0.1:11434/v1 (local multi-agent attribution)',
+              'Model:        fallback-models',
+              'API Key:      ' + keyValue,
+              '',
+              '# Quick verification (never commit API keys to git or .env files):',
+              'curl -H "Authorization: Bearer ' + keyValue + '" "https://inference.local-router.com/v1/models"'
+            ].filter(function(x) { return x !== null; }).join('\\n');
+          }
+
+          function revealAcctTeamKey(title, keyValue, meta) {
             const box = document.getElementById('acctTeamReveal');
             const titleEl = document.getElementById('acctTeamRevealTitle');
             const valEl = document.getElementById('acctTeamRevealVal');
+            const kitEl = document.getElementById('acctTeamOnboardingVal');
             if (titleEl) titleEl.textContent = title;
             if (valEl) valEl.textContent = keyValue;
+            if (kitEl) kitEl.textContent = buildAcctOnboardingKit(keyValue, meta);
             if (box) box.style.display = 'block';
           }
 
@@ -847,7 +882,21 @@ export function renderAccountPage(params: {
             try {
               if (navigator.clipboard && navigator.clipboard.writeText) {
                 await navigator.clipboard.writeText(val);
-                if (msg) msg.textContent = 'Copied!';
+                if (msg) msg.textContent = 'Copied key!';
+              }
+            } catch {
+              if (msg) msg.textContent = 'Select and copy manually.';
+            }
+          };
+
+          window.copyAcctTeamOnboardingKit = async function copyAcctTeamOnboardingKit() {
+            const val = (document.getElementById('acctTeamOnboardingVal') || {}).textContent || '';
+            const msg = document.getElementById('acctTeamCopyMsg');
+            if (!val) return;
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(val);
+                if (msg) msg.textContent = 'Copied Employee / Agent Setup Kit!';
               }
             } catch {
               if (msg) msg.textContent = 'Select and copy manually.';
@@ -856,8 +905,10 @@ export function renderAccountPage(params: {
 
           window.hideAcctTeamReveal = function hideAcctTeamReveal() {
             const valEl = document.getElementById('acctTeamRevealVal');
+            const kitEl = document.getElementById('acctTeamOnboardingVal');
             const box = document.getElementById('acctTeamReveal');
             if (valEl) valEl.textContent = '';
+            if (kitEl) kitEl.textContent = '';
             if (box) box.style.display = 'none';
           };
 
@@ -908,10 +959,47 @@ export function renderAccountPage(params: {
                 head.style.display = 'flex';
                 head.style.justifyContent = 'space-between';
                 head.style.alignItems = 'center';
+                head.style.flexWrap = 'wrap';
                 head.style.gap = '8px';
                 const title = document.createElement('strong');
                 title.textContent = team.name + ' (' + team.slug + ') · Parent: ' + (team.parentKeyPrefix || 'lrk_tm_…');
                 const btnWrap = document.createElement('div');
+                btnWrap.style.display = 'flex';
+                btnWrap.style.gap = '6px';
+                btnWrap.style.flexWrap = 'wrap';
+                btnWrap.style.alignItems = 'center';
+
+                const tracesLink = document.createElement('a');
+                tracesLink.className = 'button-secondary';
+                tracesLink.href = '/config/trajectories?team=' + encodeURIComponent(team.slug || team.id);
+                tracesLink.style.textDecoration = 'none';
+                tracesLink.style.fontSize = '12px';
+                tracesLink.style.padding = '5px 9px';
+                tracesLink.style.borderRadius = '4px';
+                tracesLink.textContent = 'View traces';
+
+                const rotBtn = document.createElement('button');
+                rotBtn.type = 'button';
+                rotBtn.className = 'button-secondary';
+                rotBtn.style.fontSize = '12px';
+                rotBtn.textContent = 'Rotate Parent Key';
+                rotBtn.onclick = async () => {
+                  if (!confirm('Rotate parent key for "' + team.name + '"? Existing sub-keys remain active unless revoked.')) return;
+                  const r = await fetch('/api/account/teams/' + encodeURIComponent(team.id), {
+                    method: 'PATCH',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ rotateParentKey: true })
+                  });
+                  const d = await r.json().catch(() => ({}));
+                  if (r.ok && d.teamApiKey) {
+                    revealAcctTeamKey('Rotated parent key for "' + team.name + '" — shown once:', d.teamApiKey, { teamName: team.name });
+                    if (msgEl) msgEl.textContent = 'Rotated parent key for ' + team.name + ' and refreshed ML-DSA-65 lease.';
+                    await loadAccountTeams();
+                  } else if (msgEl) {
+                    msgEl.textContent = 'Error: ' + (d.error || r.status);
+                  }
+                };
+
                 const revBtn = document.createElement('button');
                 revBtn.type = 'button';
                 revBtn.className = 'button-secondary';
@@ -924,6 +1012,8 @@ export function renderAccountPage(params: {
                   if (msgEl) msgEl.textContent = r.ok ? ('Revoked ' + team.name + ' and ' + (d.revokedSubKeys || 0) + ' sub-key(s).') : ('Error: ' + (d.error || r.status));
                   await loadAccountTeams();
                 };
+                btnWrap.appendChild(tracesLink);
+                btnWrap.appendChild(rotBtn);
                 btnWrap.appendChild(revBtn);
                 head.appendChild(title);
                 head.appendChild(btnWrap);
@@ -936,10 +1026,24 @@ export function renderAccountPage(params: {
                   tbl.style.borderCollapse = 'collapse';
                   tbl.style.fontSize = '12px';
                   tbl.style.marginTop = '8px';
+                  const thead = document.createElement('thead');
+                  const htr = document.createElement('tr');
+                  htr.style.textAlign = 'left';
+                  htr.style.borderBottom = '1px solid var(--border)';
+                  for (const h of ['Member / Agent', 'Role', 'Key Prefix', 'Usage', 'Expiry', 'Actions']) {
+                    const th = document.createElement('th');
+                    th.style.padding = '5px 6px';
+                    th.textContent = h;
+                    htr.appendChild(th);
+                  }
+                  thead.appendChild(htr);
+                  tbl.appendChild(thead);
+                  const tbody = document.createElement('tbody');
                   for (const sk of subList) {
                     const tr = document.createElement('tr');
                     tr.style.borderTop = '1px solid var(--border)';
-                    for (const txt of [sk.label, sk.roleTag, sk.keyPrefix, String(sk.requestCount || 0) + ' reqs']) {
+                    const expLabel = sk.expiresAt ? String(sk.expiresAt).slice(0, 10) : 'none';
+                    for (const txt of [sk.label, sk.roleTag, sk.keyPrefix, String(sk.requestCount || 0) + ' reqs', expLabel]) {
                       const td = document.createElement('td');
                       td.style.padding = '5px 6px';
                       td.textContent = txt;
@@ -948,6 +1052,28 @@ export function renderAccountPage(params: {
                     const actTd = document.createElement('td');
                     actTd.style.padding = '5px 6px';
                     actTd.style.textAlign = 'right';
+                    const rotSk = document.createElement('button');
+                    rotSk.type = 'button';
+                    rotSk.className = 'button-secondary';
+                    rotSk.style.fontSize = '11px';
+                    rotSk.style.marginRight = '4px';
+                    rotSk.textContent = 'Rotate';
+                    rotSk.onclick = async () => {
+                      if (!confirm('Rotate scoped key for "' + sk.label + '"?')) return;
+                      const r = await fetch('/api/account/teams/' + encodeURIComponent(team.id) + '/sub-keys/' + encodeURIComponent(sk.id), {
+                        method: 'PATCH',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify({ rotateKey: true })
+                      });
+                      const d = await r.json().catch(() => ({}));
+                      if (r.ok && d.apiKey) {
+                        revealAcctTeamKey('Rotated scoped sub-key for "' + sk.label + '" (' + team.name + ') — shown once:', d.apiKey, { teamName: team.name, label: sk.label, roleTag: sk.roleTag });
+                        if (msgEl) msgEl.textContent = 'Rotated "' + sk.label + '" and synced lease.';
+                        await loadAccountTeams();
+                      } else if (msgEl) {
+                        msgEl.textContent = 'Error: ' + (d.error || r.status);
+                      }
+                    };
                     const delSk = document.createElement('button');
                     delSk.type = 'button';
                     delSk.className = 'button-secondary';
@@ -960,10 +1086,12 @@ export function renderAccountPage(params: {
                       if (msgEl) msgEl.textContent = r.ok ? ('Revoked "' + sk.label + '" and synced lease.') : ('Error: ' + (d.error || r.status));
                       await loadAccountTeams();
                     };
+                    actTd.appendChild(rotSk);
                     actTd.appendChild(delSk);
                     tr.appendChild(actTd);
-                    tbl.appendChild(tr);
+                    tbody.appendChild(tr);
                   }
+                  tbl.appendChild(tbody);
                   wrap.appendChild(tbl);
                 }
 
@@ -975,7 +1103,7 @@ export function renderAccountPage(params: {
                 const labelIn = document.createElement('input');
                 labelIn.type = 'text';
                 labelIn.maxLength = 64;
-                labelIn.placeholder = 'Employee, machine, or agent label';
+                labelIn.placeholder = data.tier === 'pro' ? 'Machine or agent label (e.g. claude-code-mac)' : 'Employee or agent label (e.g. Alice Chen, ci-reviewer)';
                 labelIn.style.flex = '1';
                 labelIn.style.minWidth = '180px';
                 const roleSel = document.createElement('select');
@@ -986,6 +1114,13 @@ export function renderAccountPage(params: {
                   if (data.tier === 'pro' && rv === 'agent') opt.selected = true;
                   roleSel.appendChild(opt);
                 }
+                const expSel = document.createElement('select');
+                for (const pair of [['', 'No expiry'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['365', '1 year']]) {
+                  const opt = document.createElement('option');
+                  opt.value = pair[0];
+                  opt.textContent = pair[1];
+                  expSel.appendChild(opt);
+                }
                 const mintBtn = document.createElement('button');
                 mintBtn.type = 'button';
                 mintBtn.textContent = 'Mint Sub-Key';
@@ -994,15 +1129,17 @@ export function renderAccountPage(params: {
                   if (lbl.length < 2) { if (msgEl) msgEl.textContent = 'Enter a label (2-64 chars).'; return; }
                   mintBtn.disabled = true;
                   try {
+                    const days = Number(expSel.value || 0);
+                    const expiresAt = days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : undefined;
                     const r = await fetch('/api/account/teams/' + encodeURIComponent(team.id) + '/sub-keys', {
                       method: 'POST',
                       headers: { 'content-type': 'application/json' },
-                      body: JSON.stringify({ label: lbl, roleTag: roleSel.value })
+                      body: JSON.stringify({ label: lbl, roleTag: roleSel.value, ...(expiresAt ? { expiresAt } : {}) })
                     });
                     const d = await r.json().catch(() => ({}));
                     if (!r.ok) { if (msgEl) msgEl.textContent = 'Error: ' + (d.error || r.status); return; }
                     labelIn.value = '';
-                    revealAcctTeamKey('Scoped sub-key for "' + lbl + '" (' + team.name + ') — shown once:', d.apiKey || '');
+                    revealAcctTeamKey('Scoped sub-key for "' + lbl + '" (' + team.name + ') — shown once:', d.apiKey || '', { teamName: team.name, label: lbl, roleTag: roleSel.value });
                     if (msgEl) msgEl.textContent = 'Minted "' + lbl + '" and refreshed ML-DSA-65 lease.';
                     await loadAccountTeams();
                   } finally {
@@ -1011,6 +1148,7 @@ export function renderAccountPage(params: {
                 };
                 mintRow.appendChild(labelIn);
                 mintRow.appendChild(roleSel);
+                mintRow.appendChild(expSel);
                 mintRow.appendChild(mintBtn);
                 wrap.appendChild(mintRow);
                 listEl.appendChild(wrap);
@@ -1037,7 +1175,7 @@ export function renderAccountPage(params: {
               if (!r.ok) { if (msgEl) msgEl.textContent = 'Error: ' + (d.error || r.status); return; }
               if (nameEl) nameEl.value = '';
               if (descEl) descEl.value = '';
-              revealAcctTeamKey('Created team "' + name + '" — parent key (shown once):', d.teamApiKey || '');
+              revealAcctTeamKey('Created team "' + name + '" — parent key (shown once):', d.teamApiKey || '', { teamName: name });
               if (msgEl) msgEl.textContent = 'Created team and refreshed ML-DSA-65 lease.';
               await loadAccountTeams();
             } catch (err) {
@@ -1046,9 +1184,9 @@ export function renderAccountPage(params: {
           };
 
           if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', function() { loadAccountStatus().then(loadAccountTeams); loadPqcCustodySummary(); });
+            document.addEventListener('DOMContentLoaded', function() { loadAccountStatus(); loadPqcCustodySummary(); });
           } else {
-            loadAccountStatus().then(loadAccountTeams);
+            loadAccountStatus();
             loadPqcCustodySummary();
           }
         })();
