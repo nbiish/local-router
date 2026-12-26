@@ -74,6 +74,35 @@ export function renderAccountPage(params: {
         </div>
       </div>
 
+      <div class="card" id="acctTeamsCard">
+        <div class="catalog-meta">
+          <div>
+            <h2>Teams / Organizations &amp; Scoped Sub-Keys (<code>lrk_tm_</code> &rarr; <code>lrk_sk_</code>)</h2>
+            <p class="muted">
+              <strong>Pro &amp; Business least-privilege keys:</strong> Create a team or organization pseudo-persona with its own parent key (<code>lrk_tm_...</code>), then mint individual employee-, machine-, or agent-specific sub-keys (<code>lrk_sk_...</code>) underneath it. Every sub-key verifies offline against your ML-DSA-65 signed lease and ties back to the parent team in <a href="/config/trajectories">Trajectories &amp; Team Overview</a>.
+            </p>
+          </div>
+          <button class="button-secondary" type="button" onclick="loadAccountTeams()">Refresh Teams</button>
+        </div>
+        <div id="acctTeamsQuota" class="muted" style="font-size:12px;margin-top:8px;">Pair a Pro or Business account to manage team &amp; agent sub-keys.</div>
+        <div id="acctCreateTeamRow" style="display:none;margin-top:10px;grid-template-columns:2fr 2fr auto;gap:8px;align-items:center;">
+          <input id="acctNewTeamName" type="text" maxlength="64" placeholder="Team / Org name (e.g. Acme Engineering or Personal Agents)">
+          <input id="acctNewTeamDesc" type="text" maxlength="200" placeholder="Optional description">
+          <button type="button" id="acctCreateTeamBtn" onclick="createLocalAccountTeam()">Create Team</button>
+        </div>
+        <div id="acctTeamReveal" style="display:none;margin-top:10px;">
+          <div id="acctTeamRevealTitle" style="font-size:12px;font-weight:600;color:#7ee2b8;"></div>
+          <pre id="acctTeamRevealVal" style="margin:6px 0;padding:8px 10px;border-radius:6px;background:var(--log-bg);color:var(--log-text);font-size:12px;overflow-x:auto;user-select:all;"></pre>
+          <div class="button-row" style="align-items:center;">
+            <button type="button" onclick="copyAcctTeamReveal()">Copy Key</button>
+            <button class="button-secondary" type="button" onclick="hideAcctTeamReveal()">I saved it</button>
+            <span id="acctTeamCopyMsg" class="muted" style="font-size:12px;"></span>
+          </div>
+        </div>
+        <div id="acctTeamsMsg" class="muted" style="font-size:12px;margin-top:8px;"></div>
+        <div id="acctTeamsList" style="margin-top:10px;"></div>
+      </div>
+
       <div class="card" id="acctPqcCustodyCard">
         <div class="catalog-meta">
           <div>
@@ -802,10 +831,224 @@ export function renderAccountPage(params: {
           }
           window.loadPqcCustodySummary = loadPqcCustodySummary;
 
+          function revealAcctTeamKey(title, keyValue) {
+            const box = document.getElementById('acctTeamReveal');
+            const titleEl = document.getElementById('acctTeamRevealTitle');
+            const valEl = document.getElementById('acctTeamRevealVal');
+            if (titleEl) titleEl.textContent = title;
+            if (valEl) valEl.textContent = keyValue;
+            if (box) box.style.display = 'block';
+          }
+
+          window.copyAcctTeamReveal = async function copyAcctTeamReveal() {
+            const val = (document.getElementById('acctTeamRevealVal') || {}).textContent || '';
+            const msg = document.getElementById('acctTeamCopyMsg');
+            if (!val) return;
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(val);
+                if (msg) msg.textContent = 'Copied!';
+              }
+            } catch {
+              if (msg) msg.textContent = 'Select and copy manually.';
+            }
+          };
+
+          window.hideAcctTeamReveal = function hideAcctTeamReveal() {
+            const valEl = document.getElementById('acctTeamRevealVal');
+            const box = document.getElementById('acctTeamReveal');
+            if (valEl) valEl.textContent = '';
+            if (box) box.style.display = 'none';
+          };
+
+          window.loadAccountTeams = async function loadAccountTeams() {
+            const listEl = document.getElementById('acctTeamsList');
+            const quotaEl = document.getElementById('acctTeamsQuota');
+            const formRow = document.getElementById('acctCreateTeamRow');
+            const msgEl = document.getElementById('acctTeamsMsg');
+            if (!listEl) return;
+            if (!currentStatus || !currentStatus.paired) {
+              if (formRow) formRow.style.display = 'none';
+              if (quotaEl) quotaEl.textContent = 'Pair a Pro or Business account above to create teams and scoped sub-keys.';
+              clearEl(listEl);
+              return;
+            }
+            try {
+              const res = await fetch('/api/account/teams');
+              const data = await res.json().catch(() => ({}));
+              if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+              const entitled = Boolean(data.entitled);
+              const q = data.quotas || { maxTeams: 0, maxSubKeysPerTeam: 0 };
+              const u = data.usage || { teamCount: 0, totalSubKeys: 0 };
+              if (formRow) formRow.style.display = entitled ? 'grid' : 'none';
+              if (quotaEl) {
+                quotaEl.textContent = entitled
+                  ? ('Plan: ' + String(data.tier || '').toUpperCase() + ' · Active teams: ' + u.teamCount + '/' + q.maxTeams + ' · Active sub-keys: ' + u.totalSubKeys + ' (max ' + q.maxSubKeysPerTeam + '/team)')
+                  : 'Free tier: upgrade to Pro (3 teams / 15 agent sub-keys each) or Business (25 teams / 100 employee sub-keys each) at local-router.com/pricing.';
+              }
+              clearEl(listEl);
+              const teams = Array.isArray(data.teams) ? data.teams : [];
+              if (teams.length === 0) {
+                const p = document.createElement('div');
+                p.className = 'muted';
+                p.style.fontSize = '12px';
+                p.textContent = entitled ? 'No teams yet — enter a name above to create your first team pseudo-persona.' : 'Upgrade to Pro or Business to unlock team-scoped sub-keys.';
+                listEl.appendChild(p);
+                return;
+              }
+              for (const team of teams) {
+                const wrap = document.createElement('div');
+                wrap.style.border = '1px solid var(--border)';
+                wrap.style.borderRadius = '8px';
+                wrap.style.padding = '10px 12px';
+                wrap.style.marginBottom = '10px';
+                wrap.style.background = 'var(--surface-soft)';
+
+                const head = document.createElement('div');
+                head.style.display = 'flex';
+                head.style.justifyContent = 'space-between';
+                head.style.alignItems = 'center';
+                head.style.gap = '8px';
+                const title = document.createElement('strong');
+                title.textContent = team.name + ' (' + team.slug + ') · Parent: ' + (team.parentKeyPrefix || 'lrk_tm_…');
+                const btnWrap = document.createElement('div');
+                const revBtn = document.createElement('button');
+                revBtn.type = 'button';
+                revBtn.className = 'button-secondary';
+                revBtn.style.fontSize = '12px';
+                revBtn.textContent = 'Revoke Team';
+                revBtn.onclick = async () => {
+                  if (!confirm('Revoke team "' + team.name + '" and ALL sub-keys underneath it?')) return;
+                  const r = await fetch('/api/account/teams/' + encodeURIComponent(team.id), { method: 'DELETE' });
+                  const d = await r.json().catch(() => ({}));
+                  if (msgEl) msgEl.textContent = r.ok ? ('Revoked ' + team.name + ' and ' + (d.revokedSubKeys || 0) + ' sub-key(s).') : ('Error: ' + (d.error || r.status));
+                  await loadAccountTeams();
+                };
+                btnWrap.appendChild(revBtn);
+                head.appendChild(title);
+                head.appendChild(btnWrap);
+                wrap.appendChild(head);
+
+                const subList = Array.isArray(team.subKeys) ? team.subKeys : [];
+                if (subList.length > 0) {
+                  const tbl = document.createElement('table');
+                  tbl.style.width = '100%';
+                  tbl.style.borderCollapse = 'collapse';
+                  tbl.style.fontSize = '12px';
+                  tbl.style.marginTop = '8px';
+                  for (const sk of subList) {
+                    const tr = document.createElement('tr');
+                    tr.style.borderTop = '1px solid var(--border)';
+                    for (const txt of [sk.label, sk.roleTag, sk.keyPrefix, String(sk.requestCount || 0) + ' reqs']) {
+                      const td = document.createElement('td');
+                      td.style.padding = '5px 6px';
+                      td.textContent = txt;
+                      tr.appendChild(td);
+                    }
+                    const actTd = document.createElement('td');
+                    actTd.style.padding = '5px 6px';
+                    actTd.style.textAlign = 'right';
+                    const delSk = document.createElement('button');
+                    delSk.type = 'button';
+                    delSk.className = 'button-secondary';
+                    delSk.style.fontSize = '11px';
+                    delSk.textContent = 'Revoke';
+                    delSk.onclick = async () => {
+                      if (!confirm('Revoke scoped key "' + sk.label + '"?')) return;
+                      const r = await fetch('/api/account/teams/' + encodeURIComponent(team.id) + '/sub-keys/' + encodeURIComponent(sk.id), { method: 'DELETE' });
+                      const d = await r.json().catch(() => ({}));
+                      if (msgEl) msgEl.textContent = r.ok ? ('Revoked "' + sk.label + '" and synced lease.') : ('Error: ' + (d.error || r.status));
+                      await loadAccountTeams();
+                    };
+                    actTd.appendChild(delSk);
+                    tr.appendChild(actTd);
+                    tbl.appendChild(tr);
+                  }
+                  wrap.appendChild(tbl);
+                }
+
+                const mintRow = document.createElement('div');
+                mintRow.style.display = 'flex';
+                mintRow.style.gap = '6px';
+                mintRow.style.marginTop = '8px';
+                mintRow.style.flexWrap = 'wrap';
+                const labelIn = document.createElement('input');
+                labelIn.type = 'text';
+                labelIn.maxLength = 64;
+                labelIn.placeholder = 'Employee, machine, or agent label';
+                labelIn.style.flex = '1';
+                labelIn.style.minWidth = '180px';
+                const roleSel = document.createElement('select');
+                for (const rv of ['employee', 'agent', 'machine', 'service']) {
+                  const opt = document.createElement('option');
+                  opt.value = rv;
+                  opt.textContent = rv;
+                  if (data.tier === 'pro' && rv === 'agent') opt.selected = true;
+                  roleSel.appendChild(opt);
+                }
+                const mintBtn = document.createElement('button');
+                mintBtn.type = 'button';
+                mintBtn.textContent = 'Mint Sub-Key';
+                mintBtn.onclick = async () => {
+                  const lbl = labelIn.value.trim();
+                  if (lbl.length < 2) { if (msgEl) msgEl.textContent = 'Enter a label (2-64 chars).'; return; }
+                  mintBtn.disabled = true;
+                  try {
+                    const r = await fetch('/api/account/teams/' + encodeURIComponent(team.id) + '/sub-keys', {
+                      method: 'POST',
+                      headers: { 'content-type': 'application/json' },
+                      body: JSON.stringify({ label: lbl, roleTag: roleSel.value })
+                    });
+                    const d = await r.json().catch(() => ({}));
+                    if (!r.ok) { if (msgEl) msgEl.textContent = 'Error: ' + (d.error || r.status); return; }
+                    labelIn.value = '';
+                    revealAcctTeamKey('Scoped sub-key for "' + lbl + '" (' + team.name + ') — shown once:', d.apiKey || '');
+                    if (msgEl) msgEl.textContent = 'Minted "' + lbl + '" and refreshed ML-DSA-65 lease.';
+                    await loadAccountTeams();
+                  } finally {
+                    mintBtn.disabled = false;
+                  }
+                };
+                mintRow.appendChild(labelIn);
+                mintRow.appendChild(roleSel);
+                mintRow.appendChild(mintBtn);
+                wrap.appendChild(mintRow);
+                listEl.appendChild(wrap);
+              }
+            } catch (err) {
+              if (msgEl) msgEl.textContent = 'Teams unavailable: ' + (err && err.message ? err.message : String(err));
+            }
+          };
+
+          window.createLocalAccountTeam = async function createLocalAccountTeam() {
+            const nameEl = document.getElementById('acctNewTeamName');
+            const descEl = document.getElementById('acctNewTeamDesc');
+            const msgEl = document.getElementById('acctTeamsMsg');
+            const name = nameEl ? nameEl.value.trim() : '';
+            const description = descEl ? descEl.value.trim() : '';
+            if (name.length < 2) { if (msgEl) msgEl.textContent = 'Enter a team or org name (2-64 chars).'; return; }
+            try {
+              const r = await fetch('/api/account/teams', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ name, ...(description ? { description } : {}) })
+              });
+              const d = await r.json().catch(() => ({}));
+              if (!r.ok) { if (msgEl) msgEl.textContent = 'Error: ' + (d.error || r.status); return; }
+              if (nameEl) nameEl.value = '';
+              if (descEl) descEl.value = '';
+              revealAcctTeamKey('Created team "' + name + '" — parent key (shown once):', d.teamApiKey || '');
+              if (msgEl) msgEl.textContent = 'Created team and refreshed ML-DSA-65 lease.';
+              await loadAccountTeams();
+            } catch (err) {
+              if (msgEl) msgEl.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+            }
+          };
+
           if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', function() { loadAccountStatus(); loadPqcCustodySummary(); });
+            document.addEventListener('DOMContentLoaded', function() { loadAccountStatus().then(loadAccountTeams); loadPqcCustodySummary(); });
           } else {
-            loadAccountStatus();
+            loadAccountStatus().then(loadAccountTeams);
             loadPqcCustodySummary();
           }
         })();

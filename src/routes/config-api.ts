@@ -66,6 +66,7 @@ import {
   readReceiptPayload,
   exportTrajectories,
   analyzeTrajectories,
+  analyzeTeamTrajectories,
   clearTrajectories,
   findPermanentModelErrors,
   getTrajectoryDecryptionFailureCount,
@@ -85,6 +86,7 @@ import { costBandFor, providerCoverageGaps } from '../fallback-topology';
 import {
   bridgeKeyHash,
   computeAppMachineHash,
+  createAccountTeam,
   deriveMachineBridgeAccessKey,
   ensureDevicePqcIdentity,
   evaluateAccountLeaseStatus,
@@ -92,14 +94,20 @@ import {
   getAccountInferenceKeyStatus,
   getHardwareMachineIdHash,
   listAccountDevices,
+  listAccountTeams,
+  mintAccountTeamSubKey,
   pairWithControlPlane,
   refreshLeaseFromControlPlane,
   renameAccountDevice,
   revokeAccountDevice,
   revokeAccountInferenceKey,
+  revokeAccountTeam,
+  revokeAccountTeamSubKey,
   rotateMachineBridgeAccessKey,
   setPrimaryAccountDevice,
-  unpairLocalAccount
+  unpairLocalAccount,
+  updateAccountTeam,
+  updateAccountTeamSubKey
 } from '../pqc-entitlement';
 import {
   clearBridgeTunnelToken,
@@ -1991,9 +1999,15 @@ app.get('/api/trajectories', (req: Request, res: Response) => {
       limit: req.query.limit ? Number(req.query.limit) : undefined,
       route: typeof req.query.route === 'string' ? req.query.route : undefined,
       outcome: req.query.outcome === 'success' || req.query.outcome === 'failure' ? req.query.outcome : undefined,
-      since: typeof req.query.since === 'string' ? req.query.since : undefined
+      since: typeof req.query.since === 'string' ? req.query.since : undefined,
+      team: typeof req.query.team === 'string' && req.query.team.trim() ? req.query.team.trim() : undefined,
+      member: typeof req.query.member === 'string' && req.query.member.trim() ? req.query.member.trim() : undefined
     })
   });
+});
+
+app.get('/api/trajectories/teams', (_req: Request, res: Response) => {
+  return res.json(analyzeTeamTrajectories());
 });
 
 app.get('/api/trajectories/health', (_req: Request, res: Response) => {
@@ -2925,6 +2939,127 @@ app.put('/api/account/primary', async (req: Request, res: Response) => {
     const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
     res.status(code).json({
       error: String(err?.message || 'failed to set primary machine'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Team / Organization Pseudo-Persona & Scoped Sub-Keys (loopback-only)
+// ---------------------------------------------------------------------------
+
+app.get('/api/account/teams', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await listAccountTeams();
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to list teams'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.post('/api/account/teams', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const result = await createAccountTeam({
+      name: String(body.name || ''),
+      ...(typeof body.description === 'string' ? { description: body.description } : {}),
+      ...(typeof body.primaryDeviceId === 'string' ? { primaryDeviceId: body.primaryDeviceId } : {})
+    });
+    res.status(201).json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to create team'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.patch('/api/account/teams/:teamId', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const result = await updateAccountTeam(String(req.params.teamId || ''), body);
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to update team'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.delete('/api/account/teams/:teamId', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await revokeAccountTeam(String(req.params.teamId || ''));
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to revoke team'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.post('/api/account/teams/:teamId/sub-keys', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const result = await mintAccountTeamSubKey(String(req.params.teamId || ''), {
+      label: String(body.label || ''),
+      ...(typeof body.roleTag === 'string' ? { roleTag: body.roleTag } : {}),
+      ...(typeof body.expiresAt === 'string' ? { expiresAt: body.expiresAt } : {})
+    });
+    res.status(201).json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to mint team sub-key'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.patch('/api/account/teams/:teamId/sub-keys/:keyId', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const result = await updateAccountTeamSubKey(
+      String(req.params.teamId || ''),
+      String(req.params.keyId || ''),
+      body
+    );
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to update team sub-key'),
+      ...(err?.code ? { code: String(err.code) } : {})
+    });
+  }
+});
+
+app.delete('/api/account/teams/:teamId/sub-keys/:keyId', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await revokeAccountTeamSubKey(
+      String(req.params.teamId || ''),
+      String(req.params.keyId || '')
+    );
+    res.json(result);
+  } catch (err: any) {
+    const code = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 400;
+    res.status(code).json({
+      error: String(err?.message || 'failed to revoke team sub-key'),
       ...(err?.code ? { code: String(err.code) } : {})
     });
   }

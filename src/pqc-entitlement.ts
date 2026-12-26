@@ -55,6 +55,22 @@ export interface LeaseEntitlements {
   maxDevices: number;
   maxBlobs: number;
   maxBlobBytes: number;
+  maxTeams?: number;
+  maxSubKeysPerTeam?: number;
+}
+
+export interface ScopedInferenceKeyEntry {
+  scope: 'team' | 'subkey';
+  keyHash: string;
+  keyPrefix: string;
+  teamId: string;
+  teamName: string;
+  teamSlug: string;
+  parentKeyPrefix: string;
+  keyId?: string;
+  label?: string;
+  roleTag?: string;
+  expiresAt?: string;
 }
 
 export interface AppEntitlementLease {
@@ -71,6 +87,7 @@ export interface AppEntitlementLease {
   machineIdHash?: string;
   appMachineHash?: string;
   accountInferenceKeyHash?: string;
+  scopedInferenceKeys?: ScopedInferenceKeyEntry[];
   tier: string;
   tierExpiresAt: string | null;
   entitlements: LeaseEntitlements;
@@ -138,6 +155,7 @@ export interface AccountLeaseStatus {
   machineIdHash: string;
   appMachineHash: string | null;
   accountInferenceKeyHash: string | null;
+  scopedInferenceKeys: ScopedInferenceKeyEntry[];
   pqcBindingHash: string | null;
   email: string | null;
   provider: string | null;
@@ -808,6 +826,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
       machineIdHash,
       appMachineHash,
       accountInferenceKeyHash: null,
+      scopedInferenceKeys: [],
       pqcBindingHash: null,
       email: null,
       provider: null,
@@ -837,6 +856,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
       machineIdHash,
       appMachineHash: null,
       accountInferenceKeyHash: null,
+      scopedInferenceKeys: [],
       pqcBindingHash: persisted.lease?.pqcBindingHash || null,
       email: persisted.email || null,
       provider: persisted.provider || null,
@@ -869,6 +889,31 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
   const remoteBridgeEntitled = verified.valid && Boolean(persisted.lease?.entitlements?.remoteBridge);
   const rawAccountKeyHash = verified.valid ? String(persisted.lease?.accountInferenceKeyHash || '').trim().toLowerCase() : '';
   const accountInferenceKeyHash = SHA3_HEX_RE.test(rawAccountKeyHash) ? rawAccountKeyHash : null;
+  const scopedInferenceKeys: ScopedInferenceKeyEntry[] = verified.valid && Array.isArray(persisted.lease?.scopedInferenceKeys)
+    ? persisted.lease.scopedInferenceKeys
+        .filter((k): k is ScopedInferenceKeyEntry => (
+          Boolean(k)
+          && typeof k === 'object'
+          && (k.scope === 'team' || k.scope === 'subkey')
+          && typeof k.keyHash === 'string'
+          && SHA3_HEX_RE.test(k.keyHash.trim().toLowerCase())
+          && typeof k.teamId === 'string'
+          && Boolean(k.teamId.trim())
+        ))
+        .map((k) => ({
+          scope: k.scope,
+          keyHash: k.keyHash.trim().toLowerCase(),
+          keyPrefix: String(k.keyPrefix || '').slice(0, 32),
+          teamId: k.teamId.trim().slice(0, 64),
+          teamName: String(k.teamName || '').slice(0, 64),
+          teamSlug: String(k.teamSlug || '').slice(0, 48),
+          parentKeyPrefix: String(k.parentKeyPrefix || '').slice(0, 32),
+          ...(k.keyId ? { keyId: String(k.keyId).slice(0, 64) } : {}),
+          ...(k.label ? { label: String(k.label).slice(0, 64) } : {}),
+          ...(k.roleTag ? { roleTag: String(k.roleTag).slice(0, 24) } : {}),
+          ...(k.expiresAt ? { expiresAt: String(k.expiresAt).slice(0, 40) } : {})
+        }))
+    : [];
   return {
     paired: true,
     valid: verified.valid,
@@ -880,6 +925,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
     machineIdHash,
     appMachineHash,
     accountInferenceKeyHash,
+    scopedInferenceKeys,
     pqcBindingHash: persisted.lease?.pqcBindingHash || null,
     email: persisted.email,
     provider: persisted.provider,
@@ -1415,4 +1461,255 @@ export async function setPrimaryAccountDevice(
     label: typeof body.label === 'string' ? body.label : null,
     tunnelHostname: typeof body.tunnelHostname === 'string' ? body.tunnelHostname : null
   };
+}
+
+// ---------------------------------------------------------------------------
+// Team / Organization Pseudo-Persona & Scoped Sub-Keys Control-Plane Client
+// ---------------------------------------------------------------------------
+
+const SAFE_TEAM_RESOURCE_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
+let lastUnknownKeyRefreshAt = 0;
+let inflightUnknownKeyRefresh: Promise<boolean> | null = null;
+
+/**
+ * Throttled on-demand ML-DSA-65 lease refresh when a newly minted `lrk_tm_`
+ * or `lrk_sk_` key arrives before the periodic lease renewal has run.
+ * Cooldown (15s) prevents upstream amplification on brute-force probes.
+ */
+export async function maybeRefreshLeaseForUnknownScopedKey(
+  options: { fetchImpl?: typeof fetch; cooldownMs?: number } = {}
+): Promise<boolean> {
+  const cooldownMs = options.cooldownMs ?? 15_000;
+  const now = Date.now();
+  if (inflightUnknownKeyRefresh) return inflightUnknownKeyRefresh;
+  if (now - lastUnknownKeyRefreshAt < cooldownMs) return false;
+  lastUnknownKeyRefreshAt = now;
+  inflightUnknownKeyRefresh = (async () => {
+    try {
+      const status = await refreshLeaseFromControlPlane({ fetchImpl: options.fetchImpl });
+      return status.valid;
+    } catch {
+      return false;
+    } finally {
+      inflightUnknownKeyRefresh = null;
+    }
+  })();
+  return inflightUnknownKeyRefresh;
+}
+
+/** Test-only reset for the on-demand lease refresh cooldown. */
+export function resetUnknownScopedKeyRefreshCooldown(): void {
+  lastUnknownKeyRefreshAt = 0;
+  inflightUnknownKeyRefresh = null;
+}
+
+async function tryRefreshLeaseAfterTeamMutation(fetchImpl?: typeof fetch): Promise<{
+  leaseRefreshed: boolean;
+  leaseRefreshError?: string;
+  leaseStatus?: AccountLeaseStatus;
+}> {
+  try {
+    const leaseStatus = await refreshLeaseFromControlPlane({ fetchImpl });
+    return { leaseRefreshed: true, leaseStatus };
+  } catch (err: any) {
+    return { leaseRefreshed: false, leaseRefreshError: String(err?.message || 'lease refresh failed') };
+  }
+}
+
+export async function listAccountTeams(
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<Record<string, any>> {
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/teams`,
+    { method: 'GET', headers: { authorization: `Bearer ${bearerSecret}` } },
+    { fetchImpl: options.fetchImpl }
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to list teams (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  return body;
+}
+
+export async function createAccountTeam(
+  input: { name: string; description?: string; primaryDeviceId?: string },
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<Record<string, any>> {
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/teams`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bearerSecret}` },
+      body: JSON.stringify(input || {})
+    },
+    { fetchImpl: options.fetchImpl, retryOn5xx: false }
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to create team (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  const sync = await tryRefreshLeaseAfterTeamMutation(options.fetchImpl);
+  return { ...body, ...sync };
+}
+
+export async function updateAccountTeam(
+  teamId: string,
+  patch: { name?: string; description?: string | null; primaryDeviceId?: string | null; rotateParentKey?: boolean; revokeSubKeys?: boolean },
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<Record<string, any>> {
+  const cleanTeamId = String(teamId || '').trim();
+  if (!SAFE_TEAM_RESOURCE_ID_RE.test(cleanTeamId)) {
+    const err = new Error('invalid teamId') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/teams/${encodeURIComponent(cleanTeamId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bearerSecret}` },
+      body: JSON.stringify(patch || {})
+    },
+    { fetchImpl: options.fetchImpl, retryOn5xx: false }
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to update team (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  const sync = await tryRefreshLeaseAfterTeamMutation(options.fetchImpl);
+  return { ...body, ...sync };
+}
+
+export async function revokeAccountTeam(
+  teamId: string,
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<Record<string, any>> {
+  const cleanTeamId = String(teamId || '').trim();
+  if (!SAFE_TEAM_RESOURCE_ID_RE.test(cleanTeamId)) {
+    const err = new Error('invalid teamId') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/teams/${encodeURIComponent(cleanTeamId)}`,
+    { method: 'DELETE', headers: { authorization: `Bearer ${bearerSecret}` } },
+    { fetchImpl: options.fetchImpl }
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to revoke team (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  const sync = await tryRefreshLeaseAfterTeamMutation(options.fetchImpl);
+  return { ...body, ...sync };
+}
+
+export async function mintAccountTeamSubKey(
+  teamId: string,
+  input: { label: string; roleTag?: string; expiresAt?: string },
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<Record<string, any>> {
+  const cleanTeamId = String(teamId || '').trim();
+  if (!SAFE_TEAM_RESOURCE_ID_RE.test(cleanTeamId)) {
+    const err = new Error('invalid teamId') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/teams/${encodeURIComponent(cleanTeamId)}/sub-keys`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bearerSecret}` },
+      body: JSON.stringify(input || {})
+    },
+    { fetchImpl: options.fetchImpl, retryOn5xx: false }
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to mint scoped sub-key (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  const sync = await tryRefreshLeaseAfterTeamMutation(options.fetchImpl);
+  return { ...body, ...sync };
+}
+
+export async function updateAccountTeamSubKey(
+  teamId: string,
+  keyId: string,
+  patch: { label?: string; roleTag?: string; expiresAt?: string | null; rotateKey?: boolean },
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<Record<string, any>> {
+  const cleanTeamId = String(teamId || '').trim();
+  const cleanKeyId = String(keyId || '').trim();
+  if (!SAFE_TEAM_RESOURCE_ID_RE.test(cleanTeamId) || !SAFE_TEAM_RESOURCE_ID_RE.test(cleanKeyId)) {
+    const err = new Error('invalid teamId or keyId') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/teams/${encodeURIComponent(cleanTeamId)}/sub-keys/${encodeURIComponent(cleanKeyId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${bearerSecret}` },
+      body: JSON.stringify(patch || {})
+    },
+    { fetchImpl: options.fetchImpl, retryOn5xx: false }
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to update scoped sub-key (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  const sync = await tryRefreshLeaseAfterTeamMutation(options.fetchImpl);
+  return { ...body, ...sync };
+}
+
+export async function revokeAccountTeamSubKey(
+  teamId: string,
+  keyId: string,
+  options: { fetchImpl?: typeof fetch } = {}
+): Promise<Record<string, any>> {
+  const cleanTeamId = String(teamId || '').trim();
+  const cleanKeyId = String(keyId || '').trim();
+  if (!SAFE_TEAM_RESOURCE_ID_RE.test(cleanTeamId) || !SAFE_TEAM_RESOURCE_ID_RE.test(cleanKeyId)) {
+    const err = new Error('invalid teamId or keyId') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  const { baseUrl, bearerSecret } = unwrapAccountBearer();
+  const res = await controlPlaneFetch(
+    `${baseUrl}/api/v1/teams/${encodeURIComponent(cleanTeamId)}/sub-keys/${encodeURIComponent(cleanKeyId)}`,
+    { method: 'DELETE', headers: { authorization: `Bearer ${bearerSecret}` } },
+    { fetchImpl: options.fetchImpl }
+  );
+  const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+  if (!res.ok) {
+    const err = new Error(String(body.error || `failed to revoke scoped sub-key (HTTP ${res.status})`)) as Error & { status?: number; code?: string };
+    err.status = res.status;
+    if (body.code) err.code = String(body.code);
+    throw err;
+  }
+  const sync = await tryRefreshLeaseAfterTeamMutation(options.fetchImpl);
+  return { ...body, ...sync };
 }

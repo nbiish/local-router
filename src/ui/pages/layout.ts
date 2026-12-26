@@ -4100,14 +4100,84 @@ export function renderLayout(
           }
         }
 
+        async function loadTeamTrajectoryOverview() {
+          const el = document.getElementById('trajectoryTeamOverview');
+          if (!el) return;
+          try {
+            const res = await fetch('/api/trajectories/teams');
+            if (!res.ok) throw new Error('HTTP ' + res.status);
+            const data = await res.json();
+            const teams = Array.isArray(data.teams) ? data.teams : [];
+
+            const teamSel = document.getElementById('trajectoryTeamFilter');
+            const memSel = document.getElementById('trajectoryMemberFilter');
+            if (teamSel) {
+              const prev = teamSel.value;
+              teamSel.innerHTML = '<option value="">all teams</option>'
+                + teams.map(function(t) {
+                  return '<option value="' + escapeHtml(t.teamSlug || t.teamId) + '">' + escapeHtml(t.teamName) + ' (' + t.requests + ')</option>';
+                }).join('');
+              teamSel.value = prev;
+            }
+            if (memSel) {
+              const prevM = memSel.value;
+              const seenM = new Set();
+              const opts = ['<option value="">all members/agents</option>'];
+              for (const t of teams) {
+                for (const m of (t.members || [])) {
+                  const val = m.subKeyId || m.memberKey;
+                  if (seenM.has(val)) continue;
+                  seenM.add(val);
+                  opts.push('<option value="' + escapeHtml(val) + '">' + escapeHtml(m.label) + ' [' + escapeHtml(t.teamName) + ']</option>');
+                }
+              }
+              memSel.innerHTML = opts.join('');
+              memSel.value = prevM;
+            }
+
+            if (teams.length === 0) {
+              el.innerHTML = '<div class="muted">No team- or sub-key-attributed trajectories yet. Create a team and mint employee/agent <code>lrk_sk_</code> keys under <a href="/config/account">Account</a>.</div>';
+              return;
+            }
+            el.innerHTML = teams.map(function(t) {
+              const memberRows = (t.members || []).map(function(m) {
+                const top = (m.topModels || []).map(function(x) { return escapeHtml(x.model) + ' (' + x.count + ')'; }).join(', ') || '—';
+                return '<tr>'
+                  + '<td><strong>' + escapeHtml(m.label) + '</strong> <span class="pill catalog" style="font-size:10px;">' + escapeHtml(m.roleTag) + '</span></td>'
+                  + '<td><code>' + escapeHtml(m.keyPrefix || '—') + '</code></td>'
+                  + '<td>' + escapeHtml(String(m.requests)) + ' (' + escapeHtml(String(m.successRate)) + '%)</td>'
+                  + '<td>' + escapeHtml(Number(m.totalTokens || 0).toLocaleString()) + '</td>'
+                  + '<td>$' + escapeHtml(Number(m.costTotal || 0).toFixed(4)) + '</td>'
+                  + '<td style="font-size:11px;">' + top + '</td>'
+                  + '</tr>';
+              }).join('');
+              return '<div style="margin-bottom:12px; padding:10px; border:1px solid var(--border); border-radius:8px; background:var(--surface-soft);">'
+                + '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">'
+                + '<strong>' + escapeHtml(t.teamName) + ' <span class="muted">(' + escapeHtml(t.parentKeyPrefix || t.teamSlug) + ')</span></strong>'
+                + '<span class="muted" style="font-size:12px;">' + escapeHtml(String(t.requests)) + ' reqs · ' + escapeHtml(String(t.successRate)) + '% ok · ' + escapeHtml(Number(t.totalTokens || 0).toLocaleString()) + ' tok · $' + escapeHtml(Number(t.costTotal || 0).toFixed(4)) + '</span>'
+                + '</div>'
+                + '<div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:12px;">'
+                + '<thead><tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Member / Agent</th><th>Key</th><th>Requests</th><th>Tokens</th><th>Cost</th><th>Top Models</th></tr></thead>'
+                + '<tbody>' + memberRows + '</tbody></table></div>'
+                + '</div>';
+            }).join('');
+          } catch (error) {
+            el.innerHTML = '<div class="muted">Failed to load team overview: ' + escapeHtml(error && error.message ? error.message : String(error)) + '</div>';
+          }
+        }
+
         async function loadTrajectoryList() {
           const el = document.getElementById('trajectoryList');
           if (!el) return;
           const routeEl = document.getElementById('trajectoryRouteFilter');
           const outcomeEl = document.getElementById('trajectoryOutcomeFilter');
+          const teamEl = document.getElementById('trajectoryTeamFilter');
+          const memberEl = document.getElementById('trajectoryMemberFilter');
           const params = new URLSearchParams();
           if (routeEl && routeEl.value) params.set('route', routeEl.value);
           if (outcomeEl && outcomeEl.value) params.set('outcome', outcomeEl.value);
+          if (teamEl && teamEl.value) params.set('team', teamEl.value);
+          if (memberEl && memberEl.value) params.set('member', memberEl.value);
           params.set('limit', '50');
           try {
             const res = await fetch('/api/trajectories?' + params.toString());
@@ -4136,12 +4206,16 @@ export function renderLayout(
               const clientLabel = t.clientSource === 'unknown' || (!t.clientSource && t.client === 'unknown')
                 ? 'client unattributed'
                 : escapeHtml(t.client) + (t.clientSource === 'user-agent' ? ' <span class="muted">(ua)</span>' : '');
+              const teamBadge = t.attribution && t.attribution.teamName
+                ? ' <span class="pill catalog" style="font-size:11px;">' + escapeHtml(t.attribution.teamName) + (t.attribution.subKeyLabel ? ' / ' + escapeHtml(t.attribution.subKeyLabel) : '') + '</span>'
+                : '';
               return '<div style="border-bottom:1px solid var(--border); padding:8px 0;">'
                 + '<div style="display:flex; justify-content:space-between; gap:10px; cursor:pointer; align-items:center;" data-traj-id="' + escapeHtml(t.id) + '">'
                 + '<div style="flex:1; min-width:0;">'
                 + '<code style="font-size:11px;">' + escapeHtml(t.timestamp) + '</code> '
                 + '<strong>' + presented + '</strong> '
-                + '<span class="pill catalog" style="font-size:11px;">' + escapeHtml(t.routeKind) + (t.routeId ? ' · ' + escapeHtml(t.routeId) : '') + '</span> '
+                + '<span class="pill catalog" style="font-size:11px;">' + escapeHtml(t.routeKind) + (t.routeId ? ' · ' + escapeHtml(t.routeId) : '') + '</span>'
+                + teamBadge + ' '
                 + '<span class="muted" style="font-size:12px;">→ ' + winner + ' · ' + escapeHtml(stages) + ' · ' + escapeHtml(String(t.durationMs)) + 'ms'
                 + (t.ttftMs != null ? ' (TTFT ' + escapeHtml(String(t.ttftMs)) + 'ms)' : '')
                 + (t.tokensPerSecond != null ? ' · ' + escapeHtml(String(t.tokensPerSecond)) + ' tok/s' : '')
@@ -4202,6 +4276,7 @@ export function renderLayout(
         safeInit('loadAgentProxyConfig', loadAgentProxyConfig);
         safeInit('loadAgentHarnessStatus', loadAgentHarnessStatus);
         safeInit('loadTrajectoryHealth', loadTrajectoryHealth);
+        safeInit('loadTeamTrajectoryOverview', loadTeamTrajectoryOverview);
         safeInit('loadTrajectoryList', loadTrajectoryList);
         safeInit('loadChainRecommendations', loadChainRecommendations);
 

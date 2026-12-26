@@ -211,6 +211,18 @@ export interface TrajectoryReceipt {
   preview: string;
 }
 
+export interface TrajectoryAttribution {
+  scope: 'team' | 'subkey' | 'account' | 'device';
+  teamId?: string;
+  teamName?: string;
+  teamSlug?: string;
+  parentKeyPrefix?: string;
+  subKeyId?: string;
+  subKeyLabel?: string;
+  roleTag?: string;
+  keyPrefix?: string;
+}
+
 export interface TrajectoryRecord {
   schema_version: number;
   id: string;
@@ -221,6 +233,8 @@ export interface TrajectoryRecord {
   clientSource?: TrajectoryClientSource;
   /** Raw User-Agent, kept so a future resolver can improve attribution retroactively. */
   userAgent?: string;
+  /** v4: cryptographically verified team/organization & employee/agent sub-key attribution. */
+  attribution?: TrajectoryAttribution;
   presentedModel: string;
   routeKind: 'direct' | 'fallback' | 'direct+cascade' | 'modality';
   routeId: string | null;
@@ -949,6 +963,10 @@ export interface TrajectoryListOptions {
   route?: string;
   outcome?: 'success' | 'failure';
   since?: string;
+  /** Filter by verified teamId or teamSlug. */
+  team?: string;
+  /** Filter by verified subKeyId or subKeyLabel (case-insensitive substring or exact id). */
+  member?: string;
 }
 
 export interface TrajectorySummary {
@@ -958,6 +976,8 @@ export interface TrajectorySummary {
   client: string;
   /** v2: how the client name was derived; absent on v1 records. */
   clientSource?: TrajectoryClientSource;
+  /** v4: verified team/organization & employee/agent sub-key attribution. */
+  attribution?: TrajectoryAttribution;
   presentedModel: string;
   /** v2: the concrete `provider/model` a chain alias shed to, if it shed. */
   shedTo?: string;
@@ -996,6 +1016,7 @@ export function summarizeTrajectory(record: TrajectoryRecord): TrajectorySummary
     durationMs: record.durationMs,
     client: record.client,
     ...(record.clientSource ? { clientSource: record.clientSource } : {}),
+    ...(record.attribution ? { attribution: record.attribution } : {}),
     presentedModel: record.presentedModel,
     ...(record.shedding ? { shedTo: record.shedding.to } : {}),
     routeKind: record.routeKind,
@@ -1036,8 +1057,263 @@ export function listTrajectorySummaries(options: TrajectoryListOptions = {}): Tr
       records = records.filter((r) => Date.parse(r.timestamp) >= sinceMs);
     }
   }
+  if (options.team) {
+    const q = options.team.trim().toLowerCase();
+    records = records.filter((r) => (
+      r.attribution?.teamId?.toLowerCase() === q
+      || r.attribution?.teamSlug?.toLowerCase() === q
+    ));
+  }
+  if (options.member) {
+    const q = options.member.trim().toLowerCase();
+    records = records.filter((r) => (
+      r.attribution?.subKeyId?.toLowerCase() === q
+      || r.attribution?.subKeyLabel?.toLowerCase() === q
+      || (q === 'team-parent' && r.attribution?.scope === 'team')
+    ));
+  }
   records = records.slice(-limit).reverse();
   return records.map(summarizeTrajectory);
+}
+
+export interface TeamMemberUsageSummary {
+  memberKey: string;
+  scope: 'team' | 'subkey';
+  subKeyId: string | null;
+  label: string;
+  roleTag: string;
+  keyPrefix: string | null;
+  requests: number;
+  succeeded: number;
+  failed: number;
+  successRate: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costTotal: number;
+  avgDurationMs: number;
+  lastActiveAt: string | null;
+  topModels: Array<{ model: string; count: number }>;
+}
+
+export interface TeamUsageOverview {
+  teamId: string;
+  teamName: string;
+  teamSlug: string;
+  parentKeyPrefix: string | null;
+  requests: number;
+  succeeded: number;
+  failed: number;
+  successRate: number;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costTotal: number;
+  avgDurationMs: number;
+  lastActiveAt: string | null;
+  memberCount: number;
+  members: TeamMemberUsageSummary[];
+}
+
+export interface TeamTrajectoriesOverview {
+  totalRecords: number;
+  attributedRecords: number;
+  unattributedRecords: number;
+  teams: TeamUsageOverview[];
+}
+
+/**
+ * Aggregate PQC-decrypted trajectories by verified Team/Organization pseudo-persona
+ * and underneath each team by individual employee / agent / machine sub-key.
+ * Exposes pure usage & reliability rollups (zero prompt/response content).
+ */
+export function analyzeTeamTrajectories(recordsInput?: TrajectoryRecord[]): TeamTrajectoriesOverview {
+  const records = recordsInput ?? loadTrajectories();
+  let attributedRecords = 0;
+  let unattributedRecords = 0;
+
+  type MemberAcc = {
+    memberKey: string;
+    scope: 'team' | 'subkey';
+    subKeyId: string | null;
+    label: string;
+    roleTag: string;
+    keyPrefix: string | null;
+    requests: number;
+    succeeded: number;
+    failed: number;
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens: number;
+    costTotal: number;
+    durationTotalMs: number;
+    lastActiveAt: string | null;
+    modelCounts: Map<string, number>;
+  };
+
+  type TeamAcc = {
+    teamId: string;
+    teamName: string;
+    teamSlug: string;
+    parentKeyPrefix: string | null;
+    requests: number;
+    succeeded: number;
+    failed: number;
+    promptTokens: number;
+    completionTokens: number;
+    cachedTokens: number;
+    costTotal: number;
+    durationTotalMs: number;
+    lastActiveAt: string | null;
+    members: Map<string, MemberAcc>;
+  };
+
+  const teamMap = new Map<string, TeamAcc>();
+
+  for (const r of records) {
+    const attr = r.attribution;
+    if (!attr || !attr.teamId) {
+      unattributedRecords += 1;
+      continue;
+    }
+    attributedRecords += 1;
+    const ok = (r.result?.status ?? 0) >= 200 && (r.result?.status ?? 0) < 300;
+    const promptTok = r.result?.usage?.promptTokens ?? 0;
+    const compTok = r.result?.usage?.completionTokens ?? 0;
+    const cachedTok = r.result?.usage?.cachedTokens ?? 0;
+    const cost = r.result?.cost?.total ?? 0;
+    const dur = Math.max(0, Number(r.durationMs || 0));
+    const ts = r.timestamp || null;
+    const modelLabel = r.result?.answeredBy
+      ? `${r.result.answeredBy.provider}/${r.result.answeredBy.model}`
+      : r.presentedModel;
+
+    let tAcc = teamMap.get(attr.teamId);
+    if (!tAcc) {
+      tAcc = {
+        teamId: attr.teamId,
+        teamName: attr.teamName || attr.teamId,
+        teamSlug: attr.teamSlug || attr.teamId,
+        parentKeyPrefix: attr.parentKeyPrefix || null,
+        requests: 0,
+        succeeded: 0,
+        failed: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        cachedTokens: 0,
+        costTotal: 0,
+        durationTotalMs: 0,
+        lastActiveAt: null,
+        members: new Map()
+      };
+      teamMap.set(attr.teamId, tAcc);
+    }
+    tAcc.requests += 1;
+    if (ok) tAcc.succeeded += 1;
+    else tAcc.failed += 1;
+    tAcc.promptTokens += promptTok;
+    tAcc.completionTokens += compTok;
+    tAcc.cachedTokens += cachedTok;
+    tAcc.costTotal += cost;
+    tAcc.durationTotalMs += dur;
+    if (ts && (!tAcc.lastActiveAt || ts > tAcc.lastActiveAt)) tAcc.lastActiveAt = ts;
+
+    const isSub = attr.scope === 'subkey' && Boolean(attr.subKeyId || attr.subKeyLabel);
+    const memberKey = isSub ? (attr.subKeyId || `label:${attr.subKeyLabel}`) : 'team-parent';
+    let mAcc = tAcc.members.get(memberKey);
+    if (!mAcc) {
+      mAcc = {
+        memberKey,
+        scope: isSub ? 'subkey' : 'team',
+        subKeyId: isSub ? (attr.subKeyId || null) : null,
+        label: isSub ? (attr.subKeyLabel || attr.subKeyId || 'member') : `${tAcc.teamName} (Parent Key)`,
+        roleTag: isSub ? (attr.roleTag || 'employee') : 'team-parent',
+        keyPrefix: attr.keyPrefix || attr.parentKeyPrefix || null,
+        requests: 0,
+        succeeded: 0,
+        failed: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        cachedTokens: 0,
+        costTotal: 0,
+        durationTotalMs: 0,
+        lastActiveAt: null,
+        modelCounts: new Map()
+      };
+      tAcc.members.set(memberKey, mAcc);
+    }
+    mAcc.requests += 1;
+    if (ok) mAcc.succeeded += 1;
+    else mAcc.failed += 1;
+    mAcc.promptTokens += promptTok;
+    mAcc.completionTokens += compTok;
+    mAcc.cachedTokens += cachedTok;
+    mAcc.costTotal += cost;
+    mAcc.durationTotalMs += dur;
+    if (ts && (!mAcc.lastActiveAt || ts > mAcc.lastActiveAt)) mAcc.lastActiveAt = ts;
+    if (modelLabel) {
+      mAcc.modelCounts.set(modelLabel, (mAcc.modelCounts.get(modelLabel) || 0) + 1);
+    }
+  }
+
+  const teams: TeamUsageOverview[] = Array.from(teamMap.values())
+    .map((t) => {
+      const members: TeamMemberUsageSummary[] = Array.from(t.members.values())
+        .map((m) => ({
+          memberKey: m.memberKey,
+          scope: m.scope,
+          subKeyId: m.subKeyId,
+          label: m.label,
+          roleTag: m.roleTag,
+          keyPrefix: m.keyPrefix,
+          requests: m.requests,
+          succeeded: m.succeeded,
+          failed: m.failed,
+          successRate: m.requests > 0 ? Math.round((m.succeeded / m.requests) * 1000) / 10 : 0,
+          promptTokens: m.promptTokens,
+          completionTokens: m.completionTokens,
+          cachedTokens: m.cachedTokens,
+          totalTokens: m.promptTokens + m.completionTokens,
+          costTotal: Math.round(m.costTotal * 1e6) / 1e6,
+          avgDurationMs: m.requests > 0 ? Math.round(m.durationTotalMs / m.requests) : 0,
+          lastActiveAt: m.lastActiveAt,
+          topModels: Array.from(m.modelCounts.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([model, count]) => ({ model, count }))
+        }))
+        .sort((a, b) => b.requests - a.requests || a.label.localeCompare(b.label));
+
+      return {
+        teamId: t.teamId,
+        teamName: t.teamName,
+        teamSlug: t.teamSlug,
+        parentKeyPrefix: t.parentKeyPrefix,
+        requests: t.requests,
+        succeeded: t.succeeded,
+        failed: t.failed,
+        successRate: t.requests > 0 ? Math.round((t.succeeded / t.requests) * 1000) / 10 : 0,
+        promptTokens: t.promptTokens,
+        completionTokens: t.completionTokens,
+        cachedTokens: t.cachedTokens,
+        totalTokens: t.promptTokens + t.completionTokens,
+        costTotal: Math.round(t.costTotal * 1e6) / 1e6,
+        avgDurationMs: t.requests > 0 ? Math.round(t.durationTotalMs / t.requests) : 0,
+        lastActiveAt: t.lastActiveAt,
+        memberCount: members.length,
+        members
+      };
+    })
+    .sort((a, b) => b.requests - a.requests || a.teamName.localeCompare(b.teamName));
+
+  return {
+    totalRecords: records.length,
+    attributedRecords,
+    unattributedRecords,
+    teams
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1657,6 +1933,8 @@ export class TrajectoryTracker {
       clientSource?: TrajectoryClientSource;
       /** v2: raw User-Agent for retroactive attribution. */
       userAgent?: string;
+      /** v4: verified team/organization & employee/agent sub-key attribution. */
+      attribution?: TrajectoryAttribution;
       presentedModel: string;
       routeKind: TrajectoryRecord['routeKind'];
       routeId?: string | null;
@@ -1734,6 +2012,7 @@ export class TrajectoryTracker {
       client: this.meta.client,
       clientSource: this.meta.clientSource ?? 'header',
       ...(this.meta.userAgent ? { userAgent: this.meta.userAgent } : {}),
+      ...(this.meta.attribution ? { attribution: this.meta.attribution } : {}),
       presentedModel: this.meta.presentedModel,
       routeKind: this.meta.routeKind,
       routeId: this.meta.routeId ?? this.chain?.routeId ?? null,
@@ -1793,6 +2072,7 @@ export interface ModalityTrajectoryInput {
   client: string;
   clientSource?: TrajectoryClientSource;
   userAgent?: string;
+  attribution?: TrajectoryAttribution;
   status: number;
   durationMs: number;
   bytesOut?: number;
@@ -1819,6 +2099,7 @@ export function recordModalityTrajectory(input: ModalityTrajectoryInput): Trajec
     client: input.client || 'unknown',
     clientSource: input.clientSource ?? 'unknown',
     ...(input.userAgent ? { userAgent: input.userAgent } : {}),
+    ...(input.attribution ? { attribution: input.attribution } : {}),
     presentedModel: input.presentedModel || input.endpointPath,
     routeKind: 'modality',
     routeId: input.routeId ?? null,

@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Native cross-platform desktop application with in-situ self-healing cross-model context translation (developer->system, foreign reasoning stripping, bidirectional tool_call_id restoration, schema-400 auto-heal, bounded pre-commit empty-stream guard), full Dec 2026 modality parity (Audio TTS/STT, RAG Rerank, Image/Video/Audio/Rerank fallback chains, fail-closed local-router/private-tee enclave/ZDR routing, encrypted v4 modality trajectories), 10-pillar modality showcase engine, built-in zero-dependency FIPS 203 PQC secrets vault, OFSL 1.0.0 tribal sovereignty licensing, and 24 built-in model providers."
+          releaseBody: "Native cross-platform desktop application featuring Pro & Business Team/Organization pseudo-persona parent keys (lrk_tm_) and individually revocable employee/agent/machine scoped sub-keys (lrk_sk_) verified offline via ML-DSA-65 signed leases with encrypted v4 Team & Member Trace Overview, self-healing cross-model context translation (developer->system, foreign reasoning stripping, bidirectional tool_call_id restoration, schema-400 auto-heal, bounded pre-commit empty-stream guard), full Dec 2026 modality parity (Audio TTS/STT, RAG Rerank, modality fallback chains, fail-closed local-router/private-tee enclave/ZDR routing), built-in zero-dependency FIPS 203 PQC secrets vault, OFSL 1.0.0 tribal sovereignty licensing, and 24 built-in model providers."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true

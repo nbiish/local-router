@@ -44,14 +44,32 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import { bridgeKeyFingerprint, bridgeKeyHash, evaluateAccountLeaseStatus } from './pqc-entitlement';
+import {
+  bridgeKeyFingerprint,
+  bridgeKeyHash,
+  evaluateAccountLeaseStatus,
+  maybeRefreshLeaseForUnknownScopedKey,
+  type ScopedInferenceKeyEntry
+} from './pqc-entitlement';
 
 /** env var / vault name that carries the inbound access key at runtime. */
 export const ACCESS_KEY_ENV_VAR = 'LOCAL_ROUTER_ACCESS_KEY';
 
+export interface VerifiedKeyAttribution {
+  scope: 'team' | 'subkey' | 'account' | 'device';
+  teamId?: string;
+  teamName?: string;
+  teamSlug?: string;
+  parentKeyPrefix?: string;
+  subKeyId?: string;
+  subKeyLabel?: string;
+  roleTag?: string;
+  keyPrefix?: string;
+}
+
 export type InboundVerdict =
-  | { allow: true }
-  | { allow: false; status: 401 | 403 | 503; body: string };
+  | { allow: true; attribution?: VerifiedKeyAttribution }
+  | { allow: false; status: 401 | 403 | 503; body: string; maybeUnknownScopedKey?: boolean };
 
 /** Fixed rejection bodies — never echo the presented credential. */
 const BODY_INVALID_KEY = 'invalid or missing access key';
@@ -212,19 +230,89 @@ function presentedAccessKey(req: Request): string[] {
   return candidates;
 }
 
+function matchScopedKeyFromLease(
+  candidate: string,
+  scopedKeys: readonly ScopedInferenceKeyEntry[],
+  now: Date = new Date()
+): { matched: true; expired: boolean; entry: ScopedInferenceKeyEntry } | null {
+  if (!scopedKeys || scopedKeys.length === 0) return null;
+  const candidateHash = bridgeKeyHash(candidate);
+  if (!candidateHash) return null;
+  for (const entry of scopedKeys) {
+    if (timingSafeKeyMatch(candidateHash, entry.keyHash)) {
+      let expired = false;
+      if (entry.expiresAt) {
+        const expMs = Date.parse(entry.expiresAt);
+        if (Number.isFinite(expMs) && expMs <= now.getTime()) expired = true;
+      }
+      return { matched: true, expired, entry };
+    }
+  }
+  return null;
+}
+
+function toVerifiedAttribution(entry: ScopedInferenceKeyEntry): VerifiedKeyAttribution {
+  return {
+    scope: entry.scope,
+    teamId: entry.teamId,
+    teamName: entry.teamName,
+    teamSlug: entry.teamSlug,
+    parentKeyPrefix: entry.parentKeyPrefix,
+    keyPrefix: entry.keyPrefix,
+    ...(entry.keyId ? { subKeyId: entry.keyId } : {}),
+    ...(entry.label ? { subKeyLabel: entry.label } : {}),
+    ...(entry.roleTag ? { roleTag: entry.roleTag } : {})
+  };
+}
+
 /**
- * Pure gate decision. Loopback always passes. Public requests: unknown paths are
- * 403 before the key is even considered (the admin surface stays closed
- * "regardless of key"); inference paths then require either:
+ * Cryptographically verify a presented `lrk_tm_` / `lrk_sk_` key against this
+ * machine's offline-verified ML-DSA-65 signed account lease. Never trusts
+ * client-supplied `x-lr-*` headers. Works on both loopback (for local multi-agent
+ * Pro tracking) and public tunnel traffic.
+ */
+export function resolvePresentedScopedKeyAttribution(
+  req: Request,
+  now: Date = new Date()
+): VerifiedKeyAttribution | null {
+  const leaseStatus = evaluateAccountLeaseStatus(now);
+  if (!leaseStatus.valid || leaseStatus.scopedInferenceKeys.length === 0) return null;
+  for (const candidate of presentedAccessKey(req)) {
+    const match = matchScopedKeyFromLease(candidate, leaseStatus.scopedInferenceKeys, now);
+    if (match && !match.expired) {
+      return toVerifiedAttribution(match.entry);
+    }
+  }
+  return null;
+}
+
+/** Read the cryptographically verified key attribution attached by `inboundAccessControl`. */
+export function getRequestKeyAttribution(req: Request): VerifiedKeyAttribution | null {
+  const attached = (req as { lrKeyAttribution?: VerifiedKeyAttribution | null })?.lrKeyAttribution;
+  if (attached) return attached;
+  return resolvePresentedScopedKeyAttribution(req);
+}
+
+/**
+ * Pure gate decision. Loopback always passes (and attaches verified scoped-key
+ * attribution if a local agent presented a valid `lrk_tm_`/`lrk_sk_` key).
+ * Public requests: unknown paths are 403 before the key is even considered;
+ * inference paths then require one of:
  *   - a configured access key (`env` > `pqc-vault` > `machine-pqc`) matched via
  *     timing-safe compare, OR
  *   - the account-level `lrk_` inference key whose SHA3-256 hash
  *     (`accountInferenceKeyHash`) is embedded in this machine's verified
- *     ML-DSA-65 signed account lease (requires valid `remoteBridgeEntitled`).
- * When neither is present, fail closed with 503.
+ *     ML-DSA-65 signed account lease (requires valid `remoteBridgeEntitled`), OR
+ *   - an active, non-expired Team parent key (`lrk_tm_`) or scoped employee/agent
+ *     sub-key (`lrk_sk_`) whose SHA3-256 hash is embedded in the verified
+ *     ML-DSA-65 signed account lease (`scopedInferenceKeys`).
+ * When nothing is configured, fail closed with 503.
  */
-export function evaluateInboundAccess(req: Request): InboundVerdict {
-  if (classifyRequest(req) === 'loopback') return { allow: true };
+export function evaluateInboundAccess(req: Request, now: Date = new Date()): InboundVerdict {
+  if (classifyRequest(req) === 'loopback') {
+    const attr = resolvePresentedScopedKeyAttribution(req, now);
+    return attr ? { allow: true, attribution: attr } : { allow: true };
+  }
   const rawPath = (req as { path?: unknown; url?: unknown }).path
     ?? (req as { url?: unknown }).url
     ?? '';
@@ -232,18 +320,15 @@ export function evaluateInboundAccess(req: Request): InboundVerdict {
     return { allow: false, status: 403, body: BODY_LOCAL_ONLY };
   }
   const configured = getConfiguredAccessKey();
-  const leaseStatus = evaluateAccountLeaseStatus();
+  const leaseStatus = evaluateAccountLeaseStatus(now);
   const trustedAccountKeyHash = leaseStatus.valid ? leaseStatus.accountInferenceKeyHash : null;
-  if (!configured && !trustedAccountKeyHash) {
+  const scopedKeys = leaseStatus.valid ? leaseStatus.scopedInferenceKeys : [];
+  if (!configured && !trustedAccountKeyHash && scopedKeys.length === 0) {
     return { allow: false, status: 503, body: BODY_NOT_CONFIGURED };
   }
-  for (const candidate of presentedAccessKey(req)) {
+  const candidates = presentedAccessKey(req);
+  for (const candidate of candidates) {
     if (configured && timingSafeKeyMatch(candidate, configured)) {
-      // Tier-gated PQC lease enforcement for remote HTTPS bridge traffic:
-      // - If LOCAL_ROUTER_REQUIRE_LEASE=1, a valid ML-DSA-65 lease bound to
-      //   this machine's ML-KEM-768 identity + verified account is mandatory.
-      // - If this machine IS paired, an expired/tampered/mismatched/revoked
-      //   lease fails closed immediately (no silent downgrade).
       if ((leaseStatus.requireLease || leaseStatus.paired) && !leaseStatus.remoteBridgeEntitled) {
         const reason = leaseStatus.reason || (leaseStatus.valid ? 'remote_bridge_not_entitled' : 'lease_invalid');
         return {
@@ -265,8 +350,30 @@ export function evaluateInboundAccess(req: Request): InboundVerdict {
       }
       return { allow: true };
     }
+    const scopedMatch = matchScopedKeyFromLease(candidate, scopedKeys, now);
+    if (scopedMatch) {
+      if (scopedMatch.expired) {
+        return { allow: false, status: 401, body: 'scoped API key has expired' };
+      }
+      if (!leaseStatus.remoteBridgeEntitled) {
+        const reason = leaseStatus.reason || 'remote_bridge_not_entitled';
+        return {
+          allow: false,
+          status: 403,
+          body: `valid PQC-bound account lease required for remote bridge (${reason})`
+        };
+      }
+      return { allow: true, attribution: toVerifiedAttribution(scopedMatch.entry) };
+    }
   }
-  return { allow: false, status: 401, body: BODY_INVALID_KEY };
+  const presentedLooksScoped = leaseStatus.paired
+    && candidates.some((c) => /^lrk_(?:tm|sk)_[0-9a-f]{32,}$/i.test(c));
+  return {
+    allow: false,
+    status: 401,
+    body: BODY_INVALID_KEY,
+    ...(presentedLooksScoped ? { maybeUnknownScopedKey: true } : {})
+  };
 }
 
 function logRejection(req: Request, status: number): void {
@@ -279,7 +386,38 @@ function logRejection(req: Request, status: number): void {
 export const inboundAccessControl: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
   const verdict = evaluateInboundAccess(req);
   if (verdict.allow) {
+    if (verdict.attribution) {
+      (req as { lrKeyAttribution?: VerifiedKeyAttribution }).lrKeyAttribution = verdict.attribution;
+    }
     next();
+    return;
+  }
+  if (verdict.maybeUnknownScopedKey) {
+    void maybeRefreshLeaseForUnknownScopedKey()
+      .then((refreshed) => {
+        if (refreshed) {
+          const retry = evaluateInboundAccess(req);
+          if (retry.allow) {
+            if (retry.attribution) {
+              (req as { lrKeyAttribution?: VerifiedKeyAttribution }).lrKeyAttribution = retry.attribution;
+            }
+            next();
+            return;
+          }
+          logRejection(req, retry.status);
+          res.setHeader('Cache-Control', 'no-store');
+          res.status(retry.status).json({ error: retry.body });
+          return;
+        }
+        logRejection(req, verdict.status);
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(verdict.status).json({ error: verdict.body });
+      })
+      .catch(() => {
+        logRejection(req, verdict.status);
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(verdict.status).json({ error: verdict.body });
+      });
     return;
   }
   logRejection(req, verdict.status);

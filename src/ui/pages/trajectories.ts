@@ -57,8 +57,27 @@ export function renderTrajectoriesPage(params: {
 
       <div class="card">
         <div class="catalog-meta">
+          <h3 style="margin:0;">Team &amp; Member / Agent Overview</h3>
+          <div class="button-row" style="margin:0;">
+            <button type="button" class="button-secondary" onclick="loadTeamTrajectoryOverview()">🔄 Refresh</button>
+          </div>
+        </div>
+        <div id="trajectoryTeamOverview" style="margin-top:10px;">Loading&hellip;</div>
+        <p class="muted" style="margin:12px 0 0;">
+          Requests authenticated with a team parent key (<code>lrk_tm_...</code>) or employee/agent sub-key (<code>lrk_sk_...</code>) are cryptographically verified against your ML-DSA-65 lease and rolled up here by team and individual member or agent tooling name.
+        </p>
+      </div>
+
+      <div class="card">
+        <div class="catalog-meta">
           <h3 style="margin:0;">Recent trajectories</h3>
           <div class="button-row" style="margin:0; gap:6px; align-items:center;">
+            <select id="trajectoryTeamFilter" onchange="loadTrajectoryList()" style="font-size:12px;">
+              <option value="">all teams</option>
+            </select>
+            <select id="trajectoryMemberFilter" onchange="loadTrajectoryList()" style="font-size:12px;">
+              <option value="">all members/agents</option>
+            </select>
             <select id="trajectoryRouteFilter" onchange="loadTrajectoryList()" style="font-size:12px;">
               <option value="">all routes</option>
             </select>

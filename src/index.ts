@@ -142,6 +142,7 @@ import {
 } from './model-metadata';
 import {
   evaluateInboundAccess,
+  getRequestKeyAttribution,
   inboundAccessControl,
   inboundCors,
   inboundUpgradeRejectionResponse,
@@ -10138,11 +10139,13 @@ async function handleEmbeddingRequest(req: Request, res: Response) {
     req.headers
   );
   const embeddingClient = embeddingClientResolution.client;
+  const embeddingAttribution = getRequestKeyAttribution(req);
   const trajectory = new TrajectoryTracker(
     {
       client: embeddingClient,
       clientSource: embeddingClientResolution.clientSource,
       ...(embeddingClientResolution.userAgent ? { userAgent: embeddingClientResolution.userAgent } : {}),
+      ...(embeddingAttribution ? { attribution: embeddingAttribution } : {}),
       presentedModel,
       routeKind: fallbackRoute ? 'fallback' : 'direct',
       routeId: fallbackRoute ? fallbackRoute.id : null
@@ -10366,11 +10369,13 @@ async function handleChatCompletion(req: Request, res: Response, bodyOverrides?:
     // Trajectory capture (2026-11-12, DeepSeek-harness pattern): every request
     // gets a full stage timeline — including models skipped before execution —
     // flushed through the expert-log completion hook so no error path is lost.
+    const keyAttribution = getRequestKeyAttribution(req);
     const trajectory = new TrajectoryTracker(
       {
         client: clientName,
         clientSource: clientResolution.clientSource,
         ...(clientResolution.userAgent ? { userAgent: clientResolution.userAgent } : {}),
+        ...(keyAttribution ? { attribution: keyAttribution } : {}),
         presentedModel: String(model),
         routeKind: fallbackRoute ? 'fallback' : 'direct',
         routeId: fallbackRoute ? fallbackRoute.id : null
@@ -11210,6 +11215,7 @@ async function forwardModalityProxyRequest(
     typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined,
     req.headers
   );
+  const modalityAttribution = getRequestKeyAttribution(req) ?? undefined;
 
   // Check if the caller targeted a purpose-scoped modality fallback route
   // (e.g. `local-router/fallback-image`, `local-router/fallback-audio-tts`, `local-router/fallback-rerank`).
@@ -11236,6 +11242,7 @@ async function forwardModalityProxyRequest(
         client: clientResolution.client,
         clientSource: clientResolution.clientSource,
         userAgent: clientResolution.userAgent,
+        ...(modalityAttribution ? { attribution: modalityAttribution } : {}),
         status: 503,
         durationMs: Date.now() - startedAt,
         errorType: 'fallback_exhaustion',
@@ -11286,6 +11293,7 @@ async function forwardModalityProxyRequest(
           client: clientResolution.client,
           clientSource: clientResolution.clientSource,
           userAgent: clientResolution.userAgent,
+          ...(modalityAttribution ? { attribution: modalityAttribution } : {}),
           status: target.status,
           durationMs: Date.now() - startedAt,
           errorType: 'modality_target_error',
@@ -11410,6 +11418,7 @@ async function forwardModalityProxyRequest(
           client: clientResolution.client,
           clientSource: clientResolution.clientSource,
           userAgent: clientResolution.userAgent,
+          ...(modalityAttribution ? { attribution: modalityAttribution } : {}),
           status: upstreamRes.status,
           durationMs: Date.now() - startedAt,
           bytesOut,
@@ -11450,6 +11459,7 @@ async function forwardModalityProxyRequest(
       client: clientResolution.client,
       clientSource: clientResolution.clientSource,
       userAgent: clientResolution.userAgent,
+      ...(modalityAttribution ? { attribution: modalityAttribution } : {}),
       status: lastStatus,
       durationMs: Date.now() - startedAt,
       errorType: 'fallback_exhaustion',
