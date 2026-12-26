@@ -503,6 +503,19 @@ test('HTTP server enforces team sub-key on public tunnel path and exposes GET /a
     const filtered = await (await fetch(`${baseUrl}/api/trajectories?team=e2e-org&member=sub_e2e_alice`)).json();
     assert.equal(filtered.trajectories.length, 1);
     assert.equal(filtered.trajectories[0].attribution.subKeyLabel, 'Alice E2E');
+
+    // Verify rendered /config/account & /config/trajectories carry Business UX parity + zero-error DOM guards
+    const acctHtml = await (await fetch(`${baseUrl}/config/account`)).text();
+    assert.ok(acctHtml.includes('Copy Setup Kit'), 'account UI must include Copy Setup Kit');
+    assert.ok(acctHtml.includes('Rotate Parent Key'), 'account UI must include Rotate Parent Key');
+    assert.ok(acctHtml.includes('Promise.allSettled'), 'account UI must hydrate cards in parallel');
+    assert.ok(acctHtml.includes('/config/trajectories?team='), 'account UI must deep-link teams to trajectories');
+    assert.ok(acctHtml.includes("if (document.getElementById('providerSelect'))"), 'layout must gate loadProviderConfigs by providerSelect');
+    assert.ok(acctHtml.includes("if (document.getElementById('catalog'))"), 'layout must gate loadCatalog/loadModelSource by catalog');
+
+    const trajHtml = await (await fetch(`${baseUrl}/config/trajectories`)).text();
+    assert.ok(trajHtml.includes('applyTeamTrajectoryFilter'), 'trajectories UI must support clickable team/member overview filtering');
+    assert.ok(trajHtml.includes('/config/account#acctTeamsCard'), 'trajectories UI must link to #acctTeamsCard');
   } finally {
     if (child && child.exitCode === null) {
       child.kill('SIGTERM');

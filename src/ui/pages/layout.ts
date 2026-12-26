@@ -2612,6 +2612,7 @@ export function renderLayout(
         }
 
         async function loadProviderConfigs() {
+          if (!document.getElementById('providerSelect')) return;
           try {
             loadPqcVaultStatus();
             // Fire-and-rerender, never block the page: a cold uv cache can
@@ -3745,6 +3746,7 @@ export function renderLayout(
 
         async function loadCatalog() {
           const catalogEl = document.getElementById('catalog');
+          if (!catalogEl) return;
           const countEl = document.getElementById('catalogCount');
 
           const descEl = document.getElementById('catalogDescription');
@@ -3759,6 +3761,7 @@ export function renderLayout(
         let filterConfigured = true;
 
         async function loadModelSource() {
+          if (!document.getElementById('catalog') && !document.getElementById('filterConfiguredToggle')) return;
           try {
             const res = await fetch('/api/model-source');
             const data = await res.json();
@@ -4100,6 +4103,17 @@ export function renderLayout(
           }
         }
 
+        let trajectoryQueryApplied = false;
+        function applyTeamTrajectoryFilter(teamVal, memberVal) {
+          const teamSel = document.getElementById('trajectoryTeamFilter');
+          const memSel = document.getElementById('trajectoryMemberFilter');
+          if (teamSel && teamVal !== undefined) teamSel.value = teamVal;
+          if (memSel && memberVal !== undefined) memSel.value = memberVal;
+          loadTrajectoryList();
+          const listCard = document.getElementById('trajectoryList');
+          if (listCard && listCard.scrollIntoView) listCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+
         async function loadTeamTrajectoryOverview() {
           const el = document.getElementById('trajectoryTeamOverview');
           if (!el) return;
@@ -4111,16 +4125,26 @@ export function renderLayout(
 
             const teamSel = document.getElementById('trajectoryTeamFilter');
             const memSel = document.getElementById('trajectoryMemberFilter');
+            let urlTeam = '';
+            let urlMember = '';
+            if (!trajectoryQueryApplied) {
+              try {
+                const qp = new URLSearchParams(window.location.search);
+                urlTeam = (qp.get('team') || '').trim();
+                urlMember = (qp.get('member') || '').trim();
+              } catch {}
+              trajectoryQueryApplied = true;
+            }
             if (teamSel) {
-              const prev = teamSel.value;
+              const prev = urlTeam || teamSel.value;
               teamSel.innerHTML = '<option value="">all teams</option>'
                 + teams.map(function(t) {
                   return '<option value="' + escapeHtml(t.teamSlug || t.teamId) + '">' + escapeHtml(t.teamName) + ' (' + t.requests + ')</option>';
                 }).join('');
-              teamSel.value = prev;
+              if (prev) teamSel.value = prev;
             }
             if (memSel) {
-              const prevM = memSel.value;
+              const prevM = urlMember || memSel.value;
               const seenM = new Set();
               const opts = ['<option value="">all members/agents</option>'];
               for (const t of teams) {
@@ -4132,17 +4156,22 @@ export function renderLayout(
                 }
               }
               memSel.innerHTML = opts.join('');
-              memSel.value = prevM;
+              if (prevM) memSel.value = prevM;
+            }
+            if (urlTeam || urlMember) {
+              loadTrajectoryList();
             }
 
             if (teams.length === 0) {
-              el.innerHTML = '<div class="muted">No team- or sub-key-attributed trajectories yet. Create a team and mint employee/agent <code>lrk_sk_</code> keys under <a href="/config/account">Account</a>.</div>';
+              el.innerHTML = '<div class="muted">No team- or sub-key-attributed trajectories yet. Create a team and mint employee/agent <code>lrk_sk_</code> keys under <a href="/config/account#acctTeamsCard">Account &rarr; Teams &amp; Sub-Keys</a>.</div>';
               return;
             }
             el.innerHTML = teams.map(function(t) {
+              const teamVal = t.teamSlug || t.teamId;
               const memberRows = (t.members || []).map(function(m) {
+                const memVal = m.subKeyId || m.memberKey;
                 const top = (m.topModels || []).map(function(x) { return escapeHtml(x.model) + ' (' + x.count + ')'; }).join(', ') || '—';
-                return '<tr>'
+                return '<tr style="cursor:pointer;" data-filter-team="' + escapeHtml(teamVal) + '" data-filter-member="' + escapeHtml(memVal) + '" title="Click to filter recent trajectories by this member">'
                   + '<td><strong>' + escapeHtml(m.label) + '</strong> <span class="pill catalog" style="font-size:10px;">' + escapeHtml(m.roleTag) + '</span></td>'
                   + '<td><code>' + escapeHtml(m.keyPrefix || '—') + '</code></td>'
                   + '<td>' + escapeHtml(String(m.requests)) + ' (' + escapeHtml(String(m.successRate)) + '%)</td>'
@@ -4152,15 +4181,23 @@ export function renderLayout(
                   + '</tr>';
               }).join('');
               return '<div style="margin-bottom:12px; padding:10px; border:1px solid var(--border); border-radius:8px; background:var(--surface-soft);">'
-                + '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px;">'
+                + '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:6px; align-items:center;">'
                 + '<strong>' + escapeHtml(t.teamName) + ' <span class="muted">(' + escapeHtml(t.parentKeyPrefix || t.teamSlug) + ')</span></strong>'
+                + '<div style="display:flex; align-items:center; gap:8px;">'
                 + '<span class="muted" style="font-size:12px;">' + escapeHtml(String(t.requests)) + ' reqs · ' + escapeHtml(String(t.successRate)) + '% ok · ' + escapeHtml(Number(t.totalTokens || 0).toLocaleString()) + ' tok · $' + escapeHtml(Number(t.costTotal || 0).toFixed(4)) + '</span>'
+                + '<button type="button" class="button-secondary" style="font-size:11px; padding:3px 8px;" data-filter-team="' + escapeHtml(teamVal) + '" data-filter-member="">Filter Team</button>'
+                + '</div>'
                 + '</div>'
                 + '<div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:12px;">'
                 + '<thead><tr style="text-align:left; border-bottom:1px solid var(--border);"><th>Member / Agent</th><th>Key</th><th>Requests</th><th>Tokens</th><th>Cost</th><th>Top Models</th></tr></thead>'
                 + '<tbody>' + memberRows + '</tbody></table></div>'
                 + '</div>';
             }).join('');
+            el.querySelectorAll('[data-filter-team]').forEach(function(node) {
+              node.addEventListener('click', function() {
+                applyTeamTrajectoryFilter(node.getAttribute('data-filter-team') || '', node.getAttribute('data-filter-member') || '');
+              });
+            });
           } catch (error) {
             el.innerHTML = '<div class="muted">Failed to load team overview: ' + escapeHtml(error && error.message ? error.message : String(error)) + '</div>';
           }
@@ -4257,28 +4294,40 @@ export function renderLayout(
 
         initializeThemeScale();
         safeInit('hydrateOllamaVersionBadge', hydrateOllamaVersionBadge);
-        safeInit('loadProviderConfigs', loadProviderConfigs);
+        if (document.getElementById('providerSelect')) {
+          safeInit('loadProviderConfigs', loadProviderConfigs);
+        }
         // Routes load first, staging second (2026-08-25 race fix): the query
         // staging handler must never read route state while the first load is
         // airborne — hydrated state is authoritative for the editor.
-        safeInit('loadFallbackRoutes', loadFallbackRoutes).then(function() {
-          // Fallback Routes page only: absorb a model staged from the catalog.
-          return safeInit('stageModelFromQuery', stageModelFromQuery);
-        });
-        safeInit('loadCurationConfigsList', loadCurationConfigsList);
-        try { buildModelDropdown(); } catch (err) { showUiError('buildModelDropdown', err); }
-        safeInit('loadCatalog', loadCatalog);
-        loadSystemPrompt();
-        loadThinkingConfig();
-        loadWaferZdrConfig();
-        loadModelSource();
+        if (document.getElementById('fallbackRouteList') || document.getElementById('fallbackRouteSelect') || document.getElementById('fallbackModels')) {
+          safeInit('loadFallbackRoutes', loadFallbackRoutes).then(function() {
+            // Fallback Routes page only: absorb a model staged from the catalog.
+            return safeInit('stageModelFromQuery', stageModelFromQuery);
+          });
+          try { buildModelDropdown(); } catch (err) { showUiError('buildModelDropdown', err); }
+        }
+        if (document.getElementById('curationConfigSelect')) {
+          safeInit('loadCurationConfigsList', loadCurationConfigsList);
+        }
+        if (document.getElementById('catalog')) {
+          safeInit('loadCatalog', loadCatalog);
+          loadModelSource();
+        }
+        if (document.getElementById('systemPromptToggle')) loadSystemPrompt();
+        if (document.getElementById('thinkingProxyToggle')) loadThinkingConfig();
+        if (document.getElementById('waferZdrToggle')) loadWaferZdrConfig();
         safeInit('updateActiveNavLinks', updateActiveNavLinks);
-        safeInit('loadAgentProxyConfig', loadAgentProxyConfig);
-        safeInit('loadAgentHarnessStatus', loadAgentHarnessStatus);
-        safeInit('loadTrajectoryHealth', loadTrajectoryHealth);
-        safeInit('loadTeamTrajectoryOverview', loadTeamTrajectoryOverview);
-        safeInit('loadTrajectoryList', loadTrajectoryList);
-        safeInit('loadChainRecommendations', loadChainRecommendations);
+        if (document.getElementById('claudeProxyToggle')) {
+          safeInit('loadAgentProxyConfig', loadAgentProxyConfig);
+        }
+        if (document.getElementById('harnessStatusStamp')) {
+          safeInit('loadAgentHarnessStatus', loadAgentHarnessStatus);
+        }
+        if (document.getElementById('trajectoryHealth')) safeInit('loadTrajectoryHealth', loadTrajectoryHealth);
+        if (document.getElementById('trajectoryTeamOverview')) safeInit('loadTeamTrajectoryOverview', loadTeamTrajectoryOverview);
+        if (document.getElementById('trajectoryList')) safeInit('loadTrajectoryList', loadTrajectoryList);
+        if (document.getElementById('chainRecommendations')) safeInit('loadChainRecommendations', loadChainRecommendations);
 
         function bindOAuthProviderButtons(listEl) {
           listEl.querySelectorAll('button[data-copy-code]').forEach((button) => {
