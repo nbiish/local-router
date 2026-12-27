@@ -11,7 +11,8 @@
  * upstream round-trip) and `/api/decisions/probe`.
  */
 
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import type { DecisionService } from './service';
 import { TrajectoryTracker, resolveTrajectoryClient } from '../trajectories';
 

@@ -1,4 +1,5 @@
-import express, { Request, Response, NextFunction } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import dotenv from 'dotenv';
 import { Readable, Transform, Writable } from 'stream';
 import crypto from 'crypto';
@@ -2136,7 +2137,7 @@ async function runFallbackCloudSync(mode: 'auto' | 'push' | 'pull' = 'auto') {
           ? fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID].models
           : [];
         if (prevModels.length > 0) {
-          snapshotFallbackChainBackup(prevModels);
+          snapshotFallbackChainBackup(prevModels, 'pre-cloud-sync backup');
         }
         for (const r of incoming.routes) {
           const parsed = parseFallbackModel(r, { allowShort: true });
@@ -2180,13 +2181,13 @@ function startFallbackCloudSyncLoop(): void {
   if (typeof timer.unref === 'function') timer.unref();
 }
 
-function snapshotFallbackChainBackup(previousModels: string[]): void {
+function snapshotFallbackChainBackup(previousModels: string[], reason = 'system chain emptied'): void {
   try {
     fs.mkdirSync(CURATION_BACKUP_DIR, { recursive: true, mode: 0o700 });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const payload = {
       provider: '__fallback_chain__',
-      reason: 'system chain emptied',
+      reason,
       createdAt: new Date().toISOString(),
       keyCount: previousModels.length,
       keys: [...previousModels]
@@ -2196,7 +2197,11 @@ function snapshotFallbackChainBackup(previousModels: string[]): void {
       `${JSON.stringify(payload, null, 2)}\n`,
       { encoding: 'utf8', mode: 0o600 }
     );
-    console.warn(`[fallback] Empty system chain write detected — previous ${previousModels.length} step(s) backed up to curation-backups/fallback-chain-${stamp}.json`);
+    if (reason === 'system chain emptied') {
+      console.warn(`[fallback] Empty system chain write detected — previous ${previousModels.length} step(s) backed up to curation-backups/fallback-chain-${stamp}.json`);
+    } else {
+      console.log(`[fallback] Backed up ${previousModels.length} step(s) (${reason}) to curation-backups/fallback-chain-${stamp}.json`);
+    }
   } catch (error: any) {
     console.error('[fallback] Failed to snapshot chain backup:', sanitizeDiagnosticText(String(error?.message || error)));
   }
@@ -8531,7 +8536,7 @@ async function peekStreamForErrorFrame(
       }
     });
     const headers = new Headers(response.headers);
-    return new Response(rebuilt, { status: response.status, statusText: response.statusText, headers });
+    return new globalThis.Response(rebuilt, { status: response.status, statusText: response.statusText, headers });
   };
 
   if (readError) return { response: rebuild() };
@@ -9037,7 +9042,7 @@ async function runCopilotAutoBridge(
     const responseBody = stream
       ? `data: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
       : JSON.stringify(payload);
-    const response = new Response(responseBody, {
+    const response = new globalThis.Response(responseBody, {
       status: 200,
       headers: { 'content-type': stream ? 'text/event-stream' : 'application/json' }
     });
@@ -9172,7 +9177,7 @@ async function proxyModelAttempt(
       const responseBody = stream
         ? `data: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: { role: 'assistant', content: bridge.content }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
         : JSON.stringify(payload);
-      const response = new Response(responseBody, {
+      const response = new globalThis.Response(responseBody, {
         status: 200,
         headers: { 'content-type': stream ? 'text/event-stream' : 'application/json' }
       });
@@ -10731,7 +10736,25 @@ async function executeFallbackRoute(
     };
   };
 
+  let clientDisconnected = false;
+  const onClientClose = () => {
+    if (!res.writableEnded) clientDisconnected = true;
+  };
+  if (typeof (res as any)?.on === 'function') {
+    (res as any).on('close', onClientClose);
+  }
+  const abortIfClientGone = (): boolean => {
+    if (!clientDisconnected && !res.writableEnded) return false;
+    if (logTracker) {
+      logTracker.onFailure(499, 'client_disconnected', 'Client closed connection before fallback route answered.');
+      logTracker.onFinish(Date.now() - requestStartedAt);
+    }
+    return true;
+  };
+
+  try {
   for (let stageIndex = 0; stageIndex < plan.length; stageIndex += 1) {
+    if (abortIfClientGone()) return;
     const stage = plan[stageIndex];
 
     const preflightFailure = fallbackStagePreflight(stage.model, fallbackRoute.id);
@@ -10775,6 +10798,7 @@ async function executeFallbackRoute(
       : buildFailoverPreservedBody(body, stage.model);
 
     for (let attempt = 1; attempt <= stage.attempts; attempt += 1) {
+      if (abortIfClientGone()) return;
       const fallbackData = {
         route: fallbackRoute.id,
         stage: stage.stage,
@@ -10887,6 +10911,7 @@ async function executeFallbackRoute(
         }
         if (waitSeconds > 0) {
           await waitMs(waitSeconds * 1000);
+          if (abortIfClientGone()) return;
         }
       } else {
         attemptLog.push(entry);
@@ -10927,6 +10952,7 @@ async function executeFallbackRoute(
     attemptedModels
   );
   for (let i = 0; i < forcedMembers.length; i += 1) {
+    if (abortIfClientGone()) return;
     const member = forcedMembers[i];
     const forcedStage = `last-pass-${i + 1}`;
     const attemptStartedAt = Date.now();
@@ -11074,6 +11100,11 @@ async function executeFallbackRoute(
       attempts: attemptLog
     }
   });
+  } finally {
+    if (typeof (res as any)?.off === 'function') {
+      (res as any).off('close', onClientClose);
+    }
+  }
 }
 
 app.post(['/v1/chat/completions', '/chat/completions'], async (req: Request, res: Response) => {

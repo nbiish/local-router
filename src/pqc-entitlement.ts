@@ -544,7 +544,7 @@ function nodeRequestIpv4(urlStr: string, init: RequestInit, timeoutMs = 15_000):
             if (typeof v === 'string') outHeaders.set(k, v);
             else if (Array.isArray(v)) outHeaders.set(k, v.join(', '));
           }
-          resolve(new Response(Buffer.concat(chunks), { status: res.statusCode || 502, headers: outHeaders }));
+          resolve(new globalThis.Response(Buffer.concat(chunks), { status: res.statusCode || 502, headers: outHeaders }));
         });
       }
     );
@@ -764,7 +764,28 @@ export function rotateMachineBridgeAccessKey(): MachineBridgeKeyResult {
   const filePath = deviceIdentityPath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   fs.writeFileSync(filePath, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
+  invalidateAccountLeaseCache();
   return deriveMachineBridgeAccessKey(updated);
+}
+
+interface CachedLeaseEval {
+  cacheKey: string;
+  status: AccountLeaseStatus;
+}
+
+let cachedLeaseEval: CachedLeaseEval | null = null;
+
+function fileStatTag(filePath: string): string {
+  try {
+    const st = fs.statSync(filePath);
+    return `${st.mtimeMs}:${st.size}:${st.ino}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+export function invalidateAccountLeaseCache(): void {
+  cachedLeaseEval = null;
 }
 
 export function loadPersistedAccountLease(): PersistedAccountLease | null {
@@ -783,10 +804,12 @@ export function savePersistedAccountLease(record: PersistedAccountLease): void {
   const filePath = accountLeasePath();
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   fs.writeFileSync(filePath, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+  invalidateAccountLeaseCache();
 }
 
 export function unpairLocalAccount(): boolean {
   const filePath = accountLeasePath();
+  invalidateAccountLeaseCache();
   if (!fs.existsSync(filePath)) return false;
   fs.unlinkSync(filePath);
   return true;
@@ -804,6 +827,27 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
   const defaultUrl = (() => {
     try { return controlPlaneBaseUrl(); } catch { return DEFAULT_CONTROL_PLANE_URL; }
   })();
+  const nowMs = now.getTime();
+  const isRealtimeNow = Math.abs(Date.now() - nowMs) < 60_000;
+  const leasePath = accountLeasePath();
+  const identityPath = deviceIdentityPath();
+  const cacheKey = isRealtimeNow
+    ? `${leasePath}|${fileStatTag(leasePath)}|${identityPath}|${fileStatTag(identityPath)}|${machineIdHash}|${requireLease ? 1 : 0}|${defaultUrl}|${Math.floor(nowMs / 15_000)}`
+    : '';
+  if (isRealtimeNow && cachedLeaseEval && cachedLeaseEval.cacheKey === cacheKey) {
+    const s = cachedLeaseEval.status;
+    const leaseNotExpired = !s.leaseExpiresAt || Date.parse(s.leaseExpiresAt) > nowMs;
+    const tierNotExpired = !s.tierExpiresAt || Date.parse(s.tierExpiresAt) > nowMs;
+    if (!s.valid || (leaseNotExpired && tierNotExpired)) {
+      return s;
+    }
+  }
+  const cacheResult = (status: AccountLeaseStatus): AccountLeaseStatus => {
+    if (isRealtimeNow && cacheKey) {
+      cachedLeaseEval = { cacheKey, status };
+    }
+    return status;
+  };
   const persisted = loadPersistedAccountLease();
   if (!persisted) {
     let deviceId: string | null = null;
@@ -914,7 +958,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
           ...(k.expiresAt ? { expiresAt: String(k.expiresAt).slice(0, 40) } : {})
         }))
     : [];
-  return {
+  return cacheResult({
     paired: true,
     valid: verified.valid,
     reason: verified.valid ? null : (verified.reason || 'invalid_lease'),
@@ -937,7 +981,7 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
     inferenceEndpoint: remoteBridgeEntitled ? (persisted.inferenceEndpoint || 'https://inference.local-router.com/v1') : null,
     tunnelHostname: persisted.tunnelHostname || null,
     controlPlaneUrl: persisted.controlPlaneUrl || defaultUrl
-  };
+  });
 }
 
 /**

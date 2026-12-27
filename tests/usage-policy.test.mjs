@@ -28,15 +28,23 @@ test('Retry-After as an HTTP-date becomes a positive delta', () => {
   assert.equal(evidence.source, 'header');
 });
 
-test('x-ratelimit-reset accepts compact units, epochs, and bare seconds', () => {
+test('x-ratelimit-reset accepts compact units, epochs (sec and ms), clamps extremes, and bare seconds', () => {
   assert.equal(parseResetHeaders({ 'x-ratelimit-reset-requests': '1m30s' }), null,
     'compound forms are not guessed at — falls through rather than inventing a value');
   assert.equal(parseResetHeaders({ 'x-ratelimit-reset-requests': '30s' }).seconds, 30);
   assert.equal(parseResetHeaders({ 'x-ratelimit-reset-requests': '6h' }).seconds, 21600);
   assert.equal(parseResetHeaders({ 'x-ratelimit-reset': '45' }).seconds, 45);
-  const epoch = Math.floor(Date.now() / 1000) + 60;
-  const fromEpoch = parseResetHeaders({ 'x-ratelimit-reset': String(epoch) });
-  assert.ok(fromEpoch.seconds >= 55 && fromEpoch.seconds <= 65, `epoch should become ~60s, got ${fromEpoch.seconds}`);
+  const epochSec = Math.floor(Date.now() / 1000) + 60;
+  const fromEpochSec = parseResetHeaders({ 'x-ratelimit-reset': String(epochSec) });
+  assert.ok(fromEpochSec.seconds >= 55 && fromEpochSec.seconds <= 65, `epoch sec should become ~60s, got ${fromEpochSec.seconds}`);
+  // OpenRouter and several free-tier gateways send epoch milliseconds (13 digits).
+  // Treating them as epoch seconds previously parked models for ~56,000 years.
+  const epochMs = Date.now() + 60_000;
+  const fromEpochMs = parseResetHeaders({ 'x-ratelimit-reset': String(epochMs) });
+  assert.ok(fromEpochMs.seconds >= 55 && fromEpochMs.seconds <= 65, `epoch ms should become ~60s, got ${fromEpochMs.seconds}`);
+  // Extreme or malformed future headers clamp to 24h max so models always recover.
+  const clamped = parseResetHeaders({ 'Retry-After': '999999999' });
+  assert.equal(clamped.seconds, 86400);
 });
 
 test('no rate-limit header means no header evidence', () => {

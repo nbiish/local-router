@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import { checkUpdateStatus, applyUpdate } from "../update-checker";
 import { collectDiscoveredEndpointPaths } from "../model-metadata";
 import { ThinkingLevel } from '../reasoning';

@@ -40,6 +40,20 @@ esbuild.buildSync({
   }
 });
 
+// Fail-closed bundle integrity check: esbuild can rewrite `new Response(...)`
+// into `new import_express.Response(...)` if `Response` is imported as a value
+// from `'express'` instead of `import type`. Express has no `Response`
+// constructor, so that silently breaks every streaming request in the desktop
+// binary even when `tsc` + `npm test` pass.
+const bundledText = fs.readFileSync(outFile, 'utf8');
+const badExpressCtor = bundledText.match(/\b(?:new\s+)?\w*express\w*\.(?:Response|Request)\b/);
+if (badExpressCtor) {
+  throw new Error(
+    `[desktop-bundle] Refusing broken bundle: found "${badExpressCtor[0]}" in ${path.relative(rootDir, outFile)}. ` +
+    'Use `import type { Request, Response } from "express"` and `new globalThis.Response(...)`.'
+  );
+}
+
 // Marker manifest alongside the bundle (deliberately no `.git` entry so
 // `src/config-paths.ts` always resolves config to the user's machine root
 // `~/.config/local-router` instead of the read-only application bundle).

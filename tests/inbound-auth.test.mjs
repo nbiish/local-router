@@ -310,3 +310,28 @@ test('dot-segment, encoded-separator, and malformed paths are refused for public
     delete process.env[ACCESS_KEY_ENV_VAR];
   }
 });
+
+test('normal loopback inference without lrk_tm_/lrk_sk_ keys bypasses lease evaluation cleanly', () => {
+  // Even if LOCAL_ROUTER_CONFIG_DIR points to a non-existent/unwritable path,
+  // normal loopback callers (no auth, Ollama placeholder, or regular local keys)
+  // must pass immediately with zero Pro/Business lease overhead or interference.
+  const prevConfigDir = process.env.LOCAL_ROUTER_CONFIG_DIR;
+  process.env.LOCAL_ROUTER_CONFIG_DIR = '/nonexistent-local-router-loopback-isolation-test';
+  try {
+    assert.deepEqual(
+      evaluateInboundAccess(reqOf({ path: '/v1/chat/completions' })),
+      { allow: true }
+    );
+    assert.deepEqual(
+      evaluateInboundAccess(reqOf({ path: '/v1/chat/completions', headers: { authorization: 'Bearer local-router-ollama' } })),
+      { allow: true }
+    );
+    assert.deepEqual(
+      evaluateInboundAccess(reqOf({ path: '/v1/models', headers: { 'x-api-key': 'sk-local-placeholder' } })),
+      { allow: true }
+    );
+  } finally {
+    if (prevConfigDir === undefined) delete process.env.LOCAL_ROUTER_CONFIG_DIR;
+    else process.env.LOCAL_ROUTER_CONFIG_DIR = prevConfigDir;
+  }
+});

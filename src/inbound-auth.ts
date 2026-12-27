@@ -275,9 +275,14 @@ export function resolvePresentedScopedKeyAttribution(
   req: Request,
   now: Date = new Date()
 ): VerifiedKeyAttribution | null {
+  // Zero-interference guarantee: normal loopback requests that do not present
+  // a team (`lrk_tm_`) or scoped sub-key (`lrk_sk_`) never read lease files or
+  // execute ML-DSA-65 verification on the local inference hot path.
+  const scopedCandidates = presentedAccessKey(req).filter((c) => /^lrk_(?:tm|sk)_/i.test(c));
+  if (scopedCandidates.length === 0) return null;
   const leaseStatus = evaluateAccountLeaseStatus(now);
   if (!leaseStatus.valid || leaseStatus.scopedInferenceKeys.length === 0) return null;
-  for (const candidate of presentedAccessKey(req)) {
+  for (const candidate of scopedCandidates) {
     const match = matchScopedKeyFromLease(candidate, leaseStatus.scopedInferenceKeys, now);
     if (match && !match.expired) {
       return toVerifiedAttribution(match.entry);
