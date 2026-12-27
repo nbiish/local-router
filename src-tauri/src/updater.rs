@@ -148,7 +148,13 @@ pub fn run_install(app: &AppHandle<Wry>) {
         run_check(app);
         return;
     };
-    println!("[updater] downloading and installing v{} ...", update.version);
+    let target_version = update.version.clone();
+    println!("[updater] downloading and installing v{} ...", target_version);
+    crate::window::show_loading_splash(
+        app,
+        &format!("Installing Local Router v{}…", target_version),
+        "Downloading the signed update and restarting Local Router automatically.",
+    );
     let result = tauri::async_runtime::block_on(async move {
         update
             .download_and_install(|_chunk, _total| {}, || {})
@@ -169,6 +175,10 @@ pub fn run_install(app: &AppHandle<Wry>) {
                 s.label = "Update failed \u{2014} Check for Updates".to_string();
             }
             crate::tray::refresh_menu(app);
+            if let Some(daemon) = app.try_state::<Arc<crate::daemon::DaemonManager>>() {
+                let d = daemon.inner().clone();
+                crate::window::navigate_when_ready(app, &d, crate::window::DASHBOARD_URL);
+            }
         }
     }
 }

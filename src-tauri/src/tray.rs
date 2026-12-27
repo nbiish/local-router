@@ -157,37 +157,36 @@ fn handle_menu_event(app: &AppHandle<Wry>, id: &str) {
 /// on the main thread and swapped in via TrayIcon::set_menu.
 fn restart_daemon_and_refresh(app: &AppHandle<Wry>) {
     let state = app.state::<Arc<DaemonManager>>().inner().clone();
+    crate::window::show_loading_splash(
+        app,
+        "Restarting Local Router…",
+        "Restarting the local gateway and reloading your dashboard automatically.",
+    );
     state.restart();
-    let running = state.is_running();
-    let app_in_closure = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || {
-        let update_label = {
-            let state = app_in_closure.state::<crate::updater::SharedUpdateState>();
-            let s = state.inner().lock().unwrap();
-            s.label.clone()
-        };
-        if let Some(tray) = app_in_closure.tray_by_id(TRAY_ID) {
-            match build_menu(&app_in_closure, running, &update_label) {
-                Ok(menu) => {
-                    if let Err(e) = tray.set_menu(Some(menu)) {
-                        eprintln!("[tray] Failed to refresh tray menu: {}", e);
-                    }
-                }
-                Err(e) => eprintln!("[tray] Failed to rebuild tray menu: {}", e),
-            }
-        }
-        open_or_show_window(&app_in_closure, DASHBOARD_URL);
-    }) {
-        eprintln!("[tray] Failed to refresh tray status on the main thread: {}", e);
-    }
+    crate::window::navigate_when_ready(app, &state, DASHBOARD_URL);
 }
 
 fn open_or_show_window(app: &AppHandle<Wry>, url: &str) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.set_focus();
-        if let Ok(parsed_url) = url.parse() {
-            let _ = window.navigate(parsed_url);
+        let daemon = app.state::<Arc<DaemonManager>>().inner().clone();
+        if daemon.is_running() {
+            if let Ok(parsed_url) = url.parse() {
+                let _ = window.navigate(parsed_url);
+            }
+        } else {
+            crate::window::show_loading_splash(
+                app,
+                "Starting Local Router…",
+                "Waiting for 127.0.0.1:11434 to come online…",
+            );
+            let app_c = app.clone();
+            let target = url.to_string();
+            std::thread::spawn(move || {
+                daemon.ensure_started();
+                crate::window::navigate_when_ready(&app_c, &daemon, &target);
+            });
         }
     } else {
         let _ = open::that(url);
