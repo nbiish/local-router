@@ -53,6 +53,14 @@ export interface ResetEvidence {
   detail?: string;
 }
 
+/** Hard ceiling on a single header-reported reset (24h) so malformed or far-future
+ *  headers can never permanently park a free or subscription provider. */
+const MAX_HEADER_COOLDOWN_SECONDS = 24 * 60 * 60;
+
+function clampHeaderSeconds(rawSeconds: number): number {
+  return Math.max(0, Math.min(Math.round(rawSeconds), MAX_HEADER_COOLDOWN_SECONDS));
+}
+
 /** A parsed `Retry-After` / `x-ratelimit-reset*` set. */
 export function parseResetHeaders(headers: Record<string, string | undefined>): ResetEvidence | null {
   const lower = new Map<string, string>();
@@ -64,19 +72,20 @@ export function parseResetHeaders(headers: Record<string, string | undefined>): 
   if (retryAfter) {
     const seconds = Number(retryAfter);
     if (Number.isFinite(seconds) && seconds >= 0) {
-      return { seconds, source: 'header', inferred: false, detail: `retry-after: ${retryAfter}` };
+      return { seconds: clampHeaderSeconds(seconds), source: 'header', inferred: false, detail: `retry-after: ${retryAfter}` };
     }
     // HTTP-date form: `Retry-After: Wed, 21 Oct 2026 07:28:00 GMT`
     const when = Date.parse(retryAfter);
     if (Number.isFinite(when)) {
-      const delta = Math.max(0, Math.round((when - Date.now()) / 1000));
+      const delta = clampHeaderSeconds((when - Date.now()) / 1000);
       return { seconds: delta, source: 'header', inferred: false, detail: `retry-after: ${retryAfter}` };
     }
   }
 
   // Providers publish reset in several shapes; take the first that parses.
-  //   x-ratelimit-reset-requests: 12s / 1m30s / 6h
-  //   x-ratelimit-reset: 1699999999 (epoch seconds) or 30 (seconds)
+  //   x-ratelimit-reset-requests: 12s / 6h
+  //   x-ratelimit-reset: 1798386900000 (epoch ms, e.g. OpenRouter),
+  //                      1798386900 (epoch seconds), or 30 (delta seconds)
   for (const key of ['x-ratelimit-reset-requests', 'x-ratelimit-reset-tokens', 'x-ratelimit-reset']) {
     const value = lower.get(key);
     if (!value) continue;
@@ -85,13 +94,18 @@ export function parseResetHeaders(headers: Record<string, string | undefined>): 
       const n = Number(compact[1]);
       const unit = compact[2].toLowerCase();
       const mult = unit === 'ms' ? 0.001 : unit === 's' ? 1 : unit === 'm' ? 60 : unit === 'h' ? 3600 : 86400;
-      return { seconds: Math.round(n * mult), source: 'header', inferred: false, detail: `${key}: ${value}` };
+      return { seconds: clampHeaderSeconds(n * mult), source: 'header', inferred: false, detail: `${key}: ${value}` };
     }
     const numeric = Number(value);
     if (Number.isFinite(numeric) && numeric >= 0) {
-      // Epoch seconds are far in the future; anything small is a delta.
-      const seconds = numeric > 1_000_000_000 ? Math.max(0, numeric - Math.floor(Date.now() / 1000)) : numeric;
-      return { seconds, source: 'header', inferred: false, detail: `${key}: ${value}` };
+      // Distinguish epoch milliseconds (13+ digits, e.g. OpenRouter) vs epoch
+      // seconds (10 digits) vs small delta seconds.
+      const rawSeconds = numeric > 1_000_000_000_000
+        ? (numeric - Date.now()) / 1000
+        : numeric > 1_000_000_000
+          ? numeric - Math.floor(Date.now() / 1000)
+          : numeric;
+      return { seconds: clampHeaderSeconds(rawSeconds), source: 'header', inferred: false, detail: `${key}: ${value}` };
     }
   }
 
