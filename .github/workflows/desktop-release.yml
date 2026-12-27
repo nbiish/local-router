@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Production single-owner daemon & self-healing fallback recovery release: eliminates LaunchAgent vs Desktop App race via shared atomic daemon-<port>.lock, EADDRINUSE clean exit, and single-connector bridge-tunnel.pid deduplication; adds adaptive rolling-window subscription re-probing (15m->30m half-open circuit breaker so Z.ai 5h rolling windows reclaim top priority automatically even when used outside Local Router) plus bounded escalating re-probes for free/quota/retired models; fixes DeepSeek thinking-mode reasoning_content HTTP 400 in-situ; and statically bundles Cursor/Antigravity/Copilot/Modal/Ollama providers into the Desktop CJS binary."
+          releaseBody: "Desktop UX & stability release: eliminates the blank white window hang on cold start, updates, and daemon restarts via a non-blocking adaptive boot splash + 30s/45s readiness auto-navigation across launch, tray, and updater flows; builds on v1.2.20 single-owner daemon arbitration, adaptive 15-30m rolling-window Z.ai subscription recovery, half-open circuit breaker, DeepSeek thinking-mode self-healing, and statically bundled OAuth providers."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true

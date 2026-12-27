@@ -49,7 +49,7 @@ struct DaemonStartupLock {
 }
 
 impl DaemonStartupLock {
-    fn acquire(port: u16) -> Option<Self> {
+    fn acquire_once(port: u16) -> Option<Self> {
         let home = user_home_dir()?;
         let cfg_dir = home.join(".config").join("local-router");
         let _ = std::fs::create_dir_all(&cfg_dir);
@@ -88,6 +88,25 @@ impl DaemonStartupLock {
             }
         }
         None
+    }
+
+    /// Acquire the startup lock, waiting briefly if another process (e.g.
+    /// LaunchAgent `supervise`) is already mid-startup. Stops waiting early
+    /// whenever `should_stop()` returns true.
+    fn acquire_or_wait<F>(port: u16, timeout: Duration, should_stop: F) -> Option<Self>
+    where
+        F: Fn() -> bool,
+    {
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(lock) = Self::acquire_once(port) {
+                return Some(lock);
+            }
+            if should_stop() || start.elapsed() >= timeout {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
 }
 
@@ -134,6 +153,21 @@ impl DaemonManager {
         false
     }
 
+    pub fn is_matching_running(&self) -> bool {
+        self.probe_running_server() == RunningServerKind::MatchingLocalRouter
+    }
+
+    pub fn wait_until_ready(&self, timeout: Duration) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            if self.is_running() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        self.is_running()
+    }
+
     fn probe_running_server(&self) -> RunningServerKind {
         let health_url = format!("http://127.0.0.1:{}/api/health", self.port);
         let client = reqwest::blocking::Client::builder()
@@ -175,7 +209,15 @@ impl DaemonManager {
                 return;
             }
             RunningServerKind::StaleLocalRouter(found_ver) => {
-                let _startup_lock = DaemonStartupLock::acquire(self.port);
+                let _startup_lock = DaemonStartupLock::acquire_or_wait(
+                    self.port,
+                    Duration::from_secs(20),
+                    || self.is_matching_running(),
+                );
+                if self.is_matching_running() {
+                    self.set_stale_warning(None);
+                    return;
+                }
                 let found_label = found_ver.clone().unwrap_or_else(|| "legacy".to_string());
                 let Some(launcher) = self.resolve_launcher() else {
                     self.set_stale_warning(Some(format!(
@@ -223,7 +265,11 @@ impl DaemonManager {
             }
         }
 
-        let _startup_lock = DaemonStartupLock::acquire(self.port);
+        let _startup_lock = DaemonStartupLock::acquire_or_wait(
+            self.port,
+            Duration::from_secs(20),
+            || self.is_running(),
+        );
         if self.is_running() {
             return;
         }
@@ -260,16 +306,17 @@ impl DaemonManager {
             }
         }
 
-        // Wait up to 6 seconds for daemon to become ready
-        for _ in 0..24 {
-            if self.is_running() {
-                println!(
-                    "[daemon] Local Router daemon is online and responsive on port {}.",
-                    self.port
-                );
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
+        // Wait up to 30 seconds for cold daemon startup (PQC vault sync + catalog reconcile)
+        if self.wait_until_ready(Duration::from_secs(30)) {
+            println!(
+                "[daemon] Local Router daemon is online and responsive on port {}.",
+                self.port
+            );
+        } else {
+            eprintln!(
+                "[daemon] Local Router daemon did not answer on port {} within 30s; webview will continue polling.",
+                self.port
+            );
         }
     }
 
@@ -277,7 +324,11 @@ impl DaemonManager {
     /// or version-mismatch banner). Also stops a daemon started outside the app
     /// via CLI stop / tracked state file.
     pub fn restart(&self) {
-        let _startup_lock = DaemonStartupLock::acquire(self.port);
+        let _startup_lock = DaemonStartupLock::acquire_or_wait(
+            self.port,
+            Duration::from_secs(10),
+            || false,
+        );
         println!("[daemon] Restarting Local Router daemon...");
         self.kill_owned_child();
         self.stop_via_cli();
