@@ -76,6 +76,7 @@ import {
 } from './fallback-topology';
 import { loadExpertLogs, LogEntryTracker, createUsageSpyStream } from './expert-logs';
 import { durability, installCrashGuards, installShutdown, trackInFlight } from './durability';
+import { maybeAutoStartManagedBridge, stopBridgeTunnel } from './bridge-tunnel';
 import { rotateKnownLogs } from './log-rotation';
 import { TrajectoryTracker, TrajectoryChain, TrajectoryExcludedTarget, TrajectoryRecord, TrajectoryReceipt, TrajectoryStage, migrateLegacyTracesIfNeeded, recordModalityTrajectory, resolveTrajectoryClient, storeReceipt } from './trajectories';
 import {
@@ -12357,9 +12358,6 @@ app.post(['/v1/messages', '/messages'], async (req: Request, res: Response) => {
     };
     fakeRes.status = (code: number) => {
       fakeRes.statusCode = code;
-      return fakeRes;
-    };
-    fakeRes.json = (errData: any) => {
       res.status(fakeRes.statusCode).json(errData);
     };
     fakeRes.on('finish', () => {
@@ -13118,8 +13116,18 @@ const server = shouldServe ? app.listen(PORT, bindHost, () => {
       // Flush health/quarantine memory so a restart does not immediately re-walk
       // members that were already known dead.
       try { healthRegistry.save(); } catch { /* best effort */ }
+      // Gracefully terminate any managed cloudflared child while preserving
+      // autoStart intent so the next launch/update resumes HTTPS routing automatically.
+      try { stopBridgeTunnel({ preserveAutoStart: true, syncControlPlane: false }); } catch { /* best effort */ }
     }
   });
+
+  // Auto-resume the managed named-token Cloudflare Tunnel if the user previously enabled it.
+  void maybeAutoStartManagedBridge(PORT).then((st) => {
+    if (st?.running) {
+      console.log(`[bridge] Auto-resumed managed HTTPS tunnel (${st.mode}${st.publicUrl ? ` → ${st.publicUrl}` : ''})`);
+    }
+  }).catch(() => {});
 
   // Log rotation on a long cadence. Every log this deployment writes is
   // append-only, and a router meant to run for days would otherwise fill the

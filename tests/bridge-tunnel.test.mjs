@@ -184,5 +184,38 @@ test('pairWithControlPlane sends non-secret bridgeKeyHash and auto-unwraps ML-KE
   // Auto-unwrapped token saved to 0600 cloudflared-bridge.token
   assert.equal(bridge.hasSavedBridgeToken(), true);
   assert.equal(fs.readFileSync(bridge.bridgeTokenPath(), 'utf8').trim(), plainTunnelToken);
+
+  // Status surfaces persisted inferenceEndpoint + tunnelHostname + autoStart flag
+  const statusBefore = bridge.getBridgeTunnelStatus();
+  assert.equal(statusBefore.inferenceEndpoint, 'https://inference.local-router.com/v1');
+  assert.equal(statusBefore.tunnelHostname, 't-acme-01.tunnels.local-router.com');
+  assert.equal(statusBefore.autoStart, false);
+
   bridge.clearBridgeTunnelToken();
+});
+
+test('bridge auto-start preference persists non-secret 0600 state and survives graceful shutdown stop', async () => {
+  assert.equal(bridge.loadBridgeAutoStart(), false);
+
+  bridge.setBridgeAutoStart(true);
+  assert.equal(bridge.loadBridgeAutoStart(), true);
+  const stateRaw = fs.readFileSync(bridge.bridgeStatePath(), 'utf8');
+  assert.equal(JSON.parse(stateRaw).autoStart, true);
+  assert.equal(bridge.getBridgeTunnelStatus().autoStart, true);
+
+  // Graceful server shutdown preserves autoStart intent for the next launch/update
+  bridge.stopBridgeTunnel({ preserveAutoStart: true, syncControlPlane: false });
+  assert.equal(bridge.loadBridgeAutoStart(), true);
+
+  // Explicit operator stop clears autoStart so the tunnel stays off
+  bridge.stopBridgeTunnel({ syncControlPlane: false });
+  assert.equal(bridge.loadBridgeAutoStart(), false);
+
+  // maybeAutoStartManagedBridge respects disable env and autoStart=false
+  process.env.LOCAL_ROUTER_DISABLE_BRIDGE_AUTOSTART = '1';
+  bridge.setBridgeAutoStart(true);
+  assert.equal(await bridge.maybeAutoStartManagedBridge(11434), null);
+  delete process.env.LOCAL_ROUTER_DISABLE_BRIDGE_AUTOSTART;
+  bridge.setBridgeAutoStart(false);
+  assert.equal(await bridge.maybeAutoStartManagedBridge(11434), null);
 });

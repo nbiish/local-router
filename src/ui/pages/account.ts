@@ -241,8 +241,9 @@ export function renderAccountPage(params: {
               const b = await res.json();
               if (pill) pill.textContent = b.running ? ('Bridge Running (' + b.mode + ')') : ('Localhost Ready · ' + b.bridgeKeySource);
               if (meta) {
+                const autoNote = b.autoStart && b.mode === 'named-token' ? ' · auto-resumes on launch' : '';
                 const cfText = b.running
-                  ? ('Cloudflared: running (' + b.mode + (b.publicUrl ? ' → ' + b.publicUrl : '') + ')')
+                  ? ('Cloudflared: running (' + b.mode + (b.publicUrl ? ' → ' + b.publicUrl : '') + autoNote + ')')
                   : (b.cloudflaredInstalled ? 'Cloudflared: ready (stopped)' : 'Cloudflared: not installed (' + b.installHint + ')');
                 meta.textContent = 'Localhost: http://localhost:11434/v1 · Key: ' + (b.bridgeKeyFingerprint || 'n/a') + ' (' + b.bridgeKeySource + ') · ' + cfText;
               }
@@ -323,8 +324,8 @@ export function renderAccountPage(params: {
               const res = await fetch('/api/bridge/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
               const data = await res.json();
               if (!res.ok) throw new Error(data.error || 'Bridge start failed');
-              if (fb) fb.textContent = 'Bridge running (' + data.mode + (data.publicUrl ? ' · ' + data.publicUrl : '') + ').';
-              await loadBridgeConnectionCard();
+              if (fb) fb.textContent = 'Bridge running (' + data.mode + (data.publicUrl ? ' · ' + data.publicUrl : '') + (data.autoStart ? ' · auto-resumes on launch' : '') + ').';
+              await Promise.allSettled([loadBridgeConnectionCard(), loadTiedMachines()]);
             } catch (err) {
               const errMsg = err && err.message ? err.message : String(err);
               if (fb) fb.textContent = 'Error: ' + errMsg;
@@ -341,7 +342,7 @@ export function renderAccountPage(params: {
               const data = await res.json();
               if (!res.ok) throw new Error(data.error || 'Bridge stop failed');
               if (fb) fb.textContent = data.stopped ? 'Bridge stopped.' : 'No managed bridge was running.';
-              await loadBridgeConnectionCard();
+              await Promise.allSettled([loadBridgeConnectionCard(), loadTiedMachines()]);
             } catch (err) {
               const errMsg = err && err.message ? err.message : String(err);
               if (fb) fb.textContent = 'Error: ' + errMsg;

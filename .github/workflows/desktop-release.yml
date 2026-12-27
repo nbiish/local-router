@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Native cross-platform desktop application featuring polished Pro & Business Team/Organization management (parent lrk_tm_ & individually revocable employee/agent lrk_sk_ sub-keys with expiry, rotation, one-click Employee/Agent Setup Kits, parallelized /config/account hydration, zero console errors across /config/* pages, and clickable deep-linked Team & Member Trace Overview), offline ML-DSA-65 lease verification, self-healing cross-model context translation, full Dec 2026 modality parity, built-in zero-dependency FIPS 203 PQC secrets vault, OFSL 1.0.0 tribal sovereignty licensing, and 24 built-in model providers."
+          releaseBody: "Native cross-platform desktop application featuring automatic managed HTTPS Cloudflare Tunnel provisioning, live bridgeActive control-plane sync, and auto-resume across updates & reboots, plus Pro & Business Team/Organization management (parent lrk_tm_ & individually revocable employee/agent lrk_sk_ sub-keys with expiry, rotation, one-click Employee/Agent Setup Kits, and clickable Team & Member Trace Overview), offline ML-DSA-65 lease verification, self-healing cross-model context translation, full Dec 2026 modality parity, built-in zero-dependency FIPS 203 PQC secrets vault, OFSL 1.0.0 tribal sovereignty licensing, and 24 built-in model providers."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
