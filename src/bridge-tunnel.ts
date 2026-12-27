@@ -27,7 +27,8 @@ import {
   deriveMachineBridgeAccessKey,
   ensureDevicePqcIdentity,
   evaluateAccountLeaseStatus,
-  getHardwareMachineIdHash
+  getHardwareMachineIdHash,
+  refreshLeaseFromControlPlane
 } from './pqc-entitlement';
 
 export type BridgeTunnelMode = 'named-token' | 'quick' | 'external' | 'stopped';
@@ -60,6 +61,9 @@ export interface BridgeTunnelStatus {
   mode: BridgeTunnelMode;
   pid: number | null;
   publicUrl: string | null;
+  tunnelHostname: string | null;
+  inferenceEndpoint: string | null;
+  autoStart: boolean;
   startedAt: string | null;
   lastError: string | null;
   tokenFileConfigured: boolean;
@@ -104,6 +108,37 @@ function installHintForPlatform(): string {
 
 export function bridgeTokenPath(): string {
   return machineConfigPath('cloudflared-bridge.token');
+}
+
+export function bridgeStatePath(): string {
+  return machineConfigPath('bridge-state.json');
+}
+
+/** Read the non-secret managed-bridge auto-start preference (`bridge-state.json`). */
+export function loadBridgeAutoStart(): boolean {
+  const filePath = bridgeStatePath();
+  try {
+    if (!fs.existsSync(filePath)) return false;
+    const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return raw?.autoStart === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Persist non-secret auto-start intent (`0600`, zero secrets) so named tunnels survive restarts & updates. */
+export function setBridgeAutoStart(enabled: boolean): void {
+  const filePath = bridgeStatePath();
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify({ schema: 1, autoStart: Boolean(enabled), updatedAt: new Date().toISOString() }, null, 2) + '\n',
+      { mode: 0o600 }
+    );
+  } catch {
+    // Non-fatal on read-only test dirs
+  }
 }
 
 export function hasSavedBridgeToken(): boolean {
@@ -270,7 +305,9 @@ export function getBridgeTunnelStatus(): BridgeTunnelStatus {
   const bin = detectCloudflared();
   const identity = ensureDevicePqcIdentity();
   const gate = canStartRemoteBridge();
+  const lease = evaluateAccountLeaseStatus();
   const tokenFileConfigured = hasSavedBridgeToken();
+  const autoStart = loadBridgeAutoStart();
   const managedRunning = Boolean(state.child && state.child.exitCode === null && !state.child.killed);
   const externalServiceActive = !managedRunning && detectExternalCloudflaredService();
   const mode: BridgeTunnelMode = managedRunning
@@ -278,6 +315,11 @@ export function getBridgeTunnelStatus(): BridgeTunnelStatus {
     : externalServiceActive
       ? 'external'
       : 'stopped';
+  const resolvedPublicUrl = managedRunning
+    ? (state.publicUrl || (state.mode === 'named-token'
+        ? (lease.inferenceEndpoint || (lease.tunnelHostname ? `https://${lease.tunnelHostname}` : null))
+        : null))
+    : null;
 
   return {
     cloudflaredInstalled: bin.installed,
@@ -288,7 +330,10 @@ export function getBridgeTunnelStatus(): BridgeTunnelStatus {
     managedByRouter: managedRunning,
     mode,
     pid: managedRunning ? state.pid : null,
-    publicUrl: managedRunning ? state.publicUrl : null,
+    publicUrl: resolvedPublicUrl,
+    tunnelHostname: lease.tunnelHostname,
+    inferenceEndpoint: lease.inferenceEndpoint,
+    autoStart,
     startedAt: managedRunning ? state.startedAt : null,
     lastError: state.lastError,
     tokenFileConfigured,
@@ -310,6 +355,8 @@ export async function startBridgeTunnel(options: {
   port?: number;
   mode?: 'named-token' | 'quick';
   tokenFile?: string;
+  persistAutoStart?: boolean;
+  syncControlPlane?: boolean;
 } = {}): Promise<BridgeTunnelStatus> {
   const gate = canStartRemoteBridge();
   if (!gate.allowed) {
@@ -336,6 +383,17 @@ export async function startBridgeTunnel(options: {
   }
 
   const tokenFile = options.tokenFile || bridgeTokenPath();
+  // One-click managed tunnel provisioning: if paired on a paid tier and no
+  // named tunnel token is unwrapped locally yet, refresh the PQC lease first so
+  // local-router.com provisions the dedicated tunnel & returns wrappedTunnelToken.
+  if (gate.paired && options.mode !== 'quick' && !fs.existsSync(tokenFile) && options.syncControlPlane !== false) {
+    try {
+      await refreshLeaseFromControlPlane({ bridgeActive: true, maxRetries: 0 });
+    } catch {
+      // Non-fatal: continue with whatever mode is explicitly requested or available
+    }
+  }
+
   const desiredMode: 'named-token' | 'quick' = options.mode
     || (fs.existsSync(tokenFile) ? 'named-token' : 'quick');
   const port = Number.isInteger(options.port) && (options.port as number) > 0 ? (options.port as number) : 11434;
@@ -411,16 +469,36 @@ export async function startBridgeTunnel(options: {
     });
   });
 
+  const finalStatus = getBridgeTunnelStatus();
+  if (finalStatus.running && desiredMode === 'named-token' && options.persistAutoStart !== false) {
+    setBridgeAutoStart(true);
+  }
+  if (finalStatus.running && gate.paired && options.syncControlPlane !== false) {
+    try {
+      await refreshLeaseFromControlPlane({ bridgeActive: true, maxRetries: 0 });
+    } catch {
+      // Best-effort heartbeat; tunnel is already running locally
+    }
+  }
   return getBridgeTunnelStatus();
 }
 
-export function stopBridgeTunnel(): { stopped: boolean; pid: number | null } {
+export function stopBridgeTunnel(options: {
+  preserveAutoStart?: boolean;
+  syncControlPlane?: boolean;
+} = {}): { stopped: boolean; pid: number | null } {
+  if (options.preserveAutoStart !== true) {
+    setBridgeAutoStart(false);
+  }
   const child = state.child;
   if (!child || child.exitCode !== null || child.killed) {
     state.child = null;
     state.pid = null;
     state.mode = 'stopped';
     state.publicUrl = null;
+    if (options.syncControlPlane !== false && evaluateAccountLeaseStatus().paired) {
+      void refreshLeaseFromControlPlane({ bridgeActive: false, maxRetries: 0 }).catch(() => {});
+    }
     return { stopped: false, pid: null };
   }
   const pid = state.pid;
@@ -433,5 +511,35 @@ export function stopBridgeTunnel(): { stopped: boolean; pid: number | null } {
   state.pid = null;
   state.mode = 'stopped';
   state.publicUrl = null;
+  if (options.syncControlPlane !== false && evaluateAccountLeaseStatus().paired) {
+    void refreshLeaseFromControlPlane({ bridgeActive: false, maxRetries: 0 }).catch(() => {});
+  }
   return { stopped: true, pid };
+}
+
+/**
+ * Auto-resume the managed named-token Cloudflare Tunnel on server boot when the
+ * operator previously enabled it, preserving continuous remote HTTPS reachability
+ * across app updates and host reboots. Fails closed via `canStartRemoteBridge()`.
+ */
+export async function maybeAutoStartManagedBridge(port = 11434): Promise<BridgeTunnelStatus | null> {
+  if (process.env.NODE_ENV === 'test' || process.env.LOCAL_ROUTER_DISABLE_BRIDGE_AUTOSTART === '1') {
+    return null;
+  }
+  if (!loadBridgeAutoStart()) return null;
+  const gate = canStartRemoteBridge();
+  if (!gate.allowed) return null;
+  if (!hasSavedBridgeToken() && !gate.paired) return null;
+  const bin = detectCloudflared();
+  if (!bin.installed) return null;
+  try {
+    return await startBridgeTunnel({
+      port,
+      mode: 'named-token',
+      persistAutoStart: true,
+      syncControlPlane: true
+    });
+  } catch {
+    return null;
+  }
 }
