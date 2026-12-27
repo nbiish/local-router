@@ -50,7 +50,7 @@ export type HealthOutcomeInput = {
 };
 
 export type AttemptVerdict =
-  | { allowed: true }
+  | { allowed: true; halfOpen?: boolean }
   | {
       allowed: false;
       /** `cooldown:<errorType>` — recorded verbatim as the skip reason. */
@@ -139,6 +139,10 @@ type MemberState = {
   permanentFailures?: number;
   lastPermanentErrorType?: string | null;
   lastPermanentErrorAt?: number | null;
+  /** Number of consecutive failed half-open re-probes since the initial park. */
+  reprobeStreak?: number;
+  /** True after a cooldown expires until the single half-open recovery probe completes. */
+  halfOpen?: boolean;
 };
 
 /** Failure-rate window: 24h by operator ask ("fails continuously past a day"). */
@@ -181,7 +185,7 @@ class FallbackHealthRegistry {
    * evidence the failing response carried. Pure delegation to `decideCooldown`
    * so the rule table stays in one reviewable place.
    */
-  private cooldownFor(input: HealthOutcomeInput, errorType: string): {
+  private cooldownFor(input: HealthOutcomeInput, errorType: string, reprobeStreak = 0): {
     ms: number;
     reason: string;
     inferred: boolean;
@@ -196,7 +200,8 @@ class FallbackHealthRegistry {
       bodyText: input.bodyText,
       defaultRetrySeconds: this.cooldownRetryMs() / 1000,
       defaultAuthSeconds: this.cooldownAuthMs() / 1000,
-      defaultQuotaSeconds: this.cooldownQuotaMs() / 1000
+      defaultQuotaSeconds: this.cooldownQuotaMs() / 1000,
+      reprobeStreak
     });
     // A permanent 404 parks like an auth failure: it will not heal in 5 minutes.
     const permanent = errorType === 'upstream_route_not_found' || errorType === 'upstream_model_not_found';
@@ -328,6 +333,8 @@ class FallbackHealthRegistry {
     state.permanentFailures = 0;
     state.lastPermanentErrorType = null;
     state.lastPermanentErrorAt = null;
+    state.reprobeStreak = 0;
+    state.halfOpen = false;
     state.quarantineUntil = 0;
     state.quarantineErrorType = null;
     return true;
@@ -356,6 +363,8 @@ class FallbackHealthRegistry {
       state.permanentFailures = 0;
       state.lastPermanentErrorType = null;
       state.lastPermanentErrorAt = null;
+      state.reprobeStreak = 0;
+      state.halfOpen = false;
       state.quarantineUntil = 0;
       state.quarantineErrorType = null;
       state.quarantineReason = undefined;
@@ -376,6 +385,10 @@ class FallbackHealthRegistry {
     if (NON_EVIDENCE_FAILURE_TYPES.has(errorType)) return;
     if (!EVIDENCE_FAILURE_TYPES.has(errorType)) return;
 
+    const wasHalfOpen = Boolean(state.halfOpen);
+    state.halfOpen = false;
+    const nextReprobeStreak = wasHalfOpen ? Math.min((state.reprobeStreak ?? 0) + 1, 6) : 0;
+
     const errorClass = errorClassFor(errorType);
     const permanent = errorType === 'upstream_route_not_found' || errorType === 'upstream_model_not_found';
     if (permanent) {
@@ -383,16 +396,17 @@ class FallbackHealthRegistry {
       state.lastPermanentErrorType = errorType;
       state.lastPermanentErrorAt = now;
     }
-    const cooldown = this.cooldownFor(input, errorType);
+    const cooldown = this.cooldownFor(input, errorType, nextReprobeStreak);
     // Self-healing immediate park: auth/funds/404, explicit quota exhaustion,
-    // or any rate-limit carrying a published reset header or subscription window
-    // exhaustion parks on strike 1 so multi-turn agent conversations route around
-    // exhausted members immediately instead of burning 3 consecutive turns.
+    // any rate-limit carrying a published reset header or subscription rolling-window
+    // exhaustion, OR a failed half-open recovery probe parks on strike 1 so multi-turn
+    // agent conversations route around exhausted members immediately.
     const immediateUsagePark = errorType === 'upstream_http_quota'
       || cooldown.source === 'header'
       || cooldown.source === 'window';
-    if (IMMEDIATE_QUARANTINE_CLASSES.has(errorClass) || permanent || immediateUsagePark) {
+    if (IMMEDIATE_QUARANTINE_CLASSES.has(errorClass) || permanent || immediateUsagePark || wasHalfOpen) {
       state.consecutiveFailures = 0;
+      state.reprobeStreak = nextReprobeStreak;
       state.quarantineUntil = now + cooldown.ms;
       state.quarantineErrorType = errorType;
       state.quarantineReason = cooldown.reason;
@@ -402,6 +416,7 @@ class FallbackHealthRegistry {
 
     state.consecutiveFailures += 1;
     if (state.consecutiveFailures >= STRIKES_BEFORE_RETRYABLE_QUARANTINE) {
+      state.reprobeStreak = nextReprobeStreak;
       state.quarantineUntil = now + cooldown.ms;
       state.quarantineErrorType = errorType;
       state.quarantineReason = cooldown.reason;
@@ -423,12 +438,16 @@ class FallbackHealthRegistry {
       };
     }
     if (state.quarantineUntil !== 0 && state.quarantineUntil <= now) {
-      // Cooldown expired: the next attempt starts a fresh strike window.
+      // Cooldown expired: enter half-open circuit breaker so the next request
+      // probes this recovering model ONCE (0s retry sleep) and either closes
+      // the circuit on success or immediately re-parks with escalating backoff.
       state.quarantineUntil = 0;
       state.quarantineErrorType = null;
       state.consecutiveFailures = 0;
+      state.halfOpen = true;
+      return { allowed: true, halfOpen: true };
     }
-    return { allowed: true };
+    return state.halfOpen ? { allowed: true, halfOpen: true } : { allowed: true };
   }
 
   /** Force-try candidates (plan §4.2): members currently quarantined under
@@ -483,6 +502,8 @@ class FallbackHealthRegistry {
     lastFailureAt: number | null;
     autoDisabled: boolean;
     autoDisabledReason: string | null;
+    halfOpen: boolean;
+    reprobeStreak: number;
   } {
     const state = this.members.get(this.key(chainId, model));
     const now = at ?? Date.now();
@@ -490,7 +511,7 @@ class FallbackHealthRegistry {
       return {
         quarantined: false, errorType: null, until: null, reason: null, inferred: false,
         failureRate: null, consecutiveFailures: 0, lastSuccessAt: null, lastFailureAt: null,
-        autoDisabled: false, autoDisabledReason: null
+        autoDisabled: false, autoDisabledReason: null, halfOpen: false, reprobeStreak: 0
       };
     }
     const quarantined = state.quarantineUntil > now && Boolean(state.quarantineErrorType);
@@ -505,7 +526,9 @@ class FallbackHealthRegistry {
       lastSuccessAt: state.lastSuccessAt,
       lastFailureAt: state.lastFailureAt,
       autoDisabled: Boolean(state.autoDisabledAt),
-      autoDisabledReason: state.autoDisabledReason ?? null
+      autoDisabledReason: state.autoDisabledReason ?? null,
+      halfOpen: !quarantined && Boolean(state.halfOpen || (state.quarantineUntil > 0 && state.quarantineUntil <= now)),
+      reprobeStreak: state.reprobeStreak ?? 0
     };
   }
 
@@ -555,6 +578,8 @@ class FallbackHealthRegistry {
       state.quarantineReason = undefined;
       state.quarantineInferred = undefined;
       state.consecutiveFailures = 0;
+      state.reprobeStreak = 0;
+      state.halfOpen = false;
       state.failingSince = null;
       this.members.set(key, state);
     }
@@ -575,6 +600,8 @@ class FallbackHealthRegistry {
       state.quarantineReason = undefined;
       state.quarantineInferred = undefined;
       state.consecutiveFailures = 0;
+      state.reprobeStreak = 0;
+      state.halfOpen = false;
       state.failingSince = null;
       this.members.set(key, state);
     }
@@ -655,7 +682,9 @@ class FallbackHealthRegistry {
           autoDisabledReason: typeof state.autoDisabledReason === 'string' ? state.autoDisabledReason : null,
           permanentFailures: Number(state.permanentFailures) || 0,
           lastPermanentErrorType: typeof state.lastPermanentErrorType === 'string' ? state.lastPermanentErrorType : null,
-          lastPermanentErrorAt: typeof state.lastPermanentErrorAt === 'number' ? state.lastPermanentErrorAt : null
+          lastPermanentErrorAt: typeof state.lastPermanentErrorAt === 'number' ? state.lastPermanentErrorAt : null,
+          reprobeStreak: Number(state.reprobeStreak) || 0,
+          halfOpen: Boolean(state.halfOpen)
         });
         restored += 1;
       }

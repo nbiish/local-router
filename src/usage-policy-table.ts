@@ -34,13 +34,16 @@ export const PROVIDER_USAGE_POLICIES: Record<string, UsagePolicy> = {
   // --- subscription capacity (the only one, per operator 2026-11-18) -------
   zai: {
     class: 'subscription',
-    // The GLM coding plan meters over a rolling window. The operator reports
-    // five-hour cool times for this class of plan; the window is what a spent
-    // allowance must be parked for, so a 429 that says "limit resets" parks the
-    // member for the window instead of the 5-minute retry default.
+    // The GLM coding plan meters over a rolling ~5h window without publishing
+    // exact reset headers. Because usage may have started hours earlier outside
+    // Local Router (and rolling windows free capacity continuously), re-probe
+    // every 15-30m via the half-open circuit breaker so Local Router climbs
+    // back up the fallback chain as soon as subscription capacity returns.
     windowMinutes: 5 * 60,
+    reprobeMinutes: 15,
+    maxReprobeMinutes: 30,
     resetPublished: false,
-    note: 'GLM Coding Plan (api.z.ai) — the operator’s only subscription; rolling ~5h window, resets not published in headers'
+    note: 'GLM Coding Plan (api.z.ai) — rolling ~5h subscription window, resets not published; adaptive 15-30m half-open re-probe'
   },
 
   // --- metered paid keys ---------------------------------------------------

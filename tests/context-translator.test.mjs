@@ -149,6 +149,35 @@ test('translateContextForTarget remaps developer->system, strips foreign reasoni
   assert.equal(restored, `calling ${origId} and functions.run_test:0`);
 });
 
+test('buildSelfHealedRetryBody heals DeepSeek thinking-mode missing reasoning_content HTTP 400 in-situ', () => {
+  const outbound = {
+    model: 'deepseek-chat',
+    thinking: { type: 'enabled' },
+    messages: [
+      { role: 'user', content: 'List files' },
+      { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'ls', arguments: '{}' } }] },
+      { role: 'tool', tool_call_id: 'call_1', content: 'README.md' }
+    ]
+  };
+  const healed = buildSelfHealedRetryBody(
+    outbound,
+    400,
+    '{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API."}}'
+  );
+  assert.ok(healed, 'DeepSeek reasoning_content 400 must self-heal');
+  assert.ok(healed.healedFields.includes('messages[assistant].reasoning_content'));
+  assert.equal(healed.body.messages[1].reasoning_content, '');
+
+  // If all assistant messages already have reasoning_content, fall back to disabling thinking.
+  const second = buildSelfHealedRetryBody(
+    healed.body,
+    400,
+    '{"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API."}}'
+  );
+  assert.ok(second);
+  assert.deepEqual(second.body.thinking, { type: 'disabled' });
+});
+
 test('createToolCallIdRestoreTransform restores normalized IDs split across stream chunks', async () => {
   const reverseMap = new Map([['call_abcdef0123456789', 'toolu_01SplitChunkTestOriginalId']]);
   const transform = createToolCallIdRestoreTransform(reverseMap);

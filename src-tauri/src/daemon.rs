@@ -1,7 +1,9 @@
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -36,6 +38,63 @@ pub struct DaemonManager {
     resource_dir: Mutex<Option<PathBuf>>,
     stale_warning: Mutex<Option<String>>,
     port: u16,
+}
+
+/// Cross-process startup/handoff lock (`~/.config/local-router/daemon-<port>.lock`)
+/// shared with `bin/local-router.js` (`supervise --run` / `ensure`). While held
+/// by the Desktop App during an upgrade or restart, the LaunchAgent supervisor
+/// defers cleanly instead of racing to spawn a competing server instance.
+struct DaemonStartupLock {
+    path: PathBuf,
+}
+
+impl DaemonStartupLock {
+    fn acquire(port: u16) -> Option<Self> {
+        let home = user_home_dir()?;
+        let cfg_dir = home.join(".config").join("local-router");
+        let _ = std::fs::create_dir_all(&cfg_dir);
+        let lock_path = cfg_dir.join(format!("daemon-{}.lock", port));
+
+        for _ in 0..2 {
+            match OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+                Ok(mut f) => {
+                    let now_secs = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let _ = writeln!(
+                        f,
+                        "{{\"pid\":{},\"owner\":\"desktop-app\",\"port\":{},\"acquiredAtEpoch\":{}}}",
+                        std::process::id(),
+                        port,
+                        now_secs
+                    );
+                    return Some(Self { path: lock_path });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    // Reclaim stale locks (>45s old) left by crashed processes.
+                    let stale = std::fs::metadata(&lock_path)
+                        .and_then(|m| m.modified())
+                        .and_then(|t| SystemTime::now().duration_since(t).map_err(|_| std::io::Error::new(std::io::ErrorKind::Other, "clock")))
+                        .map(|age| age > Duration::from_secs(45))
+                        .unwrap_or(false);
+                    if stale {
+                        let _ = std::fs::remove_file(&lock_path);
+                        continue;
+                    }
+                    return None;
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for DaemonStartupLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 impl DaemonManager {
@@ -116,6 +175,7 @@ impl DaemonManager {
                 return;
             }
             RunningServerKind::StaleLocalRouter(found_ver) => {
+                let _startup_lock = DaemonStartupLock::acquire(self.port);
                 let found_label = found_ver.clone().unwrap_or_else(|| "legacy".to_string());
                 let Some(launcher) = self.resolve_launcher() else {
                     self.set_stale_warning(Some(format!(
@@ -163,6 +223,10 @@ impl DaemonManager {
             }
         }
 
+        let _startup_lock = DaemonStartupLock::acquire(self.port);
+        if self.is_running() {
+            return;
+        }
         println!("[daemon] Starting Local Router daemon on port {}...", self.port);
 
         let Some(launcher) = self.resolve_launcher() else {
@@ -213,6 +277,7 @@ impl DaemonManager {
     /// or version-mismatch banner). Also stops a daemon started outside the app
     /// via CLI stop / tracked state file.
     pub fn restart(&self) {
+        let _startup_lock = DaemonStartupLock::acquire(self.port);
         println!("[daemon] Restarting Local Router daemon...");
         self.kill_owned_child();
         self.stop_via_cli();
