@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Critical desktop streaming & fallback recovery release: fixes esbuild desktop bundle Response constructor bug (restoring full streaming SSE across fallback-models and eliminating agent stalls), isolates Pro/Business ML-DSA-65 lease checks completely off the normal loopback inference path with verified lease caching, fixes 13-digit epoch-ms x-ratelimit-reset header parsing so free/subscription models dynamically recover back up the chain, adds immediate client-disconnect abort during fallback loops, and adds an automated desktop-bundle streaming smoke test in CI."
+          releaseBody: "Production single-owner daemon & self-healing fallback recovery release: eliminates LaunchAgent vs Desktop App race via shared atomic daemon-<port>.lock, EADDRINUSE clean exit, and single-connector bridge-tunnel.pid deduplication; adds adaptive rolling-window subscription re-probing (15m->30m half-open circuit breaker so Z.ai 5h rolling windows reclaim top priority automatically even when used outside Local Router) plus bounded escalating re-probes for free/quota/retired models; fixes DeepSeek thinking-mode reasoning_content HTTP 400 in-situ; and statically bundles Cursor/Antigravity/Copilot/Modal/Ollama providers into the Desktop CJS binary."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true

@@ -78,6 +78,11 @@ import {
 import { loadExpertLogs, LogEntryTracker, createUsageSpyStream } from './expert-logs';
 import { durability, installCrashGuards, installShutdown, trackInFlight } from './durability';
 import { maybeAutoStartManagedBridge, stopBridgeTunnel } from './bridge-tunnel';
+import antigravityProvider from './providers/antigravity';
+import cursorProvider from './providers/cursor';
+import githubCopilotProvider from './providers/github-copilot';
+import modalProxyProvider from './providers/modal-proxy';
+import ollamaProvider from './providers/ollama';
 import { rotateKnownLogs } from './log-rotation';
 import { TrajectoryTracker, TrajectoryChain, TrajectoryExcludedTarget, TrajectoryRecord, TrajectoryReceipt, TrajectoryStage, migrateLegacyTracesIfNeeded, recordModalityTrajectory, resolveTrajectoryClient, storeReceipt } from './trajectories';
 import {
@@ -6788,8 +6793,23 @@ const configApiDeps = {
 
 registerConfigApiRoutes(app, configApiDeps);
 
+// Statically bundled specialized providers (OAuth / Modal / Ollama).
+// Static imports guarantee esbuild bundles them into the single-file Desktop
+// CJS binary (`local-router-server.cjs`) where dynamic `import(\`./providers/${name}\`)`
+// would fail with MODULE_NOT_FOUND and silently lose OAuth header resolution.
+const STATIC_SPECIALIZED_PROVIDERS: Record<string, ProxyProvider> = {
+  antigravity: antigravityProvider,
+  cursor: cursorProvider,
+  'github-copilot': githubCopilotProvider,
+  'modal-proxy': modalProxyProvider,
+  ollama: ollamaProvider
+};
+
 // Lazy load provider module
 async function loadProvider(name: string): Promise<ProxyProvider | null> {
+  if (STATIC_SPECIALIZED_PROVIDERS[name]) {
+    return STATIC_SPECIALIZED_PROVIDERS[name];
+  }
   try {
     const mod = await import(`./providers/${name}`);
     return mod.default || mod;
@@ -10797,17 +10817,26 @@ async function executeFallbackRoute(
       ? { ...body, model: stage.model }
       : buildFailoverPreservedBody(body, stage.model);
 
-    for (let attempt = 1; attempt <= stage.attempts; attempt += 1) {
+    // Half-open recovery probe: when a previously parked free or subscription
+    // model's cooldown/re-probe timer expires, probe it ONCE (zero sleep retry)
+    // so recovered capacity immediately reclaims top priority while still-spent
+    // windows fail fast in <1s and cascade smoothly down the list.
+    const probeVerdict = healthRegistry.mayAttempt(fallbackRoute.id, stage.model);
+    const isHalfOpenProbe = probeVerdict.allowed && Boolean(probeVerdict.halfOpen);
+    const effectiveStageAttempts = isHalfOpenProbe ? 1 : stage.attempts;
+
+    for (let attempt = 1; attempt <= effectiveStageAttempts; attempt += 1) {
       if (abortIfClientGone()) return;
       const fallbackData = {
         route: fallbackRoute.id,
         stage: stage.stage,
         stageIndex: stageIndex + 1,
-        stageAttempts: stage.attempts,
+        stageAttempts: effectiveStageAttempts,
         attempt,
         targetModel: stage.model,
         totalStages: plan.length,
         primaryStage: stage.primary,
+        ...(isHalfOpenProbe ? { halfOpenProbe: true } : {}),
         requirePrivateTee: fallbackRoute.id === PRIVATE_TEE_ROUTE_ID,
         failoverErrorType: isClassifiedFailoverError(lastFailure?.errorType || '') ? (lastFailure as AttemptFailure).errorType : undefined
       };
@@ -10882,8 +10911,8 @@ async function executeFallbackRoute(
         providerErrorPreview: sanitizeDiagnosticText(result.error.responseText || '', 280)
       };
 
-      const canRetrySameMember = isRetryableAgainstSameMember(result.error.errorType);
-      const willRetrySameMember = canRetrySameMember && attempt < stage.attempts;
+      const canRetrySameMember = !isHalfOpenProbe && isRetryableAgainstSameMember(result.error.errorType);
+      const willRetrySameMember = canRetrySameMember && attempt < effectiveStageAttempts;
 
       if (willRetrySameMember || stageIndex < plan.length - 1) {
         const waitSeconds = willRetrySameMember ? fallbackRetryDelaySeconds(attempt) : 0;
@@ -13115,9 +13144,53 @@ if (shouldServe) {
 // shouldServe and isMainModule defined at top
 
 const bindHost = process.env.LOCAL_ROUTER_BIND_ALL === 'true' ? '0.0.0.0' : '127.0.0.1';
+const PROXY_STATE_FILE = path.join(LOCAL_ROUTER_CONFIG_DIR, 'proxy-state.json');
+
+function writeActiveProxyState(): void {
+  try {
+    fs.mkdirSync(LOCAL_ROUTER_CONFIG_DIR, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      PROXY_STATE_FILE,
+      `${JSON.stringify({
+        pid: process.pid,
+        port: PORT,
+        host: bindHost,
+        version: process.env.LOCAL_ROUTER_BUNDLED_VERSION || process.env.npm_package_version || null,
+        startedAt: new Date().toISOString()
+      }, null, 2)}\n`,
+      { mode: 0o600 }
+    );
+  } catch { /* non-fatal */ }
+}
+
+function clearOwnProxyState(): void {
+  try {
+    if (!fs.existsSync(PROXY_STATE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(PROXY_STATE_FILE, 'utf8'));
+    if (raw && raw.pid === process.pid) {
+      fs.unlinkSync(PROXY_STATE_FILE);
+    }
+  } catch { /* non-fatal */ }
+}
+
+let serverV6: ReturnType<typeof app.listen> | null = null;
 const server = shouldServe ? app.listen(PORT, bindHost, () => {
   console.log(`Local Router OpenAI-compatible proxy running on http://localhost:${PORT}`);
   console.log(`[Security] Bound to ${bindHost}${bindHost === '127.0.0.1' ? ' (loopback only — set LOCAL_ROUTER_BIND_ALL=true for all interfaces)' : ' (all interfaces)'}`);
+  writeActiveProxyState();
+
+  // Bind IPv6 loopback ONLY after winning the primary IPv4 bind so a racing
+  // duplicate instance can never split-bind ::1 or spawn a duplicate tunnel.
+  if (bindHost === '127.0.0.1') {
+    serverV6 = app.listen(PORT, '::1', () => {
+      console.log('[Security] Also bound to ::1 (IPv6 loopback — dual-stack localhost)');
+    });
+    serverV6.on('error', (err: any) => {
+      console.warn('[Security] IPv6 loopback bind failed; continuing IPv4-only:',
+        sanitizeDiagnosticText(String(err?.message || err)));
+    });
+    serverV6.on('upgrade', handleHttpUpgrade);
+  }
   // Restore quarantine/health memory before any request is served, so the first
   // request after a restart does not re-walk members that were known dead.
   // Fails open: a missing or corrupt file starts clean with a warning.
@@ -13153,6 +13226,7 @@ const server = shouldServe ? app.listen(PORT, bindHost, () => {
       // Gracefully terminate any managed cloudflared child while preserving
       // autoStart intent so the next launch/update resumes HTTPS routing automatically.
       try { stopBridgeTunnel({ preserveAutoStart: true, syncControlPlane: false }); } catch { /* best effort */ }
+      clearOwnProxyState();
     }
   });
 
@@ -13206,21 +13280,13 @@ const server = shouldServe ? app.listen(PORT, bindHost, () => {
   localBackendProbeTimer.unref?.();
 }) : null;
 
-// Dual-stack loopback: several IDEs (VS Code Copilot Chat and friends) resolve
-// `localhost` to ::1 first; an IPv4-only socket means their ollama probe hits
-// ECONNREFUSED and surfaces the misleading "Unable to verify Ollama server
-// version" error even though the proxy is healthy. Bind the IPv6 loopback
-// alongside 127.0.0.1 (loopback-only posture unchanged); skip when the
-// operator opted into LAN-wide binding (0.0.0.0 covers the intent) and
-// degrade gracefully on hosts without IPv6.
-const serverV6 = shouldServe && bindHost === '127.0.0.1'
-  ? app.listen(PORT, '::1', () => {
-    console.log('[Security] Also bound to ::1 (IPv6 loopback — dual-stack localhost)');
-  })
-  : null;
-serverV6?.on('error', (err: any) => {
-  console.warn('[Security] IPv6 loopback bind failed; continuing IPv4-only:',
-    sanitizeDiagnosticText(String(err?.message || err)));
+server?.on('error', (err: any) => {
+  if (err?.code === 'EADDRINUSE') {
+    console.warn(`[daemon] Port ${PORT} on ${bindHost} is already bound by an active instance; exiting duplicate cleanly.`);
+    process.exit(0);
+  }
+  console.error(`[daemon] Fatal HTTP listen error on ${bindHost}:${PORT}:`, sanitizeDiagnosticText(String(err?.message || err)));
+  process.exit(1);
 });
 
 const wss = new WebSocketServer({ noServer: true });
@@ -13333,7 +13399,6 @@ function handleHttpUpgrade(request: any, socket: any, head: any) {
 }
 
 server?.on('upgrade', handleHttpUpgrade);
-serverV6?.on('upgrade', handleHttpUpgrade);
 
 export {
   estimateRequestContext,

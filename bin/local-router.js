@@ -746,11 +746,117 @@ async function ensureOllamaBackendOnPort(backendPort) {
  * Safe to call from boot services, shell profiles, and shims on every
  * invocation. Exit codes: 0 router running, 1 router could not be started.
  */
+function daemonLockPath(port) {
+  return path.join(CONFIG_DIR, `daemon-${port || DEFAULT_PORT}.lock`);
+}
+
+function isPidAliveLocal(pid) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err && err.code === 'EPERM';
+  }
+}
+
+/**
+ * Inspect whether another supervisor (e.g., Desktop App `daemon.rs` during an
+ * upgrade or restart) currently holds the atomic startup lock for `port`.
+ * Automatically clears stale locks whose owning PID is dead or older than 45s.
+ */
+function isDaemonLockActive(port) {
+  const lockPath = daemonLockPath(port);
+  try {
+    if (!fs.existsSync(lockPath)) return false;
+    const st = fs.statSync(lockPath);
+    const raw = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    const ageMs = Date.now() - (Date.parse(raw?.acquiredAt || '') || st.mtimeMs);
+    if (raw?.pid && raw.pid !== process.pid && isPidAliveLocal(raw.pid) && ageMs < 45_000) {
+      return true;
+    }
+    try { fs.unlinkSync(lockPath); } catch { /* raced */ }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function acquireDaemonLock(port, owner = 'cli') {
+  ensureConfigDir();
+  const lockPath = daemonLockPath(port);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      try {
+        fs.writeFileSync(
+          fd,
+          `${JSON.stringify({ pid: process.pid, owner, port, acquiredAt: new Date().toISOString() })}\n`,
+          'utf8'
+        );
+      } finally {
+        fs.closeSync(fd);
+      }
+      return { lockPath, pid: process.pid };
+    } catch (err) {
+      if (err && err.code === 'EEXIST') {
+        if (!isDaemonLockActive(port)) continue;
+        return null;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+function releaseDaemonLock(handle) {
+  if (!handle || !handle.lockPath) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(handle.lockPath, 'utf8'));
+    if (raw && raw.pid === handle.pid) {
+      fs.unlinkSync(handle.lockPath);
+    }
+  } catch { /* already gone */ }
+}
+
 async function cmdEnsure(options) {
   const current = await probeServer(options.host, options.port);
   if (current.running && current.kind === 'local-router') {
     await ensureOllamaBackendOnPort(OLLAMA_BACKEND_PORT);
     console.log(`Local Router already enforcing ${options.host}:${options.port} (ollama backend on ${OLLAMA_BACKEND_PORT}).`);
+    return 0;
+  }
+  const lock = acquireDaemonLock(options.port, 'cli-ensure');
+  if (!lock) {
+    // Another owner (e.g., Desktop App upgrading/restarting) is already transitioning
+    // this port — wait briefly and re-probe instead of spawning a duplicate server.
+    for (let i = 0; i < 16; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const recheck = await probeServer(options.host, options.port);
+      if (recheck.running && recheck.kind === 'local-router') {
+        return 0;
+      }
+      if (!isDaemonLockActive(options.port)) break;
+    }
+    const retryLock = acquireDaemonLock(options.port, 'cli-ensure');
+    if (!retryLock) return 0;
+    try {
+      return await cmdEnsureUnlocked(options);
+    } finally {
+      releaseDaemonLock(retryLock);
+    }
+  }
+  try {
+    return await cmdEnsureUnlocked(options);
+  } finally {
+    releaseDaemonLock(lock);
+  }
+}
+
+async function cmdEnsureUnlocked(options) {
+  const current = await probeServer(options.host, options.port);
+  if (current.running && current.kind === 'local-router') {
+    await ensureOllamaBackendOnPort(OLLAMA_BACKEND_PORT);
     return 0;
   }
   if (current.running) {
@@ -1126,10 +1232,6 @@ function installWatchdogLaunchAgent(ensureArgs) {
     '    </dict>',
     '    <key>ThrottleInterval</key>',
     '    <integer>15</integer>',
-    // A long drift-correction tick: catches the case where the process is alive
-    // but has lost the port, which KeepAlive cannot see.
-    '    <key>StartInterval</key>',
-    '    <integer>600</integer>',
     '    <key>StandardOutPath</key>',
     `    <string>${path.join(CONFIG_DIR, 'launchd.log')}</string>`,
     '    <key>StandardErrorPath</key>',
@@ -1227,6 +1329,11 @@ async function runSupervisorLoop(options) {
 
   const ensureRunning = async () => {
     if (restarting) return;
+    if (isDaemonLockActive(options.port)) {
+      console.log(`[supervise] ${stamp()} another owner holds daemon-${options.port}.lock — deferring restart`);
+      consecutiveFailures = 0;
+      return;
+    }
     restarting = true;
     try {
       console.log(`[supervise] ${stamp()} router is down — re-ensuring ${options.host}:${options.port}`);

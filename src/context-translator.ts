@@ -506,6 +506,34 @@ export function buildSelfHealedRetryBody(
     healedFields.push('max_completion_tokens->max_tokens');
   }
 
+  // 5. DeepSeek thinking-mode `reasoning_content` requirement on multi-turn tool calls:
+  // when a conversation fails over from another provider (so earlier assistant turns lack
+  // `reasoning_content`), DeepSeek returns HTTP 400:
+  //   "The `reasoning_content` in the thinking mode must be passed back to the API."
+  // Backfill `reasoning_content: ""` on assistant messages lacking it so thinking mode
+  // succeeds in-situ; if already populated, disable thinking for this failover turn.
+  if (
+    lower.includes('reasoning_content') &&
+    /must be passed|required|missing|thinking mode/.test(lower)
+  ) {
+    let backfilled = false;
+    if (Array.isArray(next.messages)) {
+      next.messages = next.messages.map((m: any) => {
+        if (m && typeof m === 'object' && m.role === 'assistant' && m.reasoning_content === undefined) {
+          backfilled = true;
+          return { ...m, reasoning_content: '' };
+        }
+        return m;
+      });
+    }
+    if (backfilled) {
+      healedFields.push('messages[assistant].reasoning_content');
+    } else if (next.thinking && typeof next.thinking === 'object' && next.thinking.type !== 'disabled') {
+      next.thinking = { type: 'disabled' };
+      healedFields.push('thinking:disabled');
+    }
+  }
+
   if (healedFields.length === 0) return null;
   return { body: next, healedFields };
 }

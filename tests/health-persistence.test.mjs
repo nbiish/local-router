@@ -137,31 +137,69 @@ test('a permanent 404 quarantines on ONE strike with a long park', () => {
   assert.ok(verdict.until - Date.now() > 20 * 60 * 1000, 'park must be long, not the retry default');
 });
 
-test('GLM window exhaustion parks for five hours', () => {
+test('GLM rolling-window exhaustion uses adaptive 15-30m half-open re-probing and recovers immediately on answer', () => {
   healthRegistry.reset();
+  const t0 = Date.now();
+  // First rolling-window exhaustion parks on strike 1 for ~15m (re-probe #1)
+  // rather than blindly parking 5h, so externally-started 5h windows recover promptly.
   healthRegistry.recordOutcome({
     chainId: 'chain-g',
-    model: 'zai-glm',
+    model: 'zai-glm-5.4',
     provider: 'zai',
     outcome: 'failed',
     errorType: 'upstream_http_rate_limit',
-    bodyText: 'You have reached your usage limit for this plan.'
+    bodyText: 'You have reached your usage limit for this plan.',
+    at: t0
   });
-  // Three strikes are required for a retryable class.
+  const firstVerdict = healthRegistry.mayAttempt('chain-g', 'zai-glm-5.4');
+  assert.equal(firstVerdict.allowed, false);
+  const firstMin = (firstVerdict.until - t0) / 60_000;
+  assert.ok(firstMin >= 14 && firstMin <= 16, `expected ~15m initial rolling-window re-probe, got ${firstMin.toFixed(1)}m`);
+
+  // Simulate cooldown expiry -> enters half-open state for 1 fast probe.
+  const tAfterFirst = firstVerdict.until + 1000;
   healthRegistry.recordOutcome({
-    chainId: 'chain-g', model: 'zai-glm', provider: 'zai',
-    outcome: 'failed', errorType: 'upstream_http_rate_limit',
-    bodyText: 'You have reached your usage limit for this plan.'
+    chainId: 'chain-g',
+    model: 'zai-glm-5.4',
+    provider: 'zai',
+    outcome: 'failed',
+    errorType: 'upstream_http_rate_limit',
+    bodyText: 'You have reached your usage limit for this plan.',
+    at: t0 - 20 * 60_000
   });
+  const halfOpenVerdict = healthRegistry.mayAttempt('chain-g', 'zai-glm-5.4');
+  assert.equal(halfOpenVerdict.allowed, true);
+  assert.equal(halfOpenVerdict.halfOpen, true, 'expired park must enter half-open recovery mode');
+
+  // If the half-open probe fails again, it re-parks immediately on strike 1 with escalated backoff (~21m).
+  const tProbeFail = Date.now();
   healthRegistry.recordOutcome({
-    chainId: 'chain-g', model: 'zai-glm', provider: 'zai',
-    outcome: 'failed', errorType: 'upstream_http_rate_limit',
-    bodyText: 'You have reached your usage limit for this plan.'
+    chainId: 'chain-g',
+    model: 'zai-glm-5.4',
+    provider: 'zai',
+    outcome: 'failed',
+    errorType: 'upstream_http_rate_limit',
+    bodyText: 'You have reached your usage limit for this plan.',
+    at: tProbeFail
   });
-  const verdict = healthRegistry.mayAttempt('chain-g', 'zai-glm');
-  assert.equal(verdict.allowed, false);
-  const hours = (verdict.until - Date.now()) / HOUR;
-  assert.ok(hours > 4.5, `expected ~5h park for a window exhaustion, got ${hours.toFixed(2)}h`);
+  const secondVerdict = healthRegistry.mayAttempt('chain-g', 'zai-glm-5.4');
+  assert.equal(secondVerdict.allowed, false);
+  const secondMin = (secondVerdict.until - tProbeFail) / 60_000;
+  assert.ok(secondMin >= 19 && secondMin <= 31, `expected escalated ~21-30m re-probe, got ${secondMin.toFixed(1)}m`);
+  assert.equal(healthRegistry.diagnostics('chain-g', 'zai-glm-5.4').reprobeStreak, 1);
+
+  // Answering resets halfOpen + reprobeStreak back to 0 so the subscription reclaims top priority.
+  healthRegistry.recordOutcome({
+    chainId: 'chain-g',
+    model: 'zai-glm-5.4',
+    provider: 'zai',
+    outcome: 'answered',
+    at: tAfterFirst
+  });
+  const recovered = healthRegistry.diagnostics('chain-g', 'zai-glm-5.4');
+  assert.equal(recovered.quarantined, false);
+  assert.equal(recovered.halfOpen, false);
+  assert.equal(recovered.reprobeStreak, 0);
 });
 
 test('diagnostics state inference honestly', () => {

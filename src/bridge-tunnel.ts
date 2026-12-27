@@ -114,6 +114,71 @@ export function bridgeStatePath(): string {
   return machineConfigPath('bridge-state.json');
 }
 
+export function bridgePidPath(): string {
+  return machineConfigPath('bridge-tunnel.pid');
+}
+
+function readTrackedBridgePid(): { pid: number; tokenFile?: string } | null {
+  try {
+    const p = bridgePidPath();
+    if (!fs.existsSync(p)) return null;
+    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (parsed && Number.isInteger(parsed.pid) && parsed.pid > 1) {
+      return { pid: parsed.pid, tokenFile: typeof parsed.tokenFile === 'string' ? parsed.tokenFile : undefined };
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+function writeTrackedBridgePid(pid: number | null, tokenFile?: string): void {
+  const p = bridgePidPath();
+  try {
+    if (!pid || pid <= 1) {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+      return;
+    }
+    fs.mkdirSync(path.dirname(p), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(
+      p,
+      `${JSON.stringify({ pid, ownerPid: process.pid, tokenFile: tokenFile || null, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+      { mode: 0o600 }
+    );
+  } catch { /* non-fatal */ }
+}
+
+/**
+ * Terminate any stale orphaned `cloudflared` connector left behind by an earlier
+ * router instance using the same managed token file so two connectors never race.
+ */
+function cleanupOrphanedBridgeProcess(expectedTokenFile: string): void {
+  const tracked = readTrackedBridgePid();
+  if (!tracked || tracked.pid === state.pid) return;
+  try {
+    process.kill(tracked.pid, 0);
+  } catch {
+    writeTrackedBridgePid(null);
+    return;
+  }
+  // Verify the PID is actually a `cloudflared` process referencing our token file
+  // before signaling it (guards against OS PID reuse).
+  let looksLikeOurCloudflared = false;
+  try {
+    if (process.platform === 'win32') {
+      const r = spawnSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${tracked.pid}").CommandLine`], { encoding: 'utf8', timeout: 2000, windowsHide: true });
+      const cmd = String(r.stdout || '').toLowerCase();
+      looksLikeOurCloudflared = cmd.includes('cloudflared') && cmd.includes(path.basename(expectedTokenFile).toLowerCase());
+    } else {
+      const r = spawnSync('ps', ['-p', String(tracked.pid), '-o', 'command='], { encoding: 'utf8', timeout: 1500 });
+      const cmd = String(r.stdout || '').toLowerCase();
+      looksLikeOurCloudflared = cmd.includes('cloudflared') && cmd.includes(path.basename(expectedTokenFile).toLowerCase());
+    }
+  } catch { /* ignore */ }
+  if (looksLikeOurCloudflared) {
+    try { process.kill(tracked.pid, 'SIGTERM'); } catch { /* ignore */ }
+  }
+  writeTrackedBridgePid(null);
+}
+
 /** Read the non-secret managed-bridge auto-start preference (`bridge-state.json`). */
 export function loadBridgeAutoStart(): boolean {
   const filePath = bridgeStatePath();
@@ -407,6 +472,7 @@ export async function startBridgeTunnel(options: {
       throw err;
     }
     // Token is NEVER placed in argv; cloudflared reads it from the 0600 file.
+    cleanupOrphanedBridgeProcess(tokenFile);
     args = ['tunnel', 'run', '--protocol', 'http2', '--token-file', tokenFile];
   } else {
     args = ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', `http://127.0.0.1:${port}`];
@@ -423,6 +489,9 @@ export async function startBridgeTunnel(options: {
   state.publicUrl = null;
   state.startedAt = new Date().toISOString();
   state.lastError = null;
+  if (desiredMode === 'named-token' && child.pid) {
+    writeTrackedBridgePid(child.pid, tokenFile);
+  }
 
   const parseQuickUrl = (chunk: Buffer) => {
     const text = chunk.toString('utf8');
@@ -442,6 +511,8 @@ export async function startBridgeTunnel(options: {
       state.child = null;
       state.pid = null;
       state.mode = 'stopped';
+      const tracked = readTrackedBridgePid();
+      if (tracked && tracked.pid === child.pid) writeTrackedBridgePid(null);
     }
   });
 
@@ -511,6 +582,7 @@ export function stopBridgeTunnel(options: {
   state.pid = null;
   state.mode = 'stopped';
   state.publicUrl = null;
+  writeTrackedBridgePid(null);
   if (options.syncControlPlane !== false && evaluateAccountLeaseStatus().paired) {
     void refreshLeaseFromControlPlane({ bridgeActive: false, maxRetries: 0 }).catch(() => {});
   }

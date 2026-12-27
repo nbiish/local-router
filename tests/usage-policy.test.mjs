@@ -207,3 +207,69 @@ test('provider aliases resolve to their canonical row', () => {
   assert.equal(usagePolicyFor('xiaomi').class, 'paid');
   assert.equal(usagePolicyFor('llama_cpp').class, 'local');
 });
+
+test('Z.ai RPM burst code 1302 gets 60s burst hint, rolling window re-probes 15m->30m, and 404/quota escalate cleanly with caps', () => {
+  const zaiPolicy = usagePolicyFor('zai');
+  assert.equal(zaiPolicy.reprobeMinutes, 15);
+  assert.equal(zaiPolicy.maxReprobeMinutes, 30);
+
+  // Z.ai RPM/concurrency burst code 1302 -> 60s short burst, NOT rolling-window park.
+  const burst = decideCooldown({
+    policy: zaiPolicy,
+    errorType: 'upstream_http_rate_limit',
+    bodyText: '{"error":{"code":"1302","message":"Rate limit reached for requests"}}',
+    defaultRetrySeconds: 300,
+    defaultAuthSeconds: 1800
+  });
+  assert.equal(burst.seconds, 60);
+  assert.equal(burst.evidence.source, 'body-hint');
+
+  // Z.ai rolling-window exhaustion -> 15m -> ~21m -> 30m cap.
+  const w0 = decideCooldown({
+    policy: zaiPolicy,
+    errorType: 'upstream_http_rate_limit',
+    bodyText: 'You have reached your usage limit for this plan.',
+    defaultRetrySeconds: 300,
+    defaultAuthSeconds: 1800,
+    reprobeStreak: 0
+  });
+  const w2 = decideCooldown({
+    policy: zaiPolicy,
+    errorType: 'upstream_http_rate_limit',
+    bodyText: 'You have reached your usage limit for this plan.',
+    defaultRetrySeconds: 300,
+    defaultAuthSeconds: 1800,
+    reprobeStreak: 2
+  });
+  assert.equal(w0.seconds, 15 * 60);
+  assert.equal(w2.seconds, 30 * 60);
+
+  // Retired free 404 escalates 30m -> 60m -> 120m -> 240m cap (never permanently deletes).
+  const nf0 = decideCooldown({
+    policy: usagePolicyFor('openrouter'),
+    errorType: 'upstream_model_not_found',
+    defaultRetrySeconds: 300,
+    defaultAuthSeconds: 1800,
+    reprobeStreak: 0
+  });
+  const nf4 = decideCooldown({
+    policy: usagePolicyFor('openrouter'),
+    errorType: 'upstream_model_not_found',
+    defaultRetrySeconds: 300,
+    defaultAuthSeconds: 1800,
+    reprobeStreak: 4
+  });
+  assert.equal(nf0.seconds, 1800);
+  assert.equal(nf4.seconds, 4 * 3600);
+
+  // Unpublished quota / 402 escalates up to 2h cap so topped-up balances or daily resets recover.
+  const q4 = decideCooldown({
+    policy: usagePolicyFor('xiaomi-mimo'),
+    errorType: 'upstream_http_quota',
+    defaultRetrySeconds: 300,
+    defaultAuthSeconds: 1800,
+    defaultQuotaSeconds: 1800,
+    reprobeStreak: 4
+  });
+  assert.equal(q4.seconds, 2 * 3600);
+});

@@ -36,6 +36,16 @@ export interface UsagePolicy {
    * retry default wastes every stage that touches it.
    */
   windowMinutes?: number;
+  /**
+   * Rolling-window re-probe interval (minutes) when `resetPublished` is false.
+   * Because usage on a rolling subscription (e.g. Z.ai 5h plan) may have begun
+   * hours earlier outside Local Router, probing periodically lets Local Router
+   * climb back up the fallback chain and reclaim subscription capacity as soon
+   * as the rolling window frees tokens rather than waiting a blind full window.
+   */
+  reprobeMinutes?: number;
+  /** Ceiling for rolling-window re-probe escalation (minutes, <= windowMinutes). */
+  maxReprobeMinutes?: number;
   /** Does the provider publish machine-readable reset info? If not, we infer. */
   resetPublished?: boolean;
   /** Free-form evidence note; the docs/usage/<provider>.txt file carries the long form. */
@@ -134,9 +144,13 @@ export function parseResetHint(bodyText: string): ResetEvidence | null {
   }
 
   // The most common real shape (measured 2026-11-18 on OpenRouter free tier):
-  // "temporarily rate-limited upstream. Please retry shortly".
-  if (/retry shortly|temporarily rate.?limited|please try again|slow down/.test(text)) {
-    return { seconds: 60, source: 'body-hint', inferred: true, detail: 'burst hint ("retry shortly")' };
+  // "temporarily rate-limited upstream. Please retry shortly", plus Z.ai's
+  // RPM/concurrency burst code 1302 ("Rate limit reached for requests").
+  if (
+    /retry shortly|temporarily rate.?limited|please try again|slow down|rate limit reached for requests/.test(text)
+    || /"code"\s*:\s*"?1302"?/.test(text)
+  ) {
+    return { seconds: 60, source: 'body-hint', inferred: true, detail: 'burst hint ("retry shortly" / RPM burst)' };
   }
 
   return null;
@@ -173,6 +187,22 @@ export interface CooldownInput {
   defaultAuthSeconds: number;
   /** Class default for quota exhaustion when no header/window is published (seconds). */
   defaultQuotaSeconds?: number;
+  /**
+   * Consecutive failed half-open re-probes since the initial park (0 on first park).
+   * Used to apply bounded escalating backoff so recovered free/subscription models
+   * are reclaimed quickly while persistently retired/unfunded endpoints stop thrashing.
+   */
+  reprobeStreak?: number;
+}
+
+const MAX_QUOTA_AUTH_REPROBE_SECONDS = 2 * 60 * 60; // 2h ceiling for quota/auth/payment re-probes
+const MAX_PERMANENT_REPROBE_SECONDS = 4 * 60 * 60;  // 4h ceiling for retired/404 model re-probes
+
+function envPosInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
 }
 
 /**
@@ -182,6 +212,7 @@ export interface CooldownInput {
  */
 export function decideCooldown(input: CooldownInput): CooldownDecision {
   const { policy, errorType, headers, bodyText } = input;
+  const reprobeStreak = Math.max(0, Math.floor(input.reprobeStreak ?? 0));
 
   // Tier 1: a published header always wins — the provider told us exactly.
   const fromHeader = headers ? parseResetHeaders(headers) : null;
@@ -193,12 +224,35 @@ export function decideCooldown(input: CooldownInput): CooldownDecision {
     };
   }
 
-  // Auth / payment classes cannot heal by waiting a few minutes.
+  // Auth / payment / permanent-404 classes cannot heal by waiting a few minutes.
   const isAuthClass = errorType === 'upstream_http_auth' || errorType === 'upstream_http_payment_required';
+  const isPermanentClass = errorType === 'upstream_route_not_found' || errorType === 'upstream_model_not_found';
 
-  // A subscription whose whole window is spent stays parked for the window.
+  // A subscription whose rolling window is spent: if the provider does not
+  // publish exact reset timestamps (`reprobeMinutes` configured), probe
+  // periodically (e.g. 15m -> 20m -> 30m) rather than parking blindly for the
+  // entire 5-hour window — usage may have started hours earlier outside Local
+  // Router and rolling windows free capacity continuously.
   const windowMinutes = policy?.windowMinutes;
-  if (windowMinutes && !isAuthClass && bodyText && looksLikeWindowExhaustion(bodyText)) {
+  if (windowMinutes && !isAuthClass && !isPermanentClass && bodyText && looksLikeWindowExhaustion(bodyText)) {
+    if (policy?.reprobeMinutes && policy.resetPublished !== true) {
+      const baseMin = envPosInt('LOCAL_ROUTER_SUBSCRIPTION_REPROBE_MIN', policy.reprobeMinutes);
+      const maxMin = Math.min(
+        windowMinutes,
+        envPosInt('LOCAL_ROUTER_SUBSCRIPTION_REPROBE_MAX', policy.maxReprobeMinutes ?? Math.max(baseMin * 2, 30))
+      );
+      const stepMin = reprobeStreak === 0
+        ? baseMin
+        : reprobeStreak === 1
+          ? Math.round(baseMin + (maxMin - baseMin) * 0.4)
+          : maxMin;
+      const seconds = Math.max(60, Math.min(stepMin, maxMin) * 60);
+      return {
+        seconds,
+        evidence: { seconds, source: 'window', inferred: true, detail: `rolling window ${windowMinutes}m (re-probe ${Math.round(seconds / 60)}m)` },
+        reason: `subscription rolling window (${windowMinutes}m) exhausted — re-probing in ${Math.round(seconds / 60)}m to reclaim capacity`
+      };
+    }
     return {
       seconds: windowMinutes * 60,
       evidence: { seconds: windowMinutes * 60, source: 'window', inferred: false, detail: `window ${windowMinutes}m` },
@@ -217,19 +271,24 @@ export function decideCooldown(input: CooldownInput): CooldownDecision {
     };
   }
 
-  // Tier 3: class default, recorded as a guess.
-  // Quota exhaustion (e.g. OpenCode Zen FreeUsageLimitError) gets the longer
-  // quota default rather than the 5-minute transient burst default so free-tier
-  // quota limits stop thrashing every few minutes.
+  // Tier 3: class default with bounded escalating re-probe on repeated misses.
   const isQuotaClass = errorType === 'upstream_http_quota';
-  const seconds = isAuthClass
-    ? input.defaultAuthSeconds
-    : isQuotaClass
-      ? (input.defaultQuotaSeconds ?? input.defaultAuthSeconds)
-      : input.defaultRetrySeconds;
+  const mult = reprobeStreak > 0 ? Math.min(2 ** reprobeStreak, isPermanentClass ? 8 : 4) : 1;
+  let seconds: number;
+  if (isPermanentClass) {
+    seconds = Math.min(input.defaultAuthSeconds * mult, MAX_PERMANENT_REPROBE_SECONDS);
+  } else if (isAuthClass) {
+    seconds = Math.min(input.defaultAuthSeconds * mult, MAX_QUOTA_AUTH_REPROBE_SECONDS);
+  } else if (isQuotaClass) {
+    const baseQuota = input.defaultQuotaSeconds ?? input.defaultAuthSeconds;
+    seconds = Math.min(baseQuota * mult, MAX_QUOTA_AUTH_REPROBE_SECONDS);
+  } else {
+    seconds = input.defaultRetrySeconds;
+  }
+  const streakNote = reprobeStreak > 0 ? ` (re-probe #${reprobeStreak + 1})` : '';
   return {
     seconds,
-    evidence: { seconds, source: 'default', inferred: true, detail: `${errorType} class default` },
-    reason: `no reset published or stated — ${errorType} class default`
+    evidence: { seconds, source: 'default', inferred: true, detail: `${errorType} class default${streakNote}` },
+    reason: `no reset published or stated — ${errorType} class default${streakNote}`
   };
 }
