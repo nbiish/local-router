@@ -5618,7 +5618,7 @@ function readEntriesFromStoreDir(dir: string): { entries: Record<string, string>
   if (!bin) {
     throw new Error(`${compat.detail} Install external pqc-secrets CLI to unlock this external store.`);
   }
-  const output = execPqcBin(['export'], { env: { PQC_CONFIG_DIR: dir }, timeout: 120000 });
+  const output = execPqcBin(['export'], { env: { PQC_CONFIG_DIR: dir }, timeout: 15000 });
   return { entries: parseExportLinesToMap(output || ''), engine: 'external-cli' };
 }
 
@@ -5678,6 +5678,10 @@ function execPqcBin(args: string[], options: { input?: string; env?: NodeJS.Proc
 
   const timeout = options.timeout || 120000;
 
+  const stdio: ['ignore' | 'pipe', 'pipe', 'pipe'] = options.input === undefined
+    ? ['ignore', 'pipe', 'pipe']
+    : ['pipe', 'pipe', 'pipe'];
+
   if (process.platform === 'win32' && (bin.endsWith('.cmd') || bin.endsWith('.bat'))) {
     let realBin = bin;
     try { realBin = fs.realpathSync(bin); } catch { /* keep unresolved bin path */ }
@@ -5692,7 +5696,8 @@ function execPqcBin(args: string[], options: { input?: string; env?: NodeJS.Proc
           input: options.input,
           encoding: 'utf8',
           timeout,
-          env: spawnEnv
+          env: spawnEnv,
+          stdio
         });
       } catch (err: any) {
         // Fall back to shell invocation if direct uv spawn fails
@@ -5703,7 +5708,8 @@ function execPqcBin(args: string[], options: { input?: string; env?: NodeJS.Proc
       encoding: 'utf8',
       timeout,
       env: spawnEnv,
-      shell: true
+      shell: true,
+      stdio
     });
   }
 
@@ -5711,7 +5717,8 @@ function execPqcBin(args: string[], options: { input?: string; env?: NodeJS.Proc
     input: options.input,
     encoding: 'utf8',
     timeout,
-    env: spawnEnv
+    env: spawnEnv,
+    stdio
   });
 }
 

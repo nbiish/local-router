@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Desktop UX & stability release: eliminates the blank white window hang on cold start, updates, and daemon restarts via a non-blocking adaptive boot splash + 30s/45s readiness auto-navigation across launch, tray, and updater flows; builds on v1.2.20 single-owner daemon arbitration, adaptive 15-30m rolling-window Z.ai subscription recovery, half-open circuit breaker, DeepSeek thinking-mode self-healing, and statically bundled OAuth providers."
+          releaseBody: "Desktop startup & bundled PQC runtime release: packages the FIPS 203 pqc-secrets dispatcher and darwin/arm64 native engine directly inside the Desktop App bundle (eliminating 120s macOS TCC removable-volume hangs when unlocking vault.pqc on updated builds), tightens PQC CLI startup timeout to 15s with closed stdin, skips external CLI stop when the app owns its bundled server with a 5s bounded fallback timeout, and preserves v1.2.21 adaptive non-blocking boot splash + v1.2.20 single-owner daemon and adaptive rolling-window fallback recovery."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true

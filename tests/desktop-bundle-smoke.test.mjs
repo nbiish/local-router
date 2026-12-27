@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { scrubbedEnv } from './test-env.mjs';
+import { getPqcBinPath } from '../build/pqc-bin-path.js';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -35,6 +36,26 @@ test('desktop esbuild bundle contains zero Express Response/Request constructors
       /\b(?:new\s+)?\w*express\w*\.(?:Response|Request)\b/.test(bundleSource),
       false,
       'Desktop CJS bundle must never reference express.Response or express.Request as runtime values'
+    );
+
+    // 1b. Verify bundled pqc-secrets helpers are packaged inside bundleDir/bin
+    //     and preferred ahead of external symlinks / PATH entries.
+    for (const helper of ['pqc-secrets', 'pqc-secrets.cmd', 'pqc-secrets.darwin-arm64']) {
+      assert.equal(
+        existsSync(join(bundleDir, 'bin', helper)),
+        true,
+        `Desktop bundle must include bin/${helper} inside the app resource directory`
+      );
+    }
+    const resolvedBin = getPqcBinPath({
+      bundleDir,
+      cwd: workDir,
+      homeDir: workDir,
+      env: { PATH: '' }
+    });
+    assert.ok(
+      resolvedBin.startsWith(join(bundleDir, 'bin')),
+      `Expected getPqcBinPath() to resolve inside bundled ${join(bundleDir, 'bin')}, got: ${resolvedBin}`
     );
 
     // 2. Start a mock OpenAI-compatible SSE upstream server.

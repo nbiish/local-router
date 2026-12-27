@@ -1,7 +1,7 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -237,13 +237,21 @@ impl DaemonManager {
                     EXPECTED_APP_VERSION
                 );
                 self.kill_owned_child();
-                self.stop_via_cli();
                 self.stop_via_state_file();
-                for _ in 0..12 {
+                for _ in 0..8 {
                     if !self.is_running() {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(250));
+                }
+                if self.is_running() {
+                    self.stop_via_cli();
+                    for _ in 0..8 {
+                        if !self.is_running() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
                 }
                 if self.is_running() {
                     self.set_stale_warning(Some(format!(
@@ -331,8 +339,16 @@ impl DaemonManager {
         );
         println!("[daemon] Restarting Local Router daemon...");
         self.kill_owned_child();
-        self.stop_via_cli();
         self.stop_via_state_file();
+        for _ in 0..8 {
+            if !self.is_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if self.is_running() {
+            self.stop_via_cli();
+        }
         // Give the OS a beat to release the listen port before rebinding.
         std::thread::sleep(Duration::from_millis(350));
         self.ensure_started();
@@ -342,10 +358,15 @@ impl DaemonManager {
     /// (e.g. `local-router start` from a terminal) is left running.
     pub fn stop(&self) {
         if self.kill_owned_child() {
-            // `local-router start` detaches the real server process and exits,
-            // so our child handle may only be the launcher. Confirm shutdown
-            // through the CLI / state file when applicable.
-            self.stop_via_cli();
+            // Bundled servers exit directly when killed above; only invoke the
+            // external CLI stop if a detached launcher left port 11434 live.
+            if self.is_running() {
+                self.stop_via_state_file();
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            if self.is_running() {
+                self.stop_via_cli();
+            }
             println!("[daemon] Stopped the Local Router daemon owned by this app.");
         } else {
             println!("[daemon] Daemon was not started by this app; leaving it running.");
@@ -446,18 +467,42 @@ impl DaemonManager {
         let Some(mut cmd) = self.stop_command() else {
             return;
         };
-        match cmd.output() {
-            Ok(out) if out.status.success() => {
-                println!("[daemon] Stopped Local Router via the CLI.");
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let Ok(mut child) = cmd.spawn() else {
+            eprintln!("[daemon] Failed to spawn the CLI stop command.");
+            return;
+        };
+        // Bound CLI stop to 5s so a symlinked external-volume CLI blocked by
+        // macOS TCC or a stalled WSL bridge can never freeze app quit/restart.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if status.success() {
+                        println!("[daemon] Stopped Local Router via the CLI.");
+                    } else {
+                        eprintln!("[daemon] CLI stop exited with {}.", status);
+                    }
+                    return;
+                }
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        eprintln!("[daemon] CLI stop timed out after 5s; killing helper.");
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => {
+                    eprintln!("[daemon] Failed waiting on CLI stop: {}", e);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
             }
-            Ok(out) => {
-                eprintln!(
-                    "[daemon] CLI stop exited with {}: {}",
-                    out.status,
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-            }
-            Err(e) => eprintln!("[daemon] Failed to run the CLI stop: {}", e),
         }
     }
 
