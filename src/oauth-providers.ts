@@ -835,6 +835,32 @@ export function resetHostOAuthCache(): void {
 }
 
 /**
+ * Refresh a single host OAuth provider (`antigravity` or `cursor`) on a
+ * dedicated worker thread when no local stored session exists yet. Used by
+ * async `/api/oauth/status/:provider` and `/api/oauth/login/cursor` endpoints
+ * so fresh IDE logins are adopted immediately after logout without ever
+ * blocking the Node.js event loop.
+ */
+export async function refreshHostOAuthSessionAsync(
+  provider: 'antigravity' | 'cursor',
+  options?: { timeoutMs?: number }
+): Promise<OAuthProviderState | null> {
+  if (process.env.LOCAL_ROUTER_SKIP_HOST_OAUTH_PROBE === 'true') {
+    return null;
+  }
+  const stored = loadStore()[provider];
+  if (stored && stored.accessToken) {
+    return stored;
+  }
+  const timeoutMs = options?.timeoutMs ?? 1500;
+  const detected = provider === 'antigravity'
+    ? await detectLocalAntigravitySessionAsync({ timeoutMs })
+    : await detectLocalCursorSessionAsync({ timeoutMs });
+  hostOAuthCache[provider] = { state: detected, updatedAt: Date.now() };
+  return detected;
+}
+
+/**
  * Asynchronously probe host Antigravity & Cursor sessions on background worker
  * threads, hydrating `hostOAuthCache` and the `0600` OAuth store without ever
  * blocking the main event loop. Concurrent calls share one in-flight probe.
@@ -1162,6 +1188,9 @@ export function clearOAuthCredentials(provider: OAuthProviderId): void {
   delete store[provider];
   saveStore(store);
   delete DEVICE_FLOW_PENDING[provider];
+  if (provider === 'antigravity' || provider === 'cursor') {
+    delete hostOAuthCache[provider];
+  }
 }
 
 // ---------------------------------------------------------------------------
