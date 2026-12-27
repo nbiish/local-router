@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Desktop startup & bundled PQC runtime release: packages the FIPS 203 pqc-secrets dispatcher and darwin/arm64 native engine directly inside the Desktop App bundle (eliminating 120s macOS TCC removable-volume hangs when unlocking vault.pqc on updated builds), tightens PQC CLI startup timeout to 15s with closed stdin, skips external CLI stop when the app owns its bundled server with a 5s bounded fallback timeout, and preserves v1.2.21 adaptive non-blocking boot splash + v1.2.20 single-owner daemon and adaptive rolling-window fallback recovery."
+          releaseBody: "Desktop startup & splash navigation fix: replaces the about:blank + eval() splash with a self-contained static data:text/html splash (webview-data-url) and AtomicBool dashboard-commit tracking, eliminating the macOS WKWebView wry pending_scripts bug that overwrote /config with the spinner after boot as well as the wry window.url() nil-URL panic; builds on v1.2.22 bundled pqc-secrets runtime and bounded stop/export timeouts."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
