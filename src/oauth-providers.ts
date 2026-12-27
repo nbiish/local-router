@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { AddressInfo } from 'node:net';
+import { Worker } from 'node:worker_threads';
 
 /**
  * OAuth / subscription-based provider support for Local Router.
@@ -370,6 +371,108 @@ export function readSqliteKey(dbPath: string, key: string): string | null {
   return null;
 }
 
+const SQLITE_WORKER_SCRIPT = `
+const fs = require('node:fs');
+const { parentPort, workerData } = require('node:worker_threads');
+(function run() {
+  const candidates = Array.isArray(workerData?.candidatePaths) ? workerData.candidatePaths : [];
+  const keys = Array.isArray(workerData?.keys) ? workerData.keys : [];
+  const primaryKey = keys[0];
+  let DatabaseSync = null;
+  try {
+    ({ DatabaseSync } = require('node:sqlite'));
+  } catch {
+    parentPort?.postMessage({ ok: false, values: null });
+    return;
+  }
+  if (!DatabaseSync || !primaryKey) {
+    parentPort?.postMessage({ ok: false, values: null });
+    return;
+  }
+  for (const dbPath of candidates) {
+    try {
+      if (!dbPath || !fs.existsSync(dbPath)) continue;
+      const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
+      try {
+        const stmt = db.prepare('SELECT value FROM ItemTable WHERE key = ?');
+        const readKey = (k) => {
+          const row = stmt.get(k);
+          if (row && typeof row.value === 'string') return row.value;
+          if (row && Buffer.isBuffer(row.value)) return row.value.toString('utf8');
+          return null;
+        };
+        const firstVal = readKey(primaryKey);
+        if (!firstVal) continue;
+        const values = { [primaryKey]: firstVal };
+        for (let i = 1; i < keys.length; i += 1) {
+          values[keys[i]] = readKey(keys[i]);
+        }
+        parentPort?.postMessage({ ok: true, dbPath, values });
+        return;
+      } finally {
+        try { db.close(); } catch { /* ignore */ }
+      }
+    } catch {
+      /* continue to next candidate */
+    }
+  }
+  parentPort?.postMessage({ ok: true, dbPath: null, values: null });
+})();
+`;
+
+/**
+ * Read ItemTable keys from the first readable SQLite candidate DB on a
+ * dedicated worker thread so macOS App Data TCC prompts (or slow disk I/O)
+ * never block the main Node.js event loop or delay HTTP server startup.
+ */
+export function readSqliteKeysAsync(
+  candidatePaths: string[],
+  keys: string[],
+  timeoutMs = 60_000
+): Promise<{ dbPath: string | null; values: Record<string, string | null> | null }> {
+  if (!candidatePaths.length || !keys.length) {
+    return Promise.resolve({ dbPath: null, values: null });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let worker: Worker | null = null;
+    const finish = (result: { dbPath: string | null; values: Record<string, string | null> | null }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (worker) {
+        const w = worker;
+        worker = null;
+        void w.terminate().catch(() => {});
+      }
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      finish({ dbPath: null, values: null });
+    }, Math.max(1000, timeoutMs));
+    timer.unref?.();
+
+    try {
+      worker = new Worker(SQLITE_WORKER_SCRIPT, {
+        eval: true,
+        execArgv: [],
+        workerData: { candidatePaths, keys }
+      });
+      worker.unref?.();
+      worker.once('message', (msg: any) => {
+        finish({
+          dbPath: typeof msg?.dbPath === 'string' ? msg.dbPath : null,
+          values: msg?.values && typeof msg.values === 'object' ? msg.values : null
+        });
+      });
+      worker.once('error', () => finish({ dbPath: null, values: null }));
+      worker.once('exit', () => finish({ dbPath: null, values: null }));
+    } catch {
+      finish({ dbPath: null, values: null });
+    }
+  });
+}
+
 function parseNestedTokenProto(buf: Buffer): {
   accessToken: string;
   refreshToken: string;
@@ -479,42 +582,65 @@ export function parseAntigravityOauthTokenProto(rawVal: string): {
  * Detects an active Antigravity login session on the current system (Windows/macOS/Linux).
  * If found and valid, returns the hydrated OAuthProviderState and updates the persisted store.
  */
+function buildAntigravityStateFromRaw(rawVal: string): OAuthProviderState | null {
+  const parsed = parseAntigravityOauthTokenProto(rawVal);
+  if (!parsed || !parsed.accessToken) return null;
+
+  const state: OAuthProviderState = {
+    provider: "antigravity",
+    authType: "oauth-pkce",
+    accessToken: parsed.accessToken,
+    refreshToken: parsed.refreshToken,
+    expiresAt: parsed.expiresAt,
+    accountId: "antigravity-local",
+    accountLabel: "Antigravity IDE (detected)",
+    lastRefreshedAt: Date.now()
+  };
+
+  try {
+    const store = loadStore();
+    const existing = store.antigravity;
+    // Do not re-persist a host session the user explicitly logged out of;
+    // isSessionSuppressed drops the marker itself for a genuinely fresh login.
+    if (!isSessionSuppressed("antigravity", state) && (!existing || !existing.accessToken || (existing.expiresAt < parsed.expiresAt))) {
+      store.antigravity = state;
+      saveStore(store);
+    }
+  } catch {
+    /* ignore write failure */
+  }
+
+  return state;
+}
+
 export function detectLocalAntigravitySession(): OAuthProviderState | null {
   const dbPaths = getAntigravityStateDbPaths();
   for (const dbPath of dbPaths) {
     const rawVal = readSqliteKey(dbPath, "antigravityUnifiedStateSync.oauthToken");
     if (!rawVal) continue;
-
-    const parsed = parseAntigravityOauthTokenProto(rawVal);
-    if (!parsed || !parsed.accessToken) continue;
-
-    const state: OAuthProviderState = {
-      provider: "antigravity",
-      authType: "oauth-pkce",
-      accessToken: parsed.accessToken,
-      refreshToken: parsed.refreshToken,
-      expiresAt: parsed.expiresAt,
-      accountId: "antigravity-local",
-      accountLabel: "Antigravity IDE (detected)",
-      lastRefreshedAt: Date.now()
-    };
-
-    try {
-      const store = loadStore();
-      const existing = store.antigravity;
-      // Do not re-persist a host session the user explicitly logged out of;
-      // isSessionSuppressed drops the marker itself for a genuinely fresh login.
-      if (!isSessionSuppressed("antigravity", state) && (!existing || !existing.accessToken || (existing.expiresAt < parsed.expiresAt))) {
-        store.antigravity = state;
-        saveStore(store);
-      }
-    } catch {
-      /* ignore write failure */
-    }
-
-    return state;
+    const state = buildAntigravityStateFromRaw(rawVal);
+    if (state) return state;
   }
   return null;
+}
+
+/**
+ * Non-blocking worker-thread variant of `detectLocalAntigravitySession()`.
+ * Safe to invoke after `app.listen()` so external-app SQLite/TCC prompts never
+ * delay localhost gateway startup or block HTTP requests.
+ */
+export async function detectLocalAntigravitySessionAsync(
+  options?: { candidatePaths?: string[]; timeoutMs?: number }
+): Promise<OAuthProviderState | null> {
+  const candidates = options?.candidatePaths ?? getAntigravityStateDbCandidatePaths();
+  const res = await readSqliteKeysAsync(
+    candidates,
+    ["antigravityUnifiedStateSync.oauthToken"],
+    options?.timeoutMs ?? 60_000
+  );
+  const rawVal = res.values?.["antigravityUnifiedStateSync.oauthToken"];
+  if (!rawVal) return null;
+  return buildAntigravityStateFromRaw(rawVal);
 }
 
 /**
@@ -574,10 +700,53 @@ export function getCursorStateDbPaths(): string[] {
  * Detects an active Cursor session on the current system (Windows/macOS/Linux).
  * If found and valid, returns the hydrated OAuthProviderState and updates the persisted store.
  */
-export function detectLocalCursorSession(): OAuthProviderState | null {
+function buildCursorStateFromFields(fields: {
+  tokenVal: string;
+  refreshTokenVal: string;
+  emailVal: string;
+  membershipVal: string;
+}): OAuthProviderState {
+  let expiresAt = Date.now() + 30 * 24 * 3600_000;
+  try {
+    const parts = fields.tokenVal.split(".");
+    if (parts.length === 3) {
+      const payload = JSON.parse(Buffer.from(parts[1], "base64").toString("utf8"));
+      if (payload.exp) {
+        expiresAt = Number(payload.exp) * 1000;
+      }
+    }
+  } catch {}
+
+  const accountLabel = fields.membershipVal ? `${fields.emailVal} (${fields.membershipVal})` : fields.emailVal;
+  const state: OAuthProviderState = {
+    provider: "cursor",
+    authType: "oauth-pkce",
+    accessToken: fields.tokenVal,
+    refreshToken: fields.refreshTokenVal,
+    expiresAt,
+    accountId: fields.emailVal,
+    accountLabel,
+    lastRefreshedAt: Date.now()
+  };
+
+  try {
+    const store = loadStore();
+    const existing = store.cursor;
+    // Do not re-persist a host session the user explicitly logged out of;
+    // isSessionSuppressed drops the marker itself for a genuinely fresh login.
+    if (!isSessionSuppressed("cursor", state) && (!existing || !existing.accessToken || (existing.expiresAt < expiresAt))) {
+      store.cursor = state;
+      saveStore(store);
+    }
+  } catch {}
+
+  return state;
+}
+
+function detectCursorEnvSession(): OAuthProviderState | null {
   const envToken = process.env.CURSOR_API_KEY || process.env.CURSOR_TOKEN;
   if (envToken && typeof envToken === "string") {
-    const state: OAuthProviderState = {
+    return {
       provider: "cursor",
       authType: "oauth-pkce",
       accessToken: envToken,
@@ -587,56 +756,134 @@ export function detectLocalCursorSession(): OAuthProviderState | null {
       accountLabel: "Cursor (Environment Variable)",
       lastRefreshedAt: Date.now()
     };
-    return state;
   }
+  return null;
+}
+
+export function detectLocalCursorSession(): OAuthProviderState | null {
+  const envState = detectCursorEnvSession();
+  if (envState) return envState;
 
   const dbPaths = getCursorStateDbPaths();
   for (const dbPath of dbPaths) {
     const tokenVal = readSqliteKey(dbPath, "cursorAuth/accessToken");
     if (!tokenVal || typeof tokenVal !== "string") continue;
 
-    const refreshTokenVal = readSqliteKey(dbPath, "cursorAuth/refreshToken") || "";
-    const emailVal = readSqliteKey(dbPath, "cursorAuth/cachedEmail") || "user";
-    const membershipVal = readSqliteKey(dbPath, "cursorAuth/stripeMembershipType") || "";
-
-    let expiresAt = Date.now() + 30 * 24 * 3600_000;
-    try {
-      const parts = tokenVal.split(".");
-      if (parts.length === 3) {
-        const payload = JSON.parse(Buffer.from(parts[1], "base64").toString("utf8"));
-        if (payload.exp) {
-          expiresAt = Number(payload.exp) * 1000;
-        }
-      }
-    } catch {}
-
-    const accountLabel = membershipVal ? `${emailVal} (${membershipVal})` : emailVal;
-    const state: OAuthProviderState = {
-      provider: "cursor",
-      authType: "oauth-pkce",
-      accessToken: tokenVal,
-      refreshToken: refreshTokenVal,
-      expiresAt,
-      accountId: emailVal,
-      accountLabel,
-      lastRefreshedAt: Date.now()
-    };
-
-    try {
-      const store = loadStore();
-      const existing = store.cursor;
-      // Do not re-persist a host session the user explicitly logged out of;
-      // isSessionSuppressed drops the marker itself for a genuinely fresh login.
-      if (!isSessionSuppressed("cursor", state) && (!existing || !existing.accessToken || (existing.expiresAt < expiresAt))) {
-        store.cursor = state;
-        saveStore(store);
-      }
-    } catch {}
-
-    return state;
+    return buildCursorStateFromFields({
+      tokenVal,
+      refreshTokenVal: readSqliteKey(dbPath, "cursorAuth/refreshToken") || "",
+      emailVal: readSqliteKey(dbPath, "cursorAuth/cachedEmail") || "user",
+      membershipVal: readSqliteKey(dbPath, "cursorAuth/stripeMembershipType") || ""
+    });
   }
 
   return null;
+}
+
+/**
+ * Non-blocking worker-thread variant of `detectLocalCursorSession()`.
+ * Reads all 4 Cursor auth keys in a single read-only SQLite open on a worker
+ * thread so macOS App Data TCC prompts never stall boot or HTTP handlers.
+ */
+export async function detectLocalCursorSessionAsync(
+  options?: { candidatePaths?: string[]; timeoutMs?: number }
+): Promise<OAuthProviderState | null> {
+  const envState = detectCursorEnvSession();
+  if (envState) return envState;
+
+  const candidates = options?.candidatePaths ?? getCursorStateDbCandidatePaths();
+  const res = await readSqliteKeysAsync(
+    candidates,
+    [
+      "cursorAuth/accessToken",
+      "cursorAuth/refreshToken",
+      "cursorAuth/cachedEmail",
+      "cursorAuth/stripeMembershipType"
+    ],
+    options?.timeoutMs ?? 60_000
+  );
+  const tokenVal = res.values?.["cursorAuth/accessToken"];
+  if (!tokenVal || typeof tokenVal !== "string") return null;
+
+  return buildCursorStateFromFields({
+    tokenVal,
+    refreshTokenVal: res.values?.["cursorAuth/refreshToken"] || "",
+    emailVal: res.values?.["cursorAuth/cachedEmail"] || "user",
+    membershipVal: res.values?.["cursorAuth/stripeMembershipType"] || ""
+  });
+}
+
+let nonBlockingHostOAuthMode = false;
+const HOST_OAUTH_CACHE_TTL_MS = 5 * 60 * 1000;
+const hostOAuthCache: Partial<Record<'antigravity' | 'cursor', { state: OAuthProviderState | null; updatedAt: number }>> = {};
+let hostOAuthWarmInFlight: Promise<{ antigravity: OAuthProviderState | null; cursor: OAuthProviderState | null }> | null = null;
+
+/**
+ * Enable or disable non-blocking host OAuth session lookups.
+ * Live router servers enable this before `app.listen()` so neither startup nor
+ * `/config/providers` ever runs synchronous external-app SQLite opens on the
+ * Node.js event loop. Direct CLI helpers and unit tests leave it `false`.
+ */
+export function enableNonBlockingHostOAuthMode(enabled = true): void {
+  nonBlockingHostOAuthMode = Boolean(enabled);
+}
+
+/** Clear the in-memory async host OAuth cache (used in tests or after logout). */
+export function resetHostOAuthCache(): void {
+  delete hostOAuthCache.antigravity;
+  delete hostOAuthCache.cursor;
+}
+
+/**
+ * Asynchronously probe host Antigravity & Cursor sessions on background worker
+ * threads, hydrating `hostOAuthCache` and the `0600` OAuth store without ever
+ * blocking the main event loop. Concurrent calls share one in-flight probe.
+ */
+export function warmHostOAuthSessionsAsync(options?: {
+  log?: boolean;
+  force?: boolean;
+  timeoutMs?: number;
+  antigravityCandidatePaths?: string[];
+  cursorCandidatePaths?: string[];
+}): Promise<{ antigravity: OAuthProviderState | null; cursor: OAuthProviderState | null }> {
+  if (process.env.LOCAL_ROUTER_SKIP_HOST_OAUTH_PROBE === 'true') {
+    return Promise.resolve({ antigravity: null, cursor: null });
+  }
+  if (hostOAuthWarmInFlight && !options?.force) {
+    return hostOAuthWarmInFlight;
+  }
+  const run = (async () => {
+    const [agRes, curRes] = await Promise.allSettled([
+      detectLocalAntigravitySessionAsync({
+        candidatePaths: options?.antigravityCandidatePaths,
+        timeoutMs: options?.timeoutMs
+      }),
+      detectLocalCursorSessionAsync({
+        candidatePaths: options?.cursorCandidatePaths,
+        timeoutMs: options?.timeoutMs
+      })
+    ]);
+    const now = Date.now();
+    const antigravity = agRes.status === 'fulfilled' ? agRes.value : null;
+    const cursor = curRes.status === 'fulfilled' ? curRes.value : null;
+    hostOAuthCache.antigravity = { state: antigravity, updatedAt: now };
+    hostOAuthCache.cursor = { state: cursor, updatedAt: now };
+    if (options?.log !== false) {
+      if (antigravity) {
+        console.log('[oauth] Detected active Antigravity session on host system (' + (antigravity.accountLabel || 'authenticated') + ').');
+      }
+      if (cursor) {
+        console.log('[oauth] Detected active Cursor session on host system (' + (cursor.accountLabel || 'authenticated') + ').');
+      }
+    }
+    return { antigravity, cursor };
+  })().finally(() => {
+    if (hostOAuthWarmInFlight === run) {
+      hostOAuthWarmInFlight = null;
+    }
+  });
+  hostOAuthWarmInFlight = run;
+  return run;
 }
 
 /**
@@ -847,6 +1094,19 @@ export function getOAuthProviderConfig(provider: OAuthProviderId) {
   return PROVIDER_CONFIG[provider];
 }
 
+function readCachedHostOAuthSession(provider: 'antigravity' | 'cursor'): OAuthProviderState | null {
+  if (provider === 'cursor') {
+    const envState = detectCursorEnvSession();
+    if (envState) return envState;
+  }
+  const cached = hostOAuthCache[provider];
+  const now = Date.now();
+  if (!cached || (now - cached.updatedAt) > HOST_OAUTH_CACHE_TTL_MS) {
+    void warmHostOAuthSessionsAsync({ log: false }).catch(() => {});
+  }
+  return cached?.state ?? null;
+}
+
 export function getOAuthState(provider: OAuthProviderId): OAuthProviderState | undefined {
   const store = loadStore();
   const state = store[provider];
@@ -854,11 +1114,15 @@ export function getOAuthState(provider: OAuthProviderId): OAuthProviderState | u
     return state;
   }
   if (provider === "antigravity") {
-    const detected = detectLocalAntigravitySession();
+    const detected = nonBlockingHostOAuthMode
+      ? readCachedHostOAuthSession("antigravity")
+      : detectLocalAntigravitySession();
     if (detected && !isSessionSuppressed(provider, detected)) return detected;
   }
   if (provider === "cursor") {
-    const detected = detectLocalCursorSession();
+    const detected = nonBlockingHostOAuthMode
+      ? readCachedHostOAuthSession("cursor")
+      : detectLocalCursorSession();
     if (detected && !isSessionSuppressed(provider, detected)) return detected;
   }
   return undefined;
