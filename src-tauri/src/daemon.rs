@@ -254,6 +254,15 @@ impl DaemonManager {
                     }
                 }
                 if self.is_running() {
+                    self.stop_via_verified_port_owner();
+                    for _ in 0..10 {
+                        if !self.is_running() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                }
+                if self.is_running() {
                     self.set_stale_warning(Some(format!(
                         "Older server ({}) still holds :{} — run `local-router stop` in WSL/terminal then Restart Server",
                         found_label, self.port
@@ -348,6 +357,21 @@ impl DaemonManager {
         }
         if self.is_running() {
             self.stop_via_cli();
+            for _ in 0..8 {
+                if !self.is_running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+        if self.is_running() {
+            self.stop_via_verified_port_owner();
+            for _ in 0..8 {
+                if !self.is_running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
         // Give the OS a beat to release the listen port before rebinding.
         std::thread::sleep(Duration::from_millis(350));
@@ -535,7 +559,54 @@ impl DaemonManager {
         if pid <= 1 || pid == std::process::id() as u64 {
             return;
         }
+        let Some(cmdline) = process_command_line(pid) else {
+            return;
+        };
+        if !command_line_is_local_router_server(&cmdline) {
+            eprintln!(
+                "[daemon] Ignoring stale proxy-state.json PID {}: command line did not match Local Router server.",
+                pid
+            );
+            return;
+        }
         terminate_pid(pid);
+    }
+
+    /// Fail-closed fallback when `proxy-state.json` is stale or missing (for
+    /// example an orphaned older Desktop App server left holding port 11434).
+    /// Requires BOTH:
+    ///   1. HTTP health probe confirms `127.0.0.1:<port>` is Local Router
+    ///      (never `ForeignServer`), AND
+    ///   2. OS process command-line inspection confirms the listening PID is a
+    ///      Local Router Node server before calling `terminate_pid`.
+    fn stop_via_verified_port_owner(&self) {
+        if !matches!(
+            self.probe_running_server(),
+            RunningServerKind::StaleLocalRouter(_) | RunningServerKind::MatchingLocalRouter
+        ) {
+            return;
+        }
+        let self_pid = std::process::id() as u64;
+        for pid in find_listening_pids_on_port(self.port) {
+            if pid <= 1 || pid == self_pid {
+                continue;
+            }
+            let Some(cmdline) = process_command_line(pid) else {
+                continue;
+            };
+            if command_line_is_local_router_server(&cmdline) {
+                println!(
+                    "[daemon] Stopping verified orphaned Local Router server PID {} on port {}.",
+                    pid, self.port
+                );
+                terminate_pid(pid);
+            } else {
+                eprintln!(
+                    "[daemon] Refusing to terminate PID {} on port {}: command line did not match Local Router server.",
+                    pid, self.port
+                );
+            }
+        }
     }
 
     fn kill_owned_child(&self) -> bool {
@@ -608,6 +679,164 @@ fn terminate_pid(pid: u64) {
     let _ = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .output();
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn address_matches_exact_port(addr: &str, port: u16) -> bool {
+    let port_str = port.to_string();
+    addr.rsplit_once(':')
+        .map(|(_, p)| p == port_str)
+        .unwrap_or(false)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_netstat_listening_pids(output: &str, port: u16) -> Vec<u64> {
+    let mut pids = Vec::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        if !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        if !cols[3].eq_ignore_ascii_case("LISTENING") {
+            continue;
+        }
+        if !address_matches_exact_port(cols[1], port) {
+            continue;
+        }
+        if let Ok(pid) = cols[cols.len() - 1].parse::<u64>() {
+            if pid > 1 && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+fn parse_lsof_pids(output: &str) -> Vec<u64> {
+    let mut pids = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix('p') {
+            if let Ok(pid) = rest.parse::<u64>() {
+                if pid > 1 && !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
+    pids
+}
+
+/// Fail-closed allowlist verifying a candidate PID's command line is an actual
+/// Local Router Node server process (never Ollama, cloudflared, GUI binaries,
+/// or unrelated Node servers).
+fn command_line_is_local_router_server(cmdline: &str) -> bool {
+    let lower = cmdline.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    if lower.contains("local-router.exe") || lower.contains("ollama") || lower.contains("cloudflared") {
+        return false;
+    }
+    let normalized = lower.replace('\\', "/");
+    if normalized.contains("local-router-server.cjs") {
+        return true;
+    }
+    normalized.contains("local-router")
+        && (normalized.contains("/build/index.js")
+            || normalized.contains("/src/index.ts")
+            || normalized.contains("/bin/local-router.js"))
+}
+
+#[cfg(target_os = "windows")]
+fn find_listening_pids_on_port(port: u16) -> Vec<u64> {
+    let mut cmd = Command::new("netstat");
+    cmd.args(["-ano"]);
+    no_window(&mut cmd);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let pids = parse_netstat_listening_pids(&String::from_utf8_lossy(&out.stdout), port);
+            if !pids.is_empty() {
+                return pids;
+            }
+        }
+    }
+    let mut ps = Command::new("powershell");
+    ps.args([
+        "-NoProfile",
+        "-Command",
+        &format!(
+            "(Get-NetTCPConnection -LocalPort {} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique) -join ','",
+            port
+        ),
+    ]);
+    no_window(&mut ps);
+    let mut pids = Vec::new();
+    if let Ok(out) = ps.output() {
+        if out.status.success() {
+            for tok in String::from_utf8_lossy(&out.stdout).split(|c: char| c == ',' || c.is_whitespace()) {
+                if let Ok(pid) = tok.trim().parse::<u64>() {
+                    if pid > 1 && !pids.contains(&pid) {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_listening_pids_on_port(port: u16) -> Vec<u64> {
+    if let Ok(out) = Command::new("lsof")
+        .args(["-nP", &format!("-iTCP:{}", port), "-sTCP:LISTEN", "-Fp"])
+        .output()
+    {
+        if out.status.success() {
+            let pids = parse_lsof_pids(&String::from_utf8_lossy(&out.stdout));
+            if !pids.is_empty() {
+                return pids;
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+fn process_command_line(pid: u64) -> Option<String> {
+    let mut cmd = Command::new("powershell");
+    cmd.args([
+        "-NoProfile",
+        "-Command",
+        &format!(
+            "(Get-CimInstance Win32_Process -Filter 'ProcessId={}').CommandLine",
+            pid
+        ),
+    ]);
+    no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn process_command_line(pid: u64) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "args="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// Locate a usable Node.js executable across GUI launches (Finder, Windows
@@ -735,8 +964,56 @@ fn pass_inbound_access_key(cmd: &mut Command) {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_health_payload, RunningServerKind};
+    use super::{
+        classify_health_payload, command_line_is_local_router_server, parse_lsof_pids,
+        parse_netstat_listening_pids, RunningServerKind,
+    };
     use serde_json::json;
+
+    #[test]
+    fn netstat_parser_matches_exact_ipv4_and_ipv6_ports_only() {
+        let sample = "\
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    127.0.0.1:11434        0.0.0.0:0              LISTENING       27304
+  TCP    [::1]:11434            [::]:0                 LISTENING       27304
+  TCP    127.0.0.1:211434       0.0.0.0:0              LISTENING       99999
+  TCP    127.0.0.1:11434        127.0.0.1:54321        ESTABLISHED     88888
+  UDP    127.0.0.1:11434        *:*                                    77777
+";
+        assert_eq!(parse_netstat_listening_pids(sample, 11434), vec![27304]);
+    }
+
+    #[test]
+    fn lsof_parser_extracts_unique_valid_pids() {
+        let sample = "p36144\nf898\np36144\np1\np42680\n";
+        assert_eq!(parse_lsof_pids(sample), vec![36144, 42680]);
+    }
+
+    #[test]
+    fn local_router_server_cmdline_allowlist_accepts_servers() {
+        assert!(command_line_is_local_router_server(
+            r#""C:\Program Files\nodejs\node.exe" "\\?\C:\ProgramData\Local Router\server\local-router-server.cjs""#
+        ));
+        assert!(command_line_is_local_router_server(
+            "/usr/local/bin/node /Applications/Local Router.app/Contents/Resources/server/local-router-server.cjs"
+        ));
+        assert!(command_line_is_local_router_server(
+            "node /opt/workspace/local-router/build/index.js"
+        ));
+    }
+
+    #[test]
+    fn local_router_server_cmdline_allowlist_rejects_foreign_and_gui() {
+        assert!(!command_line_is_local_router_server(""));
+        assert!(!command_line_is_local_router_server("/usr/local/bin/ollama serve"));
+        assert!(!command_line_is_local_router_server(
+            r#""C:\Program Files\Local Router\local-router.exe""#
+        ));
+        assert!(!command_line_is_local_router_server("node /tmp/my-other-app/server.js"));
+        assert!(!command_line_is_local_router_server(
+            "/opt/homebrew/bin/cloudflared tunnel run --token-file /tmp/local-router.token"
+        ));
+    }
 
     #[test]
     fn matching_local_router_version_is_kept() {
