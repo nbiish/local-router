@@ -248,6 +248,16 @@ async function fetchWithTimeout(url, timeoutMs = 1200, init = {}) {
 
 async function probeServer(host, port) {
   const baseUrl = `http://${host}:${port}`;
+  const health = await fetchWithTimeout(`${baseUrl}/api/health`);
+  if (health && health.ok) {
+    try {
+      const payload = await health.json();
+      if (payload && (payload.app === 'local-router' || (payload.limits && payload.state && payload.state.configDir))) {
+        return { running: true, kind: 'local-router', baseUrl, appVersion: payload.appVersion || null };
+      }
+    } catch { /* fall through */ }
+  }
+
   const providerConfigs = await fetchWithTimeout(`${baseUrl}/api/provider-configs`);
   if (providerConfigs && providerConfigs.ok) {
     return { running: true, kind: 'local-router', baseUrl };
@@ -307,22 +317,58 @@ function readStateFile(filePath) {
  * Find all PIDs with an IPv4/IPv6 socket listening on `port`.
  * Returns an array of unique integer PIDs (may be empty).
  */
+function addressMatchesExactPort(addr, port) {
+  const text = String(addr || '').trim();
+  const idx = text.lastIndexOf(':');
+  if (idx === -1) return false;
+  return text.slice(idx + 1) === String(port);
+}
+
+function commandLineLooksLikeLocalRouterServer(commandLine) {
+  const line = String(commandLine || '').trim().toLowerCase();
+  if (!line) return false;
+  if (line.includes('local-router.exe') || line.includes('ollama') || line.includes('cloudflared')) {
+    return false;
+  }
+  const normalized = line.replace(/\\/g, '/');
+  if (normalized.includes('local-router-server.cjs')) return true;
+  return normalized.includes('local-router')
+    && (normalized.includes('/build/index.js')
+      || normalized.includes('/src/index.ts')
+      || normalized.includes('/bin/local-router.js'));
+}
+
 function findPidsOnPort(port) {
   if (IS_WIN) {
-    // Windows: `netstat -ano` prints proto/local/foreign/state/PID. The local address ends with
-    // `:PORT` for listeners on both IPv4 (1.2.3.4:PORT) and IPv6 ([::]:PORT); last column is PID.
-    const result = spawnSync('netstat', ['-ano', '-p', 'tcp'], { encoding: 'utf8', timeout: 3000 });
-    if (!result.stdout) return [];
-    const suffix = `:${port}`;
+    // Windows: `netstat -ano` (no `-p tcp` filter so both IPv4 and IPv6
+    // `[::1]:PORT` listeners are included). Match exact port after last `:`.
     const pids = [];
-    for (const line of result.stdout.split(/\r?\n/)) {
-      const cols = line.trim().split(/\s+/);
-      if (cols.length < 5) continue;
-      if (!/^tcp$/i.test(cols[0])) continue;
-      if (cols[3] !== 'LISTENING') continue;
-      if (!cols[1].endsWith(suffix)) continue;
-      const pid = Number.parseInt(cols[cols.length - 1], 10);
-      if (Number.isInteger(pid) && pid > 0) pids.push(pid);
+    const result = spawnSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    if (result.stdout) {
+      for (const line of result.stdout.split(/\r?\n/)) {
+        const cols = line.trim().split(/\s+/);
+        if (cols.length < 5) continue;
+        if (!/^tcp$/i.test(cols[0])) continue;
+        if (!/^listening$/i.test(cols[3])) continue;
+        if (!addressMatchesExactPort(cols[1], port)) continue;
+        const pid = Number.parseInt(cols[cols.length - 1], 10);
+        if (Number.isInteger(pid) && pid > 1) pids.push(pid);
+      }
+    }
+    if (pids.length > 0) return [...new Set(pids)];
+
+    // Fallback when `netstat` is slow or unavailable: PowerShell Get-NetTCPConnection.
+    const ps = spawnSync(
+      'powershell',
+      ['-NoProfile', '-Command',
+        `(Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique) -join ','`],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true }
+    );
+    if (ps.stdout) {
+      for (const tok of ps.stdout.split(/[,\s]+/)) {
+        const pid = Number.parseInt(tok.trim(), 10);
+        if (Number.isInteger(pid) && pid > 1) pids.push(pid);
+      }
     }
     return [...new Set(pids)];
   }
@@ -338,13 +384,25 @@ function findPidsOnPort(port) {
       const trimmed = line.trim();
       if (trimmed.startsWith('p')) {
         const pid = Number.parseInt(trimmed.slice(1), 10);
-        if (Number.isInteger(pid) && pid > 0) pids.push(pid);
+        if (Number.isInteger(pid) && pid > 1) pids.push(pid);
       }
     }
     return [...new Set(pids)];
   } catch {
     return [];
   }
+}
+
+function findVerifiedLocalRouterPidsOnPort(port) {
+  const verified = [];
+  for (const pid of findPidsOnPort(port)) {
+    if (pid === process.pid) continue;
+    const cmdline = processCommandForPid(pid);
+    if (commandLineLooksLikeLocalRouterServer(cmdline)) {
+      verified.push(pid);
+    }
+  }
+  return verified;
 }
 
 /**
@@ -357,7 +415,7 @@ function killProcessTree(pid, force) {
     // Windows has no process groups; `taskkill /T` walks the child tree, `/F` force-terminates.
     const args = ['/PID', String(pid), '/T'];
     if (force) args.push('/F');
-    spawnSync('taskkill', args, { encoding: 'utf8', timeout: 3000 });
+    spawnSync('taskkill', args, { encoding: 'utf8', timeout: 3000, windowsHide: true });
     return;
   }
   const signal = force ? 'SIGKILL' : 'SIGTERM';
@@ -537,9 +595,13 @@ async function cmdStatus(options) {
 async function cmdStop(options) {
   const localState = readStateFile(STATE_PATH) || readStateFile(LEGACY_STATE_PATH);
 
-  // Phase 1: try recorded PID (process group kill to catch tsx/npm trees)
-  if (localState && Number.isInteger(localState.pid)) {
-    killProcessTree(localState.pid);
+  // Phase 1: try recorded PID only after verifying it is still a Local Router
+  // server (prevents killing an unrelated process if the OS recycled a stale PID).
+  if (localState && Number.isInteger(localState.pid) && localState.pid > 1 && localState.pid !== process.pid) {
+    const stateCmd = processCommandForPid(localState.pid);
+    if (commandLineLooksLikeLocalRouterServer(stateCmd)) {
+      killProcessTree(localState.pid);
+    }
   }
 
   // Phase 2: wait briefly, then fall back to lsof-based port discovery
@@ -552,9 +614,9 @@ async function cmdStop(options) {
       return 0;
     }
 
-    // After 5 failed probes, discover PIDs on the port and force-kill them
+    // After 5 failed probes, discover verified Local Router PIDs on the port and kill them
     if (i === 5) {
-      const pids = findPidsOnPort(options.port);
+      const pids = findVerifiedLocalRouterPidsOnPort(options.port);
       for (const pid of pids) {
         killProcessTree(pid);
       }
@@ -563,8 +625,8 @@ async function cmdStop(options) {
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
 
-  // Final attempt: discover port PIDs and force-kill their process trees
-  const finalPids = findPidsOnPort(options.port);
+  // Final attempt: discover verified Local Router port PIDs and force-kill their process trees
+  const finalPids = findVerifiedLocalRouterPidsOnPort(options.port);
   for (const pid of finalPids) {
     killProcessTree(pid, true);
   }
@@ -588,16 +650,18 @@ async function cmdStop(options) {
  * macOS/Linux: `ps -p PID -o command=`; Windows: PowerShell CIM query.
  */
 function processCommandForPid(pid) {
+  const numericPid = Number.parseInt(String(pid), 10);
+  if (!Number.isInteger(numericPid) || numericPid <= 1) return '';
   if (IS_WIN) {
     const result = spawnSync(
       'powershell',
       ['-NoProfile', '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
-      { encoding: 'utf8', timeout: 5000 }
+        `(Get-CimInstance Win32_Process -Filter 'ProcessId=${numericPid}').CommandLine`],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true }
     );
     return (result.stdout || '').trim();
   }
-  const result = spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 3000 });
+  const result = spawnSync('ps', ['-p', String(numericPid), '-o', 'command='], { encoding: 'utf8', timeout: 3000 });
   return (result.stdout || '').trim();
 }
 
@@ -617,17 +681,19 @@ function commandLineLooksLikeOllamaServe(commandLine) {
  * macOS/Linux: `ps -o ppid=`; Windows: PowerShell CIM ParentProcessId.
  */
 function parentPidForPid(pid) {
+  const numericPid = Number.parseInt(String(pid), 10);
+  if (!Number.isInteger(numericPid) || numericPid <= 1) return null;
   if (IS_WIN) {
     const result = spawnSync(
       'powershell',
       ['-NoProfile', '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").ParentProcessId`],
-      { encoding: 'utf8', timeout: 5000 }
+        `(Get-CimInstance Win32_Process -Filter 'ProcessId=${numericPid}').ParentProcessId`],
+      { encoding: 'utf8', timeout: 5000, windowsHide: true }
     );
     const value = Number.parseInt((result.stdout || '').trim(), 10);
     return Number.isInteger(value) && value > 0 ? value : null;
   }
-  const result = spawnSync('ps', ['-p', String(pid), '-o', 'ppid='], { encoding: 'utf8', timeout: 3000 });
+  const result = spawnSync('ps', ['-p', String(numericPid), '-o', 'ppid='], { encoding: 'utf8', timeout: 3000 });
   const value = Number.parseInt((result.stdout || '').trim(), 10);
   return Number.isInteger(value) && value > 0 ? value : null;
 }

@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Fast non-blocking cold-boot release: moves Cursor and Antigravity host SQLite OAuth session probes off the boot path and main Node.js event loop onto a dedicated worker thread after 127.0.0.1:11434 is serving, so macOS App Data TCC prompts never delay startup or block /config/providers; builds on v1.2.23 race-free data-URL splash and v1.2.22 bundled pqc-secrets runtime."
+          releaseBody: "Orphan-server & Windows stop hardening release: adds fail-closed triple-verified port-owner fallback termination in both the Desktop App daemon manager (daemon.rs) and CLI (`local-router stop`), fixing dual-stack IPv4+IPv6 Windows netstat discovery so stale/orphaned Local Router processes holding port 11434 are always cleanly replaced even when proxy-state.json is missing or outdated — while never touching foreign servers like Ollama; builds on v1.2.24 non-blocking worker-thread OAuth boot and v1.2.23 race-free data-URL splash."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
