@@ -54,6 +54,30 @@ if (badExpressCtor) {
   );
 }
 
+// Bundle the canonical FIPS 203 `pqc-secrets` dispatcher + darwin/arm64 native
+// Rust engine inside `<outDir>/bin/` so packaged desktop apps unlock existing
+// `vault.pqc` stores directly from the app bundle on the internal SSD instead
+// of following `~/.local/bin/pqc-secrets` symlinks onto removable volumes
+// (where macOS TCC blocks `__open()` indefinitely on unsigned/updated builds).
+const bundledBinDir = path.join(outDir, 'bin');
+fs.mkdirSync(bundledBinDir, { recursive: true });
+const pqcBinAssets = [
+  { name: 'pqc-secrets', mode: 0o755 },
+  { name: 'pqc-secrets.cmd', mode: 0o644 },
+  { name: 'pqc-secrets.darwin-arm64', mode: 0o755 }
+];
+for (const asset of pqcBinAssets) {
+  const srcPath = path.join(rootDir, 'bin', asset.name);
+  if (!fs.existsSync(srcPath)) {
+    throw new Error(`[desktop-bundle] Missing required PQC runtime asset: ${path.relative(rootDir, srcPath)}`);
+  }
+  const destPath = path.join(bundledBinDir, asset.name);
+  fs.copyFileSync(srcPath, destPath);
+  if (process.platform !== 'win32') {
+    fs.chmodSync(destPath, asset.mode);
+  }
+}
+
 // Marker manifest alongside the bundle (deliberately no `.git` entry so
 // `src/config-paths.ts` always resolves config to the user's machine root
 // `~/.config/local-router` instead of the read-only application bundle).
@@ -64,4 +88,4 @@ fs.writeFileSync(
 );
 
 const stat = fs.statSync(outFile);
-console.log(`[desktop-bundle] Built ${path.relative(rootDir, outFile)} (${(stat.size / (1024 * 1024)).toFixed(2)} MB, v${version})`);
+console.log(`[desktop-bundle] Built ${path.relative(rootDir, outFile)} (${(stat.size / (1024 * 1024)).toFixed(2)} MB, v${version}) + ${pqcBinAssets.length} bundled PQC helper(s)`);

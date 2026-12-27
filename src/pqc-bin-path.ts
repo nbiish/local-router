@@ -77,6 +77,29 @@ function isExecutableRegularFile(candidate: string, isWindows: boolean): boolean
   }
 }
 
+function ensureBundledExecutableBits(candidate: string, isWindows: boolean): void {
+  if (isWindows) return;
+  try {
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return;
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+    } catch {
+      fs.chmodSync(candidate, 0o755);
+    }
+    const nativeSibling = path.posix.join(path.posix.dirname(candidate), 'pqc-secrets.darwin-arm64');
+    if (fs.existsSync(nativeSibling)) {
+      try {
+        fs.accessSync(nativeSibling, fs.constants.X_OK);
+      } catch {
+        fs.chmodSync(nativeSibling, 0o755);
+      }
+    }
+  } catch {
+    /* non-fatal: fall through to standard executability check */
+  }
+}
+
 /**
  * Locate the pqc-secrets entry point, platform-aware.
  *
@@ -133,6 +156,7 @@ export function getPqcBinPath(options: PqcPathOptions = {}): string {
     rawRoots.push(trimmed);
   }
 
+  const bundledBinRoot = pathLib.resolve(bundleDir, 'bin');
   const seenRoots = new Set<string>();
   for (const root of rawRoots) {
     const key = isWindows ? root.toLowerCase() : root;
@@ -140,6 +164,9 @@ export function getPqcBinPath(options: PqcPathOptions = {}): string {
     seenRoots.add(key);
     for (const base of baseNames) {
       const candidate = pathLib.join(root, base);
+      if (root === bundledBinRoot) {
+        ensureBundledExecutableBits(candidate, isWindows);
+      }
       if (isExecutableRegularFile(candidate, isWindows)) {
         return candidate;
       }
