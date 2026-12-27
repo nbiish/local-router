@@ -12358,6 +12358,9 @@ app.post(['/v1/messages', '/messages'], async (req: Request, res: Response) => {
     };
     fakeRes.status = (code: number) => {
       fakeRes.statusCode = code;
+      return fakeRes;
+    };
+    fakeRes.json = (errData: any) => {
       res.status(fakeRes.statusCode).json(errData);
     };
     fakeRes.on('finish', () => {
