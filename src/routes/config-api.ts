@@ -15,6 +15,7 @@ import {
   initAntigravityLogin,
   isOAuthProvider,
   listOAuthProviders,
+  refreshHostOAuthSessionAsync,
   startCopilotLogin,
   OAuthProviderId
 } from '../oauth-providers';
@@ -581,6 +582,9 @@ app.get('/api/oauth/status/:provider', async (req: Request, res: Response) => {
   if (!isOAuthProvider(providerName)) {
     return res.status(400).json({ error: `Provider "${providerName}" is not an OAuth provider.` });
   }
+  if (providerName === 'antigravity' || providerName === 'cursor') {
+    await refreshHostOAuthSessionAsync(providerName, { timeoutMs: 1500 });
+  }
   const status = getOAuthStatus(providerName as OAuthProviderId);
   res.json(status);
 });
@@ -613,6 +617,7 @@ app.post('/api/oauth/login/:provider', async (req: Request, res: Response) => {
       // session, so clear the logout marker first; logout stays sticky for
       // the passive paths (status/boot) until this explicit call.
       clearLogoutMarker('cursor');
+      await refreshHostOAuthSessionAsync('cursor', { timeoutMs: 2500 });
       const session = getOAuthState('cursor');
       if (session) {
         return res.json({

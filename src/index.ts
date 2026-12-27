@@ -21,8 +21,8 @@ import {
   getOAuthStatus,
   getOAuthUpstreamHeaders,
   initAntigravityLogin,
-  detectLocalAntigravitySession,
-  detectLocalCursorSession,
+  enableNonBlockingHostOAuthMode,
+  warmHostOAuthSessionsAsync,
   isOAuthProvider,
   listOAuthProviders,
   refreshOAuthToken,
@@ -6036,14 +6036,6 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
 
 function loadPqcSecrets(): void {
   if (process.env.LOCAL_ROUTER_SKIP_PQC_LOAD === 'true') {
-    const antigravitySession = detectLocalAntigravitySession();
-    if (antigravitySession) {
-      console.log('[oauth] Detected active Antigravity session on host system (' + (antigravitySession.accountLabel || 'authenticated') + ').');
-    }
-    const cursorSession = detectLocalCursorSession();
-    if (cursorSession) {
-      console.log('[oauth] Detected active Cursor session on host system (' + (cursorSession.accountLabel || 'authenticated') + ').');
-    }
     ensureDefaultOllamaApiKey(keyStore);
     pruneDisallowedOllamaCloudRouting();
     return;
@@ -6075,14 +6067,6 @@ function loadPqcSecrets(): void {
     ensureDefaultOllamaApiKey(keyStore);
     pruneDisallowedOllamaCloudRouting();
     reportMissingProviders();
-    const antigravitySession = detectLocalAntigravitySession();
-    if (antigravitySession) {
-      console.log('[oauth] Detected active Antigravity session on host system (' + (antigravitySession.accountLabel || 'authenticated') + ').');
-    }
-    const cursorSession = detectLocalCursorSession();
-    if (cursorSession) {
-      console.log('[oauth] Detected active Cursor session on host system (' + (cursorSession.accountLabel || 'authenticated') + ').');
-    }
     return;
   }
 
@@ -6108,16 +6092,6 @@ function loadPqcSecrets(): void {
   ensureDefaultOllamaApiKey(keyStore);
   pruneDisallowedOllamaCloudRouting();
   reportMissingProviders();
-  // Hydrate Antigravity from the host IDE session (2026-09-04): runs on the
-  // normal boot path too, not only when PQC loading is skipped.
-  const antigravitySession = detectLocalAntigravitySession();
-  if (antigravitySession) {
-    console.log('[oauth] Detected active Antigravity session on host system (' + (antigravitySession.accountLabel || 'authenticated') + ').');
-  }
-  const cursorSession = detectLocalCursorSession();
-  if (cursorSession) {
-    console.log('[oauth] Detected active Cursor session on host system (' + (cursorSession.accountLabel || 'authenticated') + ').');
-  }
 }
 
 function reportMissingProviders(): void {
@@ -13145,6 +13119,7 @@ function reconcileRegistryMetadata(options?: { persist?: boolean }): number {
   }
 }
 if (shouldServe) {
+  enableNonBlockingHostOAuthMode(true);
   writeProviderEndpointsDoc();
 }
 
@@ -13243,6 +13218,11 @@ const server = shouldServe ? app.listen(PORT, bindHost, () => {
       console.log(`[bridge] Auto-resumed managed HTTPS tunnel (${st.mode}${st.publicUrl ? ` → ${st.publicUrl}` : ''})`);
     }
   }).catch(() => {});
+
+  // Hydrate host Cursor / Antigravity OAuth sessions asynchronously on a
+  // background worker thread AFTER 127.0.0.1:11434 is already serving so
+  // external-app SQLite opens or macOS App Data TCC prompts never stall startup.
+  void warmHostOAuthSessionsAsync({ log: true }).catch(() => {});
 
   // Log rotation on a long cadence. Every log this deployment writes is
   // append-only, and a router meant to run for days would otherwise fill the
