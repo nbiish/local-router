@@ -160,8 +160,41 @@ export function renderLayout(
         .button-row { display: flex; gap: 10px; flex-wrap: wrap; }
         .button-secondary { background: var(--secondary-bg); color: var(--text); border: 1px solid var(--border-strong); }
         .button-secondary:hover { background: var(--secondary-hover); }
-        #message.error { color: var(--danger-text); }
-        #message.success { color: var(--success-text); }
+        .button-danger { background: transparent; color: var(--danger-text); border: 1px solid var(--danger-text); }
+        .button-danger:hover { background: var(--danger-text); color: #ffffff; }
+        .nav-group-label {
+          font-size: 10px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.08em;
+          color: var(--muted);
+          padding: 10px 14px 3px;
+        }
+        .nav-group-label:first-child { padding-top: 2px; }
+        .badge-legend { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .key-guide-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        .key-guide-table td { padding: 5px 8px 5px 0; border-top: 1px solid var(--border); vertical-align: top; }
+        .key-guide-table tr:first-child td { border-top: 0; }
+        #message {
+          position: fixed;
+          right: 24px;
+          bottom: 20px;
+          z-index: 200;
+          max-width: 440px;
+          margin: 0;
+          padding: 12px 16px;
+          border-radius: 8px;
+          font-size: 13px;
+          font-weight: 600;
+          background: var(--surface-raised);
+          border: 1px solid var(--border-strong);
+          border-left: 4px solid var(--success-text);
+          color: var(--success-text);
+          box-shadow: 0 10px 28px var(--shadow);
+          cursor: pointer;
+        }
+        #message.error { color: var(--danger-text); border-left-color: var(--danger-text); }
+        #message.success { color: var(--success-text); border-left-color: var(--success-text); }
         .theme-panel {
           display: grid;
           grid-template-columns: minmax(180px, 0.45fr) 1fr;
@@ -692,21 +725,24 @@ export function renderLayout(
     <aside class="sidebar">
       <div class="sidebar-header">
         <h2>Local Router</h2>
-        <div class="muted" id="ollamaVersionBadge">Ollama API v0.6.4+</div>
+        <div class="muted" id="ollamaVersionBadge" style="font-size:12px;">Local Gateway &middot; :11434</div>
       </div>
       <nav class="sidebar-nav">
+        <div class="nav-group-label">Routing</div>
         <a href="/config/providers" class="nav-link">Providers &amp; Models</a>
         <a href="/config/fallback" class="nav-link">Fallback Routes</a>
-        <a href="/config/thinking" class="nav-link">Prompt &amp; Thinking</a>
-        <a href="/config/agents" class="nav-link">Agents</a>
-        <a href="/config/account" class="nav-link">Account &amp; Machines</a>
-        <a href="/config/efficiency" class="nav-link">Token Efficiency</a>
         <a href="/config/trajectories" class="nav-link">Trajectories</a>
+        <div class="nav-group-label">Integrations</div>
+        <a href="/config/agents" class="nav-link">Agents</a>
+        <a href="/config/thinking" class="nav-link">Prompt &amp; Thinking</a>
+        <a href="/config/account" class="nav-link">Account &amp; Machines</a>
+        <div class="nav-group-label">Guides</div>
+        <a href="/config/efficiency" class="nav-link">Token Efficiency</a>
       </nav>
       <div class="sidebar-footer">
         <a href="https://local-router.com/donate?utm_source=app&utm_medium=inapp-heart&utm_campaign=gtm-2026-11&utm_content=sidebar"
            title="Support Local Router"
-           class="sidebar-support-link">♥</a>
+           class="sidebar-support-link" style="font-size:12px;gap:5px;">♥ Support</a>
         <div id="appUpdateStatus" class="app-update-status"></div>
         <div class="theme-panel-compact">
           <label for="themeSelect">Theme</label>
@@ -721,7 +757,7 @@ export function renderLayout(
     <div class="main-column">
       <div id="appUpdateBanner" class="app-update-banner" style="display:none;" role="status" aria-live="polite"></div>
       <main class="main-content">
-        <div id="message" style="margin-top:0; margin-bottom:20px; display:none; padding:10px 14px; border-radius:4px; font-weight:bold;"></div>
+        <div id="message" style="display:none;" role="status" aria-live="polite" title="Click to dismiss" onclick="this.style.display='none'"></div>
         ${bodyHtml}
       </main>
     </div>
@@ -756,6 +792,7 @@ export function renderLayout(
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#39;');
         }
+        let messageHideTimer = null;
         function setMessage(text, type) {
           const messageEl = document.getElementById('message');
           if (!messageEl) return;
@@ -763,7 +800,15 @@ export function renderLayout(
           messageEl.classList.add(type === 'error' ? 'error' : 'success');
           messageEl.innerText = text;
           messageEl.style.display = 'block';
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          if (messageHideTimer) {
+            clearTimeout(messageHideTimer);
+            messageHideTimer = null;
+          }
+          if (type !== 'error' && typeof setTimeout === 'function') {
+            messageHideTimer = setTimeout(function() {
+              messageEl.style.display = 'none';
+            }, 5500);
+          }
         }
 
         function suggestCustomKeyEnvFromSlug(slug) {
@@ -1038,6 +1083,13 @@ export function renderLayout(
               document.getElementById('modelSupportsImages').checked = Boolean(selectedModel.supportsImages);
               document.getElementById('modelSupportsCache').checked = Boolean(selectedModel.supportsCache);
               document.getElementById('modelSupportsReasoning').checked = Boolean(selectedModel.supportsReasoning);
+              const detailsEl = document.getElementById('manualModelManagerDetails');
+              if (detailsEl) {
+                detailsEl.open = true;
+                if (typeof detailsEl.scrollIntoView === 'function') {
+                  detailsEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+              }
             });
           });
 
@@ -1513,11 +1565,21 @@ export function renderLayout(
           const el = document.getElementById('ollamaVersionBadge');
           if (!el) return;
           try {
-            const res = await fetch('/api/version');
-            const payload = await res.json().catch(() => ({}));
-            if (payload && typeof payload.version === 'string' && payload.version) {
-              el.textContent = 'Ollama API v' + payload.version + ' · mirrored from backend';
-              el.title = 'Reported by /api/version — mirror of the real ollama on this host (env OLLAMA_VERSION overrides; floor 0.6.4).';
+            const [healthRes, verRes] = await Promise.all([
+              fetch('/api/health').catch(() => null),
+              fetch('/api/version').catch(() => null)
+            ]);
+            const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => ({})) : {};
+            const ver = verRes && verRes.ok ? await verRes.json().catch(() => ({})) : {};
+            const appVer = health && typeof health.appVersion === 'string' && health.appVersion ? health.appVersion : '';
+            const ollamaVer = ver && typeof ver.version === 'string' && ver.version ? ver.version : '';
+            if (appVer) {
+              el.textContent = 'v' + appVer + ' · :11434';
+            } else if (ollamaVer) {
+              el.textContent = 'Ollama API v' + ollamaVer;
+            }
+            if (ollamaVer) {
+              el.title = 'Local Router' + (appVer ? ' v' + appVer : '') + ' · Ollama API v' + ollamaVer + ' mirrored from backend (/api/version; env OLLAMA_VERSION overrides).';
             }
           } catch (e) {
             // Static badge stays as-is when the probe fails.
@@ -1926,7 +1988,7 @@ export function renderLayout(
             const toggleEl = document.getElementById('waferZdrToggle');
             const statusEl = document.getElementById('waferZdrStatus');
             if (toggleEl) toggleEl.checked = waferZdrEnabled;
-            if (statusEl) statusEl.textContent = waferZdrEnabled ? 'ZDR active for GLM-5.1 and Kimi-K2.6' : 'ZDR disabled';
+            if (statusEl) statusEl.textContent = waferZdrEnabled ? 'ZDR active (GLM-5.1, Kimi-K2.6, DeepSeek-V4-Pro)' : 'ZDR disabled';
           } catch (err) {
             console.error('loadWaferZdrConfig failed:', err);
             const statusEl = document.getElementById('waferZdrStatus');
@@ -1949,7 +2011,7 @@ export function renderLayout(
           }
           waferZdrEnabled = payload.zdrEnabled;
           const statusEl = document.getElementById('waferZdrStatus');
-          if (statusEl) statusEl.textContent = waferZdrEnabled ? 'ZDR active for GLM-5.1 and Kimi-K2.6' : 'ZDR disabled';
+          if (statusEl) statusEl.textContent = waferZdrEnabled ? 'ZDR active (GLM-5.1, Kimi-K2.6, DeepSeek-V4-Pro)' : 'ZDR disabled';
           setMessage('Wafer ZDR enhancement ' + (waferZdrEnabled ? 'enabled' : 'disabled') + '.', 'success');
         }
 
@@ -3751,7 +3813,7 @@ export function renderLayout(
 
           const descEl = document.getElementById('catalogDescription');
           if (descEl) {
-            descEl.innerHTML = 'Search and check the models you want served; checks save automatically (Save Curation forces a refresh).';
+            descEl.innerHTML = 'Check models to serve them across OpenAI &amp; Ollama endpoints (saves automatically). Click <strong>+ Fallback</strong> to stage a model in <a href="/config/fallback">Fallback Routes</a>.';
           }
 
           setCurationControlsVisible(true);
@@ -3830,7 +3892,7 @@ export function renderLayout(
           } finally {
             if (refreshBtn) {
               refreshBtn.disabled = false;
-              refreshBtn.innerText = '🔄 Refresh All Provider Models';
+              refreshBtn.innerText = '🔄 Fetch Live Upstream Models';
             }
           }
         }
@@ -4012,8 +4074,15 @@ export function renderLayout(
                 + (degraded.length ? ' · <span style="color:var(--warning-text);">' + degraded.length + ' quarantined (degraded)</span>' : '')
                 + '</span></div>';
               const rows = (route.models || []).map(function(m) {
+                const flagLabels = {
+                  never_answers: { label: 'Unresponsive', tip: 'never_answers — attempted repeatedly without succeeding' },
+                  always_skipped: { label: 'Always Skipped', tip: 'always_skipped — skipped every time it was considered' },
+                  recent_error_spike: { label: 'Error Spike', tip: 'recent_error_spike — failure rate recently jumped' },
+                  missing_from_plan: { label: 'Not Scheduled', tip: 'missing_from_plan — configured in chain but never eligible or run' }
+                };
                 const flags = (m.flags || []).map(function(f) {
-                  return '<span class="pill status-pill pending" style="margin-left:6px;">' + escapeHtml(f) + '</span>';
+                  const meta = flagLabels[f] || { label: f, tip: f };
+                  return '<span class="pill status-pill pending" style="margin-left:6px;" title="' + escapeHtml(meta.tip) + '">' + escapeHtml(meta.label) + '</span>';
                 }).join('');
                 const q = quarantinedByModel[m.model];
                 const quarantineBadge = q
