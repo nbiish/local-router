@@ -86,3 +86,18 @@ test('rendered account page includes desktop shell external link interceptor for
   assert.deepEqual(runCase(true, 'javascript:alert(1)'), { prevented: false, assigned: [] });
   assert.deepEqual(runCase(false, 'https://local-router.com/dashboard'), { prevented: false, assigned: [] });
 });
+
+test('rendered account page omits removed prestige companion and all section jump-links resolve', async () => {
+  const mod = await import('../build/ui/pages/account.js');
+  const html = mod.renderAccountPage({ defaultFallbackModelsText: 'modal-proxy-a' });
+  assert.doesNotMatch(html, /acctPacketPet|acctPetSvg|acctPetStatus|acctPetStage|Prestige Companion/i);
+
+  const hashHrefMatches = [...html.matchAll(/href="#([A-Za-z0-9_-]+)"/g)].map((m) => m[1]);
+  assert.ok(hashHrefMatches.length >= 4, 'account page should expose section jump-links');
+  for (const targetId of hashHrefMatches) {
+    assert.ok(
+      html.includes(`id="${targetId}"`),
+      `account page anchor href="#${targetId}" must resolve to an existing element id`
+    );
+  }
+});
