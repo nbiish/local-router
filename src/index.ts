@@ -5622,6 +5622,21 @@ function readEntriesFromStoreDir(dir: string): { entries: Record<string, string>
   return { entries: parseExportLinesToMap(output || ''), engine: 'external-cli' };
 }
 
+/**
+ * True when the resolved external `pqc-secrets` CLI has its sibling Python
+ * engine (`.agents/skills/pqc-secrets/scripts/pqc_secrets.py`). Packaged
+ * Desktop App bundles ship the bash wrapper + darwin/arm64 Rust fast-path
+ * without the Python engine, so Python-only commands (`store --json`, `set`,
+ * `del`) must be skipped to avoid unnecessary stalls.
+ */
+function hasExternalPqcPythonEngine(binPath: string | null | undefined): boolean {
+  if (!binPath) return false;
+  let realBin = binPath;
+  try { realBin = fs.realpathSync(binPath); } catch { /* keep unresolved bin path */ }
+  const pyEngine = path.resolve(path.dirname(realBin), '..', '.agents', 'skills', 'pqc-secrets', 'scripts', 'pqc_secrets.py');
+  return fs.existsSync(pyEngine);
+}
+
 /** List secret names (never values) from a single PQC store directory. */
 function listNamesFromStoreDir(dir: string): { names: string[]; engine: 'builtin' | 'external-cli' } {
   const compat = canBuiltinEngineHandleDir(dir);
@@ -5632,7 +5647,12 @@ function listNamesFromStoreDir(dir: string): { names: string[]; engine: 'builtin
   if (!bin) {
     throw new Error(`${compat.detail} Install external pqc-secrets CLI to inspect this external store.`);
   }
-  const output = execPqcBin(['list'], { env: { PQC_CONFIG_DIR: dir }, timeout: 60000 });
+  if (!hasExternalPqcPythonEngine(bin)) {
+    const output = execPqcBin(['export'], { env: { PQC_CONFIG_DIR: dir }, timeout: 10000 });
+    const names = Object.keys(parseExportLinesToMap(output || '')).sort();
+    return { names, engine: 'external-cli' };
+  }
+  const output = execPqcBin(['list'], { env: { PQC_CONFIG_DIR: dir }, timeout: 10000 });
   const names: string[] = [];
   for (const rawLine of (output || '').split(/\r?\n/)) {
     const match = rawLine.match(/^\s{2,}([A-Z0-9_]+)\s*$/);
@@ -6233,9 +6253,9 @@ export function pqcStatusReport(): {
   // Engine-side store resolution (2026-10-29): the same answer `pqc-secrets
   // store --json` gives any shell, so operators can compare platforms.
   let engineStore: unknown = null;
-  if (externalBin) {
+  if (externalBin && hasExternalPqcPythonEngine(externalBin)) {
     try {
-      engineStore = JSON.parse(execPqcBin(['store', '--json'], { timeout: 30000 }));
+      engineStore = JSON.parse(execPqcBin(['store', '--json'], { timeout: 8000 }));
     } catch {
       engineStore = null;
     }
@@ -6498,44 +6518,46 @@ function persistPqcSecrets(): PqcPersistResult {
     const desiredLines = Object.entries(desiredEntries).map(([k, v]) => `${k}=${v}`);
 
     // Preferred path (2026-10-29 skill): upsert only the names Local Router
-    // owns with `set --stdin`, then reconcile deletions with `del`. Unrelated
-    // bundle entries are never re-written, so a key added by another tool
-    // survives local-router saves untouched.
-    try {
-      if (desiredLines.length > 0) {
-        execPqcBin(['set', '--stdin'], { input: desiredLines.join('\n') + '\n', timeout: 60000 });
-      }
-      if (fs.existsSync(getPqcBundlePath())) {
-        const listed = JSON.parse(execPqcBin(['list', '--json'], { timeout: 60000 }));
-        const existing: string[] = Array.isArray(listed?.names) ? listed.names : [];
-        const stale = existing.filter((name) => {
-          if (desiredNames.has(name)) return false;
-          if (packedEnvVars.has(name)) return true;
-          if (!/^LOCAL[_-]?ROUTER_/.test(name)) return false;
-          return resolveProvidersForKey(name, allProviderSummaries()).length > 0;
-        });
-        if (stale.length > 0) {
-          execPqcBin(['del', ...stale], { timeout: 60000 });
+    // owns with `set --stdin`, then reconcile deletions with `del`. Only invoke
+    // when the sibling Python engine is present (packaged Desktop App bundles
+    // use native `export` + `pack` below directly with zero Python stalls).
+    if (hasExternalPqcPythonEngine(bin)) {
+      try {
+        if (desiredLines.length > 0) {
+          execPqcBin(['set', '--stdin'], { input: desiredLines.join('\n') + '\n', timeout: 30000 });
         }
-        if (desiredNames.size > 0) {
-          const verified = JSON.parse(execPqcBin(['list', '--json'], { timeout: 60000 }));
-          const present = new Set<string>(Array.isArray(verified?.names) ? verified.names : []);
-          const missing = Array.from(desiredNames).filter((name) => !present.has(name));
-          if (missing.length > 0) {
-            return fail(`bundle verification failed for ${missing.join(', ')}`);
+        if (fs.existsSync(getPqcBundlePath())) {
+          const listed = JSON.parse(execPqcBin(['list', '--json'], { timeout: 15000 }));
+          const existing: string[] = Array.isArray(listed?.names) ? listed.names : [];
+          const stale = existing.filter((name) => {
+            if (desiredNames.has(name)) return false;
+            if (packedEnvVars.has(name)) return true;
+            if (!/^LOCAL[_-]?ROUTER_/.test(name)) return false;
+            return resolveProvidersForKey(name, allProviderSummaries()).length > 0;
+          });
+          if (stale.length > 0) {
+            execPqcBin(['del', ...stale], { timeout: 30000 });
           }
+          if (desiredNames.size > 0) {
+            const verified = JSON.parse(execPqcBin(['list', '--json'], { timeout: 15000 }));
+            const present = new Set<string>(Array.isArray(verified?.names) ? verified.names : []);
+            const missing = Array.from(desiredNames).filter((name) => !present.has(name));
+            if (missing.length > 0) {
+              return fail(`bundle verification failed for ${missing.join(', ')}`);
+            }
+          }
+          pqcBundleLoaded = true;
+          pqcLastLoadError = null;
+          console.log(`[PQC] Persisted ${desiredNames.size} key(s) to ${getPqcBundlePath()} via external pqc-secrets set/del (${stale.length} stale name(s) reconciled).`);
+          return { ok: true, persisted: desiredNames.size, engine: 'external-cli' };
         }
-        pqcBundleLoaded = true;
-        pqcLastLoadError = null;
-        console.log(`[PQC] Persisted ${desiredNames.size} key(s) to ${getPqcBundlePath()} via external pqc-secrets set/del (${stale.length} stale name(s) reconciled).`);
-        return { ok: true, persisted: desiredNames.size, engine: 'external-cli' };
+        if (desiredNames.size === 0) {
+          return { ok: true, persisted: 0, engine: 'external-cli' };
+        }
+      } catch {
+        // Older vendored engine without set/del/list --json: fall through to
+        // the legacy full rewrite so upgrades stay backward compatible.
       }
-      if (desiredNames.size === 0) {
-        return { ok: true, persisted: 0, engine: 'external-cli' };
-      }
-    } catch {
-      // Older vendored engine without set/del/list --json: fall through to
-      // the legacy full rewrite so upgrades stay backward compatible.
     }
 
     const preservedLines: string[] = [];
