@@ -18,16 +18,36 @@ export function renderAccountPage(params: {
           <span class="pill catalog" id="acctTierPill">checking&hellip;</span>
         </div>
         <div class="button-row" style="margin-top:10px;gap:6px;flex-wrap:wrap;" aria-label="Account page sections">
-          <a class="button-secondary" href="#acctTeamsCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Teams &amp; Sub-Keys</a>
           <a class="button-secondary" href="#acctHostedInferenceGuide" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Inference API Key</a>
-          <a class="button-secondary" href="#acctPqcCustodyCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">PQC Custody</a>
+          <a class="button-secondary" href="#acctTeamsCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Teams &amp; Sub-Keys</a>
           <a class="button-secondary" href="#acctConnectionsCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Bridge &amp; Tunnel</a>
           <a class="button-secondary" href="#acctMachinesCard" style="text-decoration:none;padding:5px 10px;border-radius:999px;font-size:12px;">Tied Machines</a>
         </div>
         <div id="acctSummaryBox" class="routing-info-box" style="margin-top:12px;">
           <div id="acctSummaryLine" style="font-weight:600;">Loading local account &amp; PQC status&hellip;</div>
-          <div id="acctHashLine" class="muted" style="font-size:12px;margin-top:6px;"></div>
-          <div id="acctLeaseLine" class="muted" style="font-size:12px;margin-top:4px;"></div>
+          <div id="acctLeaseShortLine" class="muted" style="font-size:12px;margin-top:4px;"></div>
+          <details id="acctCryptoDetails" style="margin-top:8px;font-size:12px;">
+            <summary style="cursor:pointer;font-weight:600;color:var(--muted);">Cryptographic binding, PQC custody &amp; lease details</summary>
+            <div id="acctHashLine" class="muted" style="font-size:12px;margin-top:6px;"></div>
+            <div id="acctLeaseLine" class="muted" style="font-size:12px;margin-top:4px;"></div>
+            <div id="acctPqcCustodyMeta" class="muted" style="font-size:12px;margin-top:4px;line-height:1.5;">Loading device PQC custody &amp; key-store status&hellip;</div>
+            <div class="button-row" style="margin-top:8px;align-items:center;">
+              <a class="button-secondary" href="/config/fallback#cloudSyncCard" style="text-decoration:none;padding:5px 10px;border-radius:4px;font-size:12px;">Manage Fallback Sync</a>
+              <button class="button-secondary" type="button" onclick="loadPqcCustodySummary()" style="padding:5px 10px;font-size:12px;">Refresh Custody</button>
+              <span class="pill catalog" id="acctPqcCustodyPill" style="margin-left:0;">checking&hellip;</span>
+            </div>
+          </details>
+        </div>
+
+        <div class="routing-info-box" style="margin-top:12px;">
+          <div style="font-weight:600;margin-bottom:6px;">Which key should I use?</div>
+          <table class="key-guide-table">
+            <tbody>
+              <tr><td><strong>Local apps on this machine</strong></td><td><code>http://localhost:11434/v1</code></td><td class="muted">No key needed (always free, open source)</td></tr>
+              <tr><td><strong>Your remote apps &amp; devices</strong></td><td><code>lrk_...</code> (below)</td><td class="muted">Routes via <code>inference.local-router.com/v1</code> to your ★ Primary machine</td></tr>
+              <tr><td><strong>Employees, machines &amp; agents</strong></td><td><code>lrk_sk_...</code> (<a href="#acctTeamsCard">Teams</a>)</td><td class="muted">Least-privilege sub-keys with per-member trace rollups</td></tr>
+            </tbody>
+          </table>
         </div>
 
         <div id="acctHostedInferenceGuide" class="routing-info-box" style="margin-top:12px;">
@@ -97,43 +117,35 @@ export function renderAccountPage(params: {
         <div id="acctTeamsList" style="margin-top:10px;"></div>
       </div>
 
-      <div class="card" id="acctPqcCustodyCard">
-        <div class="catalog-meta">
-          <div>
-            <h2>Built-In PQC Secrets &amp; Device Custody</h2>
-            <p class="muted">
-              Every Local Router installation ships its own self-contained post-quantum identity (<code>ML-KEM-768</code> + <code>ML-DSA-65</code> + <code>AES-256-GCM</code> + <code>SHA3-256</code>).
-              Your API keys stay encrypted locally on this machine; shared <code>fallback-models</code> order syncs across paired machines with zero plaintext on our servers.
-            </p>
-          </div>
-          <span class="pill catalog" id="acctPqcCustodyPill">checking&hellip;</span>
-        </div>
-        <div id="acctPqcCustodyMeta" class="muted" style="font-size:12px;margin-top:10px;line-height:1.5;">Loading device PQC custody &amp; key-store status&hellip;</div>
-        <div class="button-row" style="margin-top:12px;align-items:center;">
-          <a class="button-secondary" href="/config/fallback#cloudSyncCard" style="text-decoration:none;padding:9px 14px;border-radius:4px;font-size:14px;">Manage Fallback Sync</a>
-          <button class="button-secondary" type="button" onclick="loadPqcCustodySummary()">Refresh Custody</button>
-        </div>
-      </div>
-
       <div class="card" id="acctConnectionsCard">
         <div class="catalog-meta">
           <div>
-            <h2>Per-Machine Bridge &amp; Tunnel</h2>
+            <h2>Remote Bridge &amp; Cloudflared Tunnel</h2>
             <p class="muted">
-              Local apps always connect to <code>http://localhost:11434/v1</code> (zero sign-up). Prefer the account <code>lrk_</code> API key above for <code>https://inference.local-router.com/v1</code> so traffic follows your ★ Primary machine; the key below is this machine&rsquo;s local fallback bridge key.
+              Exposes this machine behind <code>https://inference.local-router.com/v1</code> when selected as ★ Primary. Prefer the account <code>lrk_</code> key or team <code>lrk_sk_</code> sub-keys above for clients; this machine&rsquo;s built-in PQC bridge key is a local fallback credential.
             </p>
           </div>
           <span class="pill catalog" id="acctBridgePill">checking&hellip;</span>
         </div>
         <div id="acctBridgeMeta" class="muted" style="font-size:12px;margin-top:10px;">Loading local PQC bridge &amp; Cloudflared status&hellip;</div>
         <div class="button-row" style="margin-top:12px;align-items:center;">
-          <button type="button" id="acctCopyKeyBtn" onclick="acctCopyBridgeKey()">Copy Bridge Key</button>
-          <button class="button-secondary" type="button" id="acctCopyTeamBtn" onclick="acctCopyTeamConfig()">Copy Team / Harness Config</button>
-          <button class="button-secondary" type="button" id="acctRotateKeyBtn" onclick="acctRotateBridgeKey()">Rotate Machine Key</button>
-          <button class="button-secondary" type="button" id="acctStartBridgeBtn" onclick="acctStartBridge()">Start Bridge</button>
+          <button type="button" id="acctStartBridgeBtn" onclick="acctStartBridge()">Start Bridge</button>
           <button class="button-secondary" type="button" id="acctStopBridgeBtn" onclick="acctStopBridge()" style="display:none;">Stop Bridge</button>
+          <button class="button-secondary" type="button" id="acctCopyKeyBtn" onclick="acctCopyBridgeKey()" title="Copy this machine's local PQC fallback bridge key">Copy Machine Key</button>
+          <button class="button-secondary" type="button" id="acctToggleKeyBtn" onclick="acctToggleRevealBridgeKey()">Show Key</button>
+          <button class="button-secondary" type="button" id="acctCopyTeamBtn" onclick="acctCopyTeamConfig()" title="Copy endpoint + model + this machine's fallback bridge key">Copy Machine Snippet</button>
+          <button class="button-secondary" type="button" id="acctRotateKeyBtn" onclick="acctRotateBridgeKey()">Rotate Machine Key</button>
           <span id="acctBridgeFeedback" class="muted" style="font-size:12px;"></span>
         </div>
+        <pre id="acctBridgeRevealBox" style="display:none;background:var(--log-bg);color:var(--log-text);padding:10px;border-radius:6px;font-size:12px;overflow-x:auto;margin:10px 0 0;"></pre>
+        <details class="endpoint-help" style="margin:12px 0 0;">
+          <summary>Configure Named Cloudflare Tunnel Token (stored 0600, never in argv)</summary>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+            <input id="acctTunnelTokenInput" type="password" placeholder="Paste Cloudflare Tunnel token…" autocomplete="off" style="flex:1;min-width:240px;">
+            <button class="button-secondary" type="button" onclick="acctSaveCloudflaredToken()">Save Token (0600)</button>
+          </div>
+          <div class="muted" style="font-size:11px;margin-top:6px;">CLI: <code>localrouter bridge-key --copy</code> &middot; <code>localrouter bridge-key --inject-pqc</code> &middot; <code>localrouter bridge status</code></div>
+        </details>
       </div>
 
       <div class="card" id="acctPairCard">
@@ -317,6 +329,51 @@ export function renderAccountPage(params: {
             }
           };
 
+          window.acctToggleRevealBridgeKey = async function acctToggleRevealBridgeKey() {
+            const box = document.getElementById('acctBridgeRevealBox');
+            const btn = document.getElementById('acctToggleKeyBtn');
+            const fb = document.getElementById('acctBridgeFeedback');
+            if (!box || !btn) return;
+            if (box.style.display !== 'none') {
+              box.style.display = 'none';
+              box.textContent = '';
+              btn.textContent = 'Show Key';
+              return;
+            }
+            try {
+              const res = await fetch('/api/bridge-key/reveal', { method: 'POST' });
+              const data = await res.json();
+              if (!res.ok || !data.accessKey) throw new Error(data.error || 'Failed to reveal key');
+              box.textContent = data.accessKey;
+              box.style.display = 'block';
+              btn.textContent = 'Hide Key';
+              if (fb) fb.textContent = 'Source: ' + data.source + ' (' + data.fingerprint + ')';
+            } catch (err) {
+              if (fb) fb.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+            }
+          };
+
+          window.acctSaveCloudflaredToken = async function acctSaveCloudflaredToken() {
+            const input = document.getElementById('acctTunnelTokenInput');
+            const fb = document.getElementById('acctBridgeFeedback');
+            const token = input ? input.value.trim() : '';
+            if (!token) { if (fb) fb.textContent = 'Paste a tunnel token first.'; return; }
+            try {
+              const res = await fetch('/api/bridge/token', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ token })
+              });
+              const data = await res.json();
+              if (!res.ok) throw new Error(data.error || 'Failed to save token');
+              if (input) input.value = '';
+              if (fb) fb.textContent = 'Saved Cloudflare Tunnel token (0600).';
+              await loadBridgeConnectionCard();
+            } catch (err) {
+              if (fb) fb.textContent = 'Error: ' + (err && err.message ? err.message : String(err));
+            }
+          };
+
           window.acctStopBridge = async function acctStopBridge() {
             const fb = document.getElementById('acctBridgeFeedback');
             try {
@@ -337,6 +394,7 @@ export function renderAccountPage(params: {
           async function loadAccountStatus() {
             const pill = document.getElementById('acctTierPill');
             const summary = document.getElementById('acctSummaryLine');
+            const leaseShort = document.getElementById('acctLeaseShortLine');
             const hashLine = document.getElementById('acctHashLine');
             const leaseLine = document.getElementById('acctLeaseLine');
             const refreshBtn = document.getElementById('acctRefreshLeaseBtn');
@@ -364,6 +422,7 @@ export function renderAccountPage(params: {
               if (!s.paired) {
                 if (pill) pill.textContent = 'Local OSS (Unpaired)';
                 if (summary) summary.textContent = 'Not paired to local-router.com — serving locally on http://localhost:11434 (open-source).';
+                if (leaseShort) leaseShort.textContent = 'Sign in on local-router.com to tie up to 3 machines (Free) or unlock managed HTTPS endpoints (Pro / Business).';
                 if (hashLine) hashLine.textContent = 'This machine: ' + (s.deviceId || 'local') + ' · Machine Hash: ' + hwShort + ' · App Hash: ' + appShort;
                 if (leaseLine) leaseLine.textContent = 'Sign in on local-router.com to tie up to 3 machines on the Free tier, or upgrade to Pro (10) / Business (50) for managed HTTPS endpoints.';
                 if (refreshBtn) refreshBtn.style.display = 'none';
@@ -395,6 +454,7 @@ export function renderAccountPage(params: {
                 const exp = s.leaseExpiresAt ? String(s.leaseExpiresAt).slice(0, 19).replace('T', ' ') + 'Z' : 'n/a';
                 const ep = s.inferenceEndpoint ? (' · Managed HTTPS: ' + s.inferenceEndpoint) : ' · Managed HTTPS: Pro/Business tier';
                 leaseLine.textContent = 'ML-DSA-65 Lease expires: ' + exp + ' · Signer: ' + (s.signingKeyFingerprint || 'n/a') + ep;
+                if (leaseShort) leaseShort.textContent = 'Lease valid until ' + exp + ep;
               }
               if (refreshBtn) refreshBtn.style.display = 'inline-block';
               if (relinkBtn) relinkBtn.style.display = 'inline-block';

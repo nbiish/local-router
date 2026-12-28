@@ -101,3 +101,30 @@ test('rendered account page omits removed prestige companion and all section jum
     );
   }
 });
+
+test('GUI clarity overhaul preserves single-home controls and removes duplicated widgets', async () => {
+  const providersMod = await import('../build/ui/pages/providers.js');
+  const agentsMod = await import('../build/ui/pages/agents.js');
+  const accountMod = await import('../build/ui/pages/account.js');
+  const trajectoriesMod = await import('../build/ui/pages/trajectories.js');
+
+  const providersHtml = providersMod.renderProvidersPage({ defaultFallbackModelsText: 'modal-proxy-a' });
+  assert.doesNotMatch(providersHtml, /class="theme-panel"/, 'duplicate top theme slider removed from providers page');
+  assert.match(providersHtml, /id="manualModelManagerDetails"/, 'manual model manager collapsed into disclosure');
+  assert.match(providersHtml, /class="nav-group-label"/, 'sidebar nav grouped cleanly');
+  assert.doesNotMatch(providersHtml, /window\.scrollTo\(\{\s*top:\s*0/, 'setMessage uses fixed toast instead of jumping scroll');
+
+  const agentsHtml = agentsMod.renderAgentsPage({ defaultFallbackModelsText: 'modal-proxy-a' });
+  assert.doesNotMatch(agentsHtml, /id="bridgeTunnelTokenInput"/, 'duplicate bridge card removed from agents page');
+  assert.match(agentsHtml, /href="\/config\/account#acctConnectionsCard"/, 'agents page links to canonical bridge controls on account');
+  assert.match(agentsHtml, /all 4 managed agent harnesses/i, 'agents page reflects all 4 managed harnesses');
+
+  const accountHtml = accountMod.renderAccountPage({ defaultFallbackModelsText: 'modal-proxy-a' });
+  assert.match(accountHtml, /Which key should I use\?/, 'account page includes concise key guide');
+  assert.match(accountHtml, /id="acctTunnelTokenInput"/, 'account page owns canonical tunnel token control');
+  assert.match(accountHtml, /id="acctCryptoDetails"/, 'account page collapses raw cryptographic hashes');
+
+  const trajHtml = trajectoriesMod.renderTrajectoriesPage({ defaultFallbackModelsText: 'modal-proxy-a' });
+  assert.match(trajHtml, /class="button-danger"/, 'Clear Log uses danger styling rather than primary CTA');
+  assert.match(trajHtml, /Unresponsive/, 'health badges use plain-English labels');
+});

@@ -304,17 +304,26 @@ headroom proxy --port 8787</code></pre>
         <h4 style="margin:16px 0 8px;">Hook Initialization into Your Agent:</h4>
         <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:12px;">
           <div style="background:var(--surface-soft); padding:12px; border:1px solid var(--border); border-radius:6px;">
-            <strong>Claude Code &amp; Copilot</strong>
-            <pre style="margin:6px 0 0; padding:8px; background:var(--surface-raised); border-radius:4px; font-size:12px; overflow-x:auto;"><code>rtk init -g</code></pre>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong>Claude Code &amp; Copilot</strong>
+              <button class="button-secondary" style="padding:2px 8px; font-size:11px;" onclick="copyCodeSnippet('rtk init -g')">Copy</button>
+            </div>
+            <pre style="margin:0; padding:8px; background:var(--surface-raised); border-radius:4px; font-size:12px; overflow-x:auto;"><code>rtk init -g</code></pre>
           </div>
           <div style="background:var(--surface-soft); padding:12px; border:1px solid var(--border); border-radius:6px;">
-            <strong>Antigravity / Gemini CLI</strong>
-            <pre style="margin:6px 0 0; padding:8px; background:var(--surface-raised); border-radius:4px; font-size:12px; overflow-x:auto;"><code>rtk init --agent antigravity
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong>Antigravity / Gemini CLI</strong>
+              <button class="button-secondary" style="padding:2px 8px; font-size:11px;" onclick="copyCodeSnippet('rtk init --agent antigravity')">Copy</button>
+            </div>
+            <pre style="margin:0; padding:8px; background:var(--surface-raised); border-radius:4px; font-size:12px; overflow-x:auto;"><code>rtk init --agent antigravity
 # or: rtk init -g --gemini</code></pre>
           </div>
           <div style="background:var(--surface-soft); padding:12px; border:1px solid var(--border); border-radius:6px;">
-            <strong>Codex &amp; Cursor</strong>
-            <pre style="margin:6px 0 0; padding:8px; background:var(--surface-raised); border-radius:4px; font-size:12px; overflow-x:auto;"><code>rtk init -g --codex
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong>Codex &amp; Cursor</strong>
+              <button class="button-secondary" style="padding:2px 8px; font-size:11px;" onclick="copyCodeSnippet('rtk init -g --codex\\nrtk init -g --agent cursor')">Copy</button>
+            </div>
+            <pre style="margin:0; padding:8px; background:var(--surface-raised); border-radius:4px; font-size:12px; overflow-x:auto;"><code>rtk init -g --codex
 rtk init -g --agent cursor</code></pre>
           </div>
         </div>
