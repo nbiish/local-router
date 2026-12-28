@@ -26,7 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createDecipheriv, createHash, randomBytes, timingSafeEqual as nodeTimingSafeEqual } from 'node:crypto';
-import { machineConfigPath } from './config-paths';
+import { homeIsOverridden, machineConfigDir, machineConfigPath } from './config-paths';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { ml_kem768 } = require('@noble/post-quantum/ml-kem.js') as {
@@ -154,6 +154,9 @@ export interface AccountLeaseStatus {
   devicePubHash: string | null;
   machineIdHash: string;
   appMachineHash: string | null;
+  hostPlatform: 'macos' | 'windows' | 'linux';
+  runtimeEnvironment: string;
+  sharedHostIdentity: boolean;
   accountInferenceKeyHash: string | null;
   scopedInferenceKeys: ScopedInferenceKeyEntry[];
   pqcBindingHash: string | null;
@@ -242,31 +245,235 @@ export function computeDevicePubHash(mlKemPublicKeyB64: string): string | null {
 
 const SHA3_HEX_RE = /^[0-9a-f]{64}$/;
 let cachedHardwareMachineHash: string | null = null;
+let cachedWslHostGuidActive: boolean | null = null;
+let cachedResolvedIdentityDir: { cacheTag: string; dir: string; sharedHostIdentity: boolean } | null = null;
+
+export function resetMachineIdentityCachesForTests(): void {
+  cachedHardwareMachineHash = null;
+  cachedWslHostGuidActive = null;
+  cachedResolvedIdentityDir = null;
+  invalidateAccountLeaseCache();
+}
+
+export function isHostInteropDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env.LOCAL_ROUTER_HOST_INTEROP || '').trim().toLowerCase();
+  return raw === '0' || raw === 'false' || raw === 'no' || raw === 'off';
+}
+
+/**
+ * Pure WSL detector supporting interactive shells (`WSL_DISTRO_NAME`/`WSL_INTEROP`)
+ * as well as non-interactive SSH/systemd sessions where those env vars are unset
+ * (`/proc/version` or `/proc/sys/kernel/osrelease` contains `microsoft` / `WSL`).
+ */
+export function detectWslFromSignals(signals: {
+  platform: string;
+  env?: NodeJS.ProcessEnv;
+  procVersion?: string;
+  osRelease?: string;
+}): boolean {
+  if (signals.platform !== 'linux') return false;
+  const env = signals.env || {};
+  if (String(env.WSL_DISTRO_NAME || '').trim() || String(env.WSL_INTEROP || '').trim()) {
+    return true;
+  }
+  const combined = `${signals.procVersion || ''}\n${signals.osRelease || ''}`;
+  return /microsoft|wsl/i.test(combined);
+}
+
+export function isRunningInWsl(): boolean {
+  if (process.platform !== 'linux') return false;
+  let procVersion = '';
+  let osRelease = '';
+  try { procVersion = fs.readFileSync('/proc/version', 'utf8'); } catch { /* ignore */ }
+  try { osRelease = fs.readFileSync('/proc/sys/kernel/osrelease', 'utf8'); } catch { /* ignore */ }
+  return detectWslFromSignals({ platform: process.platform, env: process.env, procVersion, osRelease });
+}
+
+/** Parse Windows `reg query HKLM\SOFTWARE\Microsoft\Cryptography /v MachineGuid` output. */
+export function parseWindowsMachineGuid(regOutput: string): string | null {
+  const m = String(regOutput || '').match(/MachineGuid\s+REG_SZ\s+([^\r\n]+)/i);
+  if (!m || !m[1]) return null;
+  const guid = m[1].trim();
+  return guid.length >= 16 ? guid : null;
+}
+
+/**
+ * Convert a Windows user-profile path (e.g. `C:\Users\alice`) to a WSL DrvFs
+ * mount path (e.g. `/mnt/c/Users/alice`). Fails closed on traversal or invalid paths.
+ */
+export function windowsPathToWslMountPath(winPath: string, mountRoot = '/mnt'): string | null {
+  const trimmed = String(winPath || '').trim().replace(/^["']|["']$/g, '');
+  const match = trimmed.match(/^([A-Za-z]):[\\/](.*)$/);
+  if (!match) return null;
+  const drive = match[1].toLowerCase();
+  const restSegments = match[2]
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((seg) => seg.length > 0);
+  if (restSegments.some((seg) => seg === '.' || seg === '..' || seg.includes('\0'))) {
+    return null;
+  }
+  return path.posix.join(mountRoot.replace(/\/+$/, '') || '/mnt', drive, ...restSegments);
+}
+
+function findWslWindowsExe(exeName: string): string | null {
+  const direct = `/mnt/c/Windows/System32/${exeName}`;
+  if (fs.existsSync(direct)) return direct;
+  try {
+    for (const entry of fs.readdirSync('/mnt')) {
+      if (!/^[a-z]$/i.test(entry) || entry.toLowerCase() === 'c') continue;
+      const candidate = `/mnt/${entry}/Windows/System32/${exeName}`;
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } catch { /* ignore */ }
+  return exeName;
+}
+
+function readWindowsHostMachineGuidFromWsl(): string | null {
+  if (!isRunningInWsl() || isHostInteropDisabled()) return null;
+  const regBin = findWslWindowsExe('reg.exe');
+  if (!regBin) return null;
+  try {
+    const r = spawnSync(regBin, ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], {
+      encoding: 'utf8',
+      timeout: 2500
+    });
+    if (r.status === 0) {
+      return parseWindowsMachineGuid(String(r.stdout || ''));
+    }
+  } catch { /* interop disabled or reg.exe blocked */ }
+  return null;
+}
+
+function resolveWindowsHostLocalRouterDirFromWsl(): string | null {
+  if (!isRunningInWsl() || isHostInteropDisabled()) return null;
+  const cmdBin = findWslWindowsExe('cmd.exe');
+  if (!cmdBin) return null;
+  try {
+    const r = spawnSync(cmdBin, ['/c', 'echo', '%USERPROFILE%'], {
+      encoding: 'utf8',
+      timeout: 2500
+    });
+    if (r.status !== 0) return null;
+    const rawLine = String(r.stdout || '').split(/\r?\n/).map((l) => l.trim()).find((l) => /^[A-Za-z]:[\\/]/.test(l));
+    if (!rawLine || rawLine.includes('%USERPROFILE%')) return null;
+    const wslWinHome = windowsPathToWslMountPath(rawLine);
+    if (!wslWinHome || !fs.existsSync(wslWinHome)) return null;
+    return path.posix.join(wslWinHome, '.config', 'local-router');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Pure policy deciding whether WSL should use the shared Windows host config dir
+ * for `device-pqc-identity.json` and `account-lease.json` so Desktop App,
+ * PowerShell, CMD, Git Bash, and all WSL distros share ONE machine slot.
+ */
+export function selectAccountIdentityDir(input: {
+  localDir: string;
+  pinnedConfigDir?: string;
+  homeOverridden?: boolean;
+  isWsl: boolean;
+  hostInteropDisabled?: boolean;
+  windowsHostDir?: string | null;
+  hostHasIdentityOrLease?: boolean;
+  localHasLease?: boolean;
+}): { dir: string; sharedHostIdentity: boolean } {
+  if (input.pinnedConfigDir) {
+    return { dir: input.pinnedConfigDir, sharedHostIdentity: false };
+  }
+  if (input.homeOverridden || !input.isWsl || input.hostInteropDisabled || !input.windowsHostDir) {
+    return { dir: input.localDir, sharedHostIdentity: false };
+  }
+  if (input.hostHasIdentityOrLease || !input.localHasLease) {
+    return { dir: input.windowsHostDir, sharedHostIdentity: true };
+  }
+  return { dir: input.localDir, sharedHostIdentity: false };
+}
+
+export function resolveAccountIdentityDir(): { dir: string; sharedHostIdentity: boolean } {
+  const pinned = String(process.env.LOCAL_ROUTER_CONFIG_DIR || '').trim();
+  const localDir = machineConfigDir();
+  const overridden = homeIsOverridden();
+  const interopDisabled = isHostInteropDisabled();
+  const cacheTag = `${pinned}|${localDir}|${overridden ? 1 : 0}|${interopDisabled ? 1 : 0}`;
+  if (cachedResolvedIdentityDir && cachedResolvedIdentityDir.cacheTag === cacheTag) {
+    return {
+      dir: cachedResolvedIdentityDir.dir,
+      sharedHostIdentity: cachedResolvedIdentityDir.sharedHostIdentity
+    };
+  }
+  const wsl = !pinned && !overridden && !interopDisabled && isRunningInWsl();
+  const winHostDir = wsl ? resolveWindowsHostLocalRouterDirFromWsl() : null;
+  const hostHasIdentityOrLease = Boolean(
+    winHostDir && (
+      fs.existsSync(path.join(winHostDir, 'account-lease.json'))
+      || fs.existsSync(path.join(winHostDir, 'device-pqc-identity.json'))
+    )
+  );
+  const localHasLease = fs.existsSync(path.join(localDir, 'account-lease.json'));
+  const resolved = selectAccountIdentityDir({
+    localDir,
+    pinnedConfigDir: pinned ? path.resolve(pinned) : undefined,
+    homeOverridden: overridden,
+    isWsl: wsl,
+    hostInteropDisabled: interopDisabled,
+    windowsHostDir: winHostDir,
+    hostHasIdentityOrLease,
+    localHasLease
+  });
+  cachedResolvedIdentityDir = { cacheTag, ...resolved };
+  return resolved;
+}
+
+/**
+ * Compute the canonical one-way SHA3-256 hardware machine hash from a raw OS
+ * hardware UUID (exported for deterministic cross-environment verification).
+ */
+export function hashHardwareMachineId(rawId: string): string {
+  return sha3Hex(Buffer.from(`lr-hw-machine-v1|${String(rawId || '').trim().toLowerCase()}`, 'utf8'));
+}
 
 function readRawHardwareMachineId(): string | null {
   try {
     if (process.platform === 'darwin') {
-      const r = spawnSync('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf8', timeout: 1500 });
+      const ioregBin = fs.existsSync('/usr/sbin/ioreg') ? '/usr/sbin/ioreg' : 'ioreg';
+      const r = spawnSync(ioregBin, ['-rd1', '-c', 'IOPlatformExpertDevice'], { encoding: 'utf8', timeout: 1500 });
       if (r.status === 0) {
         const m = String(r.stdout || '').match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
         if (m && m[1]) return m[1].trim();
       }
     } else if (process.platform === 'win32') {
-      const r = spawnSync('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], {
+      const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+      const regBin = fs.existsSync(path.join(sysRoot, 'System32', 'reg.exe'))
+        ? path.join(sysRoot, 'System32', 'reg.exe')
+        : 'reg';
+      const r = spawnSync(regBin, ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], {
         encoding: 'utf8',
         timeout: 1500,
         windowsHide: true
       });
       if (r.status === 0) {
-        const m = String(r.stdout || '').match(/MachineGuid\s+REG_SZ\s+([^\r\n]+)/i);
-        if (m && m[1]) return m[1].trim();
+        const guid = parseWindowsMachineGuid(String(r.stdout || ''));
+        if (guid) return guid;
       }
     } else {
-      for (const p of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
-        if (fs.existsSync(p)) {
-          const val = fs.readFileSync(p, 'utf8').trim();
-          if (val.length >= 16) return val;
+      if (isRunningInWsl() && !isHostInteropDisabled()) {
+        const winGuid = readWindowsHostMachineGuidFromWsl();
+        if (winGuid) {
+          cachedWslHostGuidActive = true;
+          return winGuid;
         }
+        cachedWslHostGuidActive = false;
+      }
+      for (const p of ['/etc/machine-id', '/var/lib/dbus/machine-id', '/sys/class/dmi/id/product_uuid']) {
+        try {
+          if (fs.existsSync(p)) {
+            const val = fs.readFileSync(p, 'utf8').trim();
+            if (val.length >= 16) return val;
+          }
+        } catch { /* permission denied on product_uuid in non-root Linux is normal */ }
       }
     }
   } catch {
@@ -277,6 +484,8 @@ function readRawHardwareMachineId(): string | null {
 
 /**
  * Deterministic one-way SHA3-256 hash of this physical machine's OS hardware ID.
+ * On WSL, queries the physical Windows host's MachineGuid so Desktop App,
+ * PowerShell, CMD, Git Bash, and WSL all hash identically to one physical PC.
  * Raw hardware UUIDs are NEVER persisted to disk or sent to the control plane.
  */
 export function getHardwareMachineIdHash(): string {
@@ -284,14 +493,65 @@ export function getHardwareMachineIdHash(): string {
   if (override) {
     return SHA3_HEX_RE.test(override)
       ? override
-      : sha3Hex(Buffer.from(`lr-hw-machine-v1|${override}`, 'utf8'));
+      : hashHardwareMachineId(override);
   }
   if (cachedHardwareMachineHash) return cachedHardwareMachineHash;
   const raw = readRawHardwareMachineId();
   cachedHardwareMachineHash = raw
-    ? sha3Hex(Buffer.from(`lr-hw-machine-v1|${raw.toLowerCase()}`, 'utf8'))
+    ? hashHardwareMachineId(raw)
     : sha3Hex(Buffer.from(`lr-hw-fallback-v1|${os.hostname().toLowerCase()}|${process.platform}|${process.arch}`, 'utf8'));
   return cachedHardwareMachineHash;
+}
+
+export function detectRuntimeEnvironmentFromSignals(signals: {
+  platform: string;
+  env?: NodeJS.ProcessEnv;
+  isWsl?: boolean;
+}): { hostPlatform: 'macos' | 'windows' | 'linux'; runtimeEnvironment: string; defaultClientKind: 'desktop' | 'cli' } {
+  const env = signals.env || {};
+  const isBundledDesktop = Boolean(String(env.LOCAL_ROUTER_BUNDLED_VERSION || '').trim());
+  const defaultClientKind: 'desktop' | 'cli' = isBundledDesktop ? 'desktop' : 'cli';
+
+  if (signals.platform === 'darwin') {
+    return { hostPlatform: 'macos', runtimeEnvironment: isBundledDesktop ? 'macos-desktop' : 'macos-cli', defaultClientKind };
+  }
+  if (signals.platform === 'win32') {
+    if (isBundledDesktop) {
+      return { hostPlatform: 'windows', runtimeEnvironment: 'windows-desktop', defaultClientKind };
+    }
+    if (String(env.MSYSTEM || '').trim()) {
+      return { hostPlatform: 'windows', runtimeEnvironment: 'windows-gitbash', defaultClientKind };
+    }
+    if (String(env.PSModulePath || '').trim() && !String(env.PROMPT || '').trim()) {
+      return { hostPlatform: 'windows', runtimeEnvironment: 'windows-powershell', defaultClientKind };
+    }
+    if (String(env.ComSpec || '').toLowerCase().endsWith('cmd.exe') && String(env.PROMPT || '').trim()) {
+      return { hostPlatform: 'windows', runtimeEnvironment: 'windows-cmd', defaultClientKind };
+    }
+    return { hostPlatform: 'windows', runtimeEnvironment: 'windows-cli', defaultClientKind };
+  }
+  if (signals.isWsl) {
+    return { hostPlatform: 'windows', runtimeEnvironment: 'wsl', defaultClientKind: 'cli' };
+  }
+  return { hostPlatform: 'linux', runtimeEnvironment: isBundledDesktop ? 'linux-desktop' : 'linux-cli', defaultClientKind };
+}
+
+export function getRuntimeEnvironmentInfo(): {
+  hostPlatform: 'macos' | 'windows' | 'linux';
+  runtimeEnvironment: string;
+  defaultClientKind: 'desktop' | 'cli';
+  sharedHostIdentity: boolean;
+} {
+  const wsl = isRunningInWsl();
+  const base = detectRuntimeEnvironmentFromSignals({
+    platform: process.platform,
+    env: process.env,
+    isWsl: wsl && !isHostInteropDisabled()
+  });
+  // If WSL could not read Windows host MachineGuid and interop isn't active, report linux cleanly.
+  const hostPlatform = (wsl && cachedWslHostGuidActive === false) ? 'linux' : base.hostPlatform;
+  const { sharedHostIdentity } = resolveAccountIdentityDir();
+  return { ...base, hostPlatform, sharedHostIdentity };
 }
 
 /**
@@ -456,11 +716,11 @@ export function unwrapSecretWithClientKey(secretKeyB64: string, payload: Wrapped
 }
 
 export function deviceIdentityPath(): string {
-  return machineConfigPath('device-pqc-identity.json');
+  return path.join(resolveAccountIdentityDir().dir, 'device-pqc-identity.json');
 }
 
 export function accountLeasePath(): string {
-  return machineConfigPath('account-lease.json');
+  return path.join(resolveAccountIdentityDir().dir, 'account-lease.json');
 }
 
 export function controlPlaneBaseUrl(override?: string | null): string {
@@ -641,9 +901,7 @@ export async function controlPlaneFetch(
 }
 
 function defaultPlatformName(): 'macos' | 'windows' | 'linux' {
-  if (process.platform === 'darwin') return 'macos';
-  if (process.platform === 'win32') return 'windows';
-  return 'linux';
+  return getRuntimeEnvironmentInfo().hostPlatform;
 }
 
 function defaultDeviceId(devicePubHash: string): string {
@@ -824,6 +1082,7 @@ export function isLeaseRequiredForRemoteBridge(): boolean {
 export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLeaseStatus {
   const requireLease = isLeaseRequiredForRemoteBridge();
   const machineIdHash = getHardwareMachineIdHash();
+  const runtimeInfo = getRuntimeEnvironmentInfo();
   const defaultUrl = (() => {
     try { return controlPlaneBaseUrl(); } catch { return DEFAULT_CONTROL_PLANE_URL; }
   })();
@@ -869,6 +1128,9 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
       devicePubHash,
       machineIdHash,
       appMachineHash,
+      hostPlatform: runtimeInfo.hostPlatform,
+      runtimeEnvironment: runtimeInfo.runtimeEnvironment,
+      sharedHostIdentity: runtimeInfo.sharedHostIdentity,
       accountInferenceKeyHash: null,
       scopedInferenceKeys: [],
       pqcBindingHash: null,
@@ -899,6 +1161,9 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
       devicePubHash: null,
       machineIdHash,
       appMachineHash: null,
+      hostPlatform: runtimeInfo.hostPlatform,
+      runtimeEnvironment: runtimeInfo.runtimeEnvironment,
+      sharedHostIdentity: runtimeInfo.sharedHostIdentity,
       accountInferenceKeyHash: null,
       scopedInferenceKeys: [],
       pqcBindingHash: persisted.lease?.pqcBindingHash || null,
@@ -968,6 +1233,9 @@ export function evaluateAccountLeaseStatus(now: Date = new Date()): AccountLease
     devicePubHash: localIdentity.devicePubHash,
     machineIdHash,
     appMachineHash,
+    hostPlatform: runtimeInfo.hostPlatform,
+    runtimeEnvironment: runtimeInfo.runtimeEnvironment,
+    sharedHostIdentity: runtimeInfo.sharedHostIdentity,
     accountInferenceKeyHash,
     scopedInferenceKeys,
     pqcBindingHash: persisted.lease?.pqcBindingHash || null,
@@ -1024,7 +1292,7 @@ export async function pairWithControlPlane(options: {
         pairingCode,
         deviceId: identity.deviceId,
         platform: defaultPlatformName(),
-        clientKind: options.clientKind || 'cli',
+        clientKind: options.clientKind || getRuntimeEnvironmentInfo().defaultClientKind,
         label: options.label || os.hostname().slice(0, 80),
         mlKemPublicKey: identity.publicKeyB64,
         appId: 'local-router',

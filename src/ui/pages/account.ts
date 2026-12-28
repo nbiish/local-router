@@ -179,7 +179,7 @@ export function renderAccountPage(params: {
           <div>
             <h2>Tied Machines &amp; Tier Quota</h2>
             <p class="muted" id="acctQuotaSubtitle">
-              Pair this machine above to view, rename, and delete all machines tied to your account within your Free, Pro, or Business tier limits.
+              Pair this machine above to view, rename, and delete all machines tied to your account within your Free, Pro, or Business tier limits. Quota counts physical machines &mdash; Desktop App, PowerShell, CMD, Git Bash, and WSL on the same computer share one slot.
             </p>
           </div>
           <button class="button-secondary" id="acctReloadMachinesBtn" type="button" onclick="loadTiedMachines()">Refresh Machines</button>
@@ -419,11 +419,14 @@ export function renderAccountPage(params: {
               const hwShort = s.machineIdHash ? s.machineIdHash.slice(0, 14) + '…' : 'n/a';
               const appShort = s.appMachineHash ? s.appMachineHash.slice(0, 19) + '…' : 'n/a';
 
+              const envTag = s.runtimeEnvironment
+                ? (' · Host: ' + (s.hostPlatform || 'unknown') + ' (' + s.runtimeEnvironment + (s.sharedHostIdentity ? ', shared host identity' : '') + ')')
+                : '';
               if (!s.paired) {
                 if (pill) pill.textContent = 'Local OSS (Unpaired)';
                 if (summary) summary.textContent = 'Not paired to local-router.com — serving locally on http://localhost:11434 (open-source).';
                 if (leaseShort) leaseShort.textContent = 'Sign in on local-router.com to tie up to 3 machines (Free) or unlock managed HTTPS endpoints (Pro / Business).';
-                if (hashLine) hashLine.textContent = 'This machine: ' + (s.deviceId || 'local') + ' · Machine Hash: ' + hwShort + ' · App Hash: ' + appShort;
+                if (hashLine) hashLine.textContent = 'This machine: ' + (s.deviceId || 'local') + envTag + ' · Machine Hash: ' + hwShort + ' · App Hash: ' + appShort;
                 if (leaseLine) leaseLine.textContent = 'Sign in on local-router.com to tie up to 3 machines on the Free tier, or upgrade to Pro (10) / Business (50) for managed HTTPS endpoints.';
                 if (refreshBtn) refreshBtn.style.display = 'none';
                 if (relinkBtn) relinkBtn.style.display = 'none';
@@ -448,7 +451,7 @@ export function renderAccountPage(params: {
               if (upLink && tierLabel === 'BUSINESS') upLink.textContent = 'View Plans';
               const bindShort = s.pqcBindingHash ? s.pqcBindingHash.slice(0, 21) + '…' : 'n/a';
               if (hashLine) {
-                hashLine.textContent = 'Device: ' + (s.deviceId || 'n/a') + ' · PQC Binding: ' + bindShort + ' · Machine: ' + hwShort + ' · App: ' + appShort;
+                hashLine.textContent = 'Device: ' + (s.deviceId || 'n/a') + envTag + ' · PQC Binding: ' + bindShort + ' · Machine: ' + hwShort + ' · App: ' + appShort;
               }
               if (leaseLine) {
                 const exp = s.leaseExpiresAt ? String(s.leaseExpiresAt).slice(0, 19).replace('T', ' ') + 'Z' : 'n/a';
@@ -628,7 +631,7 @@ export function renderAccountPage(params: {
               if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
               const usage = data.usage || { deviceCount: 0, maxDevices: 3 };
               const tier = (data.quotas && data.quotas.tier) || currentStatus.tier || 'free';
-              if (sub) sub.textContent = 'Active tied machines: ' + usage.deviceCount + ' / ' + usage.maxDevices + ' (' + String(tier).toUpperCase() + ' tier limit)';
+              if (sub) sub.textContent = 'Active physical machines: ' + usage.deviceCount + ' / ' + usage.maxDevices + ' (' + String(tier).toUpperCase() + ' tier limit · Desktop App, PowerShell, CMD, Git Bash & WSL on one PC share a single slot)';
               if (msg) msg.textContent = '';
 
               const list = Array.isArray(data.devices) ? data.devices : [];

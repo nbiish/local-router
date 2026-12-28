@@ -2818,7 +2818,9 @@ app.post('/api/account/pair', async (req: Request, res: Response) => {
       pairingCode: String(body.pairingCode || ''),
       email: typeof body.email === 'string' ? body.email : undefined,
       label: typeof body.label === 'string' ? body.label : undefined,
-      clientKind: body.clientKind === 'desktop' || body.clientKind === 'cloud' ? body.clientKind : 'cli',
+      clientKind: body.clientKind === 'desktop' || body.clientKind === 'cloud' || body.clientKind === 'cli'
+        ? body.clientKind
+        : undefined,
       controlPlaneUrl: typeof body.controlPlaneUrl === 'string' ? body.controlPlaneUrl : undefined
     });
     res.status(201).json(status);
