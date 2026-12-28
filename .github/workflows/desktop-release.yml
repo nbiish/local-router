@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "GUI clarity & cleanup release: removes the unused Prestige Companion widget from the app and web dashboard, consolidates duplicate Remote Bridge/Cloudflared and Theme controls into single canonical homes, groups sidebar navigation (Routing / Integrations / Guides), replaces scroll-jumping banners with fixed bottom-right toasts, collapses advanced model overrides/raw chain text/cryptographic hashes into on-demand disclosures, adds a concise 'Which key should I use?' guide on Account & Machines, styles Clear Log with danger semantics, and replaces snake-case trajectory flags with plain-English health badges."
+          releaseBody: "macOS PQC status freeze fix + GUI clarity release: eliminates a 90-second macOS event-loop freeze on `/api/pqc/status` caused by packaged `bin/pqc-secrets` invoking `pqc_bootstrap` -> `python3` before checking for the absent Python engine (now resolves secret names natively via `pqc-secrets.darwin-arm64` in <150ms with zero values exposed and zero orphaned subshells), alongside v1.2.26's companion removal and configuration UI simplification."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
