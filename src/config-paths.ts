@@ -82,7 +82,7 @@ function isCheckoutRoot(dir: string): boolean {
  * True when `HOME`/`USERPROFILE` points somewhere other than the account's real
  * home, which is how a test harness or a sandbox isolates itself.
  */
-function homeIsOverridden(): boolean {
+export function homeIsOverridden(): boolean {
   try {
     const live = path.resolve(os.homedir());
     const account = path.resolve(os.userInfo().homedir);

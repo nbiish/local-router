@@ -705,11 +705,12 @@ async function main() {
         emitOrJson(options, status, (s) => {
           if (!s.paired) {
             console.log(`Account: not paired (control plane: ${s.controlPlaneUrl})`);
+            console.log(`Host:    ${s.hostPlatform || process.platform} (${s.runtimeEnvironment || 'cli'}${s.sharedHostIdentity ? ' · shared Windows host identity' : ''})`);
             console.log('Sign in with Google, Apple, or Microsoft at https://local-router.com/dashboard to generate a pairing code.');
             return;
           }
           console.log(`Account: ${s.email} (${s.provider}) · tier=${s.tier} · valid=${s.valid}${s.reason ? ` (${s.reason})` : ''}`);
-          console.log(`Device:  ${s.deviceId}`);
+          console.log(`Device:  ${s.deviceId} · host=${s.hostPlatform || process.platform} (${s.runtimeEnvironment || 'cli'}${s.sharedHostIdentity ? ' · shared Windows host identity' : ''})`);
           console.log(`PQC Hash: ${s.pqcBindingHash}`);
           console.log(`Lease:   expires ${s.leaseExpiresAt || 'n/a'} · signer ${s.signingKeyFingerprint || 'n/a'}`);
         });
