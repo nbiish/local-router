@@ -2,7 +2,7 @@ import { renderLayout, escapeHtml } from './layout';
 import { listOAuthProviders, getOAuthStatus } from '../../oauth-providers';
 
 function renderOAuthProviderCards(): string {
-  const providers = listOAuthProviders();
+  const providers = [...listOAuthProviders()].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
   return providers.map((id) => {
     const status = getOAuthStatus(id);
     const configured = status.configured;
@@ -180,7 +180,7 @@ export function renderProvidersPage(params: {
         <div class="catalog-meta">
           <div>
             <h2>Providers, Keys &amp; Models</h2>
-            <p class="muted" id="catalogDescription">Check models to serve them across OpenAI and Ollama endpoints (saves automatically). Click <strong>+ Fallback</strong> to add a model to your <a href="/config/fallback">Fallback Routes</a> chain without leaving this page.</p>
+            <p class="muted" id="catalogDescription">Providers are organized alphabetically (A–Z), including Antigravity, Cursor, GitHub Copilot, and OpenAI so you can review live endpoint models even when a subscription tier restricts runtime execution. Check models to serve them across OpenAI and Ollama endpoints (saves automatically).</p>
           </div>
           <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;">
             <div class="muted" id="providerCount">Loading providers...</div>
@@ -254,7 +254,7 @@ export function renderProvidersPage(params: {
         <div class="catalog-meta">
           <div>
             <h2>OAuth Provider Logins &amp; CLI Subscription Bridges</h2>
-            <p class="muted">Sign in to OAuth providers or use your signed-in first-party CLIs (<code>copilot</code>, <code>agy</code>, <code>cursor-agent</code>) so usage stays inside each tool while remaining selectable in <code>local-router/fallback-models</code>.</p>
+            <p class="muted">Sign in to OAuth providers (Antigravity, Cursor, GitHub Copilot, OpenAI) or use your signed-in first-party CLIs (<code>agy</code>, <code>cursor-agent</code>, <code>copilot</code>) so usage stays inside each tool while remaining selectable in <code>local-router/fallback-models</code>.</p>
           </div>
           <button type="button" class="button-secondary" onclick="loadSubscriptionUsage(true)" style="padding: 5px 10px; font-size: 12px;">🔄 Refresh CLI Usage</button>
         </div>

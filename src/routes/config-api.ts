@@ -27,6 +27,7 @@ import {
   detectAntigravityCliStatusAsync,
   getSubscriptionUsageSummary
 } from '../cli-subscription-bridge';
+import { getOpenAIStaticApiKey } from '../providers/openai';
 import { ollamaBackendVersionUrl } from '../ollama-backend';
 import { renderProvidersPage } from '../ui/pages/providers';
 import { renderFallbackPage } from '../ui/pages/fallback';
@@ -592,10 +593,14 @@ app.get('/api/subscription-usage', async (req: Request, res: Response) => {
   try {
     const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const copilotOAuth = getOAuthState('github-copilot');
+    const openaiOAuth = getOAuthState('openai');
     const summary = await getSubscriptionUsageSummary({
       refresh,
       copilotOAuthConfigured: Boolean(copilotOAuth?.accessToken),
-      copilotOAuthLabel: copilotOAuth?.accountLabel
+      copilotOAuthLabel: copilotOAuth?.accountLabel,
+      openaiOAuthConfigured: Boolean(openaiOAuth?.accessToken),
+      openaiOAuthLabel: openaiOAuth?.accountLabel,
+      openaiHasApiKey: Boolean(getOpenAIStaticApiKey())
     });
     res.json({
       success: true,

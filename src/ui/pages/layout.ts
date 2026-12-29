@@ -950,6 +950,10 @@ export function renderLayout(
             return;
           }
 
+          providerConfigs = [...providerConfigs].sort((a, b) =>
+            String((a && a.name) || '').localeCompare(String((b && b.name) || ''), 'en', { sensitivity: 'base' })
+          );
+
           const optionHtml = providerConfigs.map((provider) => {
             const label = provider.isCustom && provider.displayName
               ? provider.displayName + ' (' + provider.name + ')'
@@ -3082,20 +3086,49 @@ export function renderLayout(
           }
           const cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
           if (!cfg) return '';
-          const pill = cfg.configured
-            ? '<span class="pill status-pill configured">Key configured</span>'
-            : '<span class="pill status-pill pending">No key</span>';
+          let pill;
+          if (cfg.configuredSource === 'oauth') {
+            pill = '<span class="pill status-pill configured">OAuth signed in</span>';
+          } else if (cfg.configuredSource === 'cli') {
+            pill = '<span class="pill status-pill configured">CLI signed in</span>';
+          } else if (cfg.configuredSource === 'default') {
+            pill = '<span class="pill status-pill configured">Local backend</span>';
+          } else if (cfg.configured) {
+            pill = '<span class="pill status-pill configured">Key configured</span>';
+          } else if (cfg.isOAuth) {
+            pill = '<span class="pill status-pill pending">Not signed in</span>';
+          } else {
+            pill = '<span class="pill status-pill pending">No key</span>';
+          }
           const envVar = cfg.keyEnvVar ? ' <span class="muted">' + escapeHtml(cfg.keyEnvVar) + '</span>' : '';
+          const oauthAction = cfg.isOAuth
+            ? ' <button type="button" class="button-secondary" data-open-oauth="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;" title="Jump to OAuth / CLI login controls for this subscription provider">OAuth / CLI</button>'
+            : '';
           const customActions = cfg.isCustom
             ? ' <button type="button" class="button-secondary" data-edit-custom="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;">Edit</button>'
             + ' <button type="button" class="button-secondary" data-delete-custom="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;">Delete</button>'
             : '';
           return '<span class="provider-key-status" style="font-size: 12px;">' + pill + envVar
+            + oauthAction
             + ' <button type="button" class="button-secondary" data-configure-provider="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;">' + (cfg.configured ? 'Update key' : 'Configure key') + '</button>'
             + ' <button type="button" class="button-secondary" data-fetch-provider="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;" title="Fetch live /models for this provider (merged into this group, toggled off)">🔄 Fetch live</button>'
             + ' <button type="button" class="button-secondary" data-reset-provider="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;" title="Clear the in-memory key for this provider">Reset key</button>'
             + customActions
             + '</span>';
+        }
+
+        function providerSubscriptionNoteHtml(providerName) {
+          if (!Array.isArray(providerConfigs)) return '';
+          const cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
+          if (!cfg || !cfg.subscriptionNote) return '';
+          return '<div class="muted" data-provider-note="' + escapeHtml(providerName) + '" style="font-size: 12px; margin: 2px 0 8px;">' + escapeHtml(cfg.subscriptionNote) + '</div>';
+        }
+
+        function scrollToOAuthSection() {
+          const oauthEl = document.getElementById('oauthProviderList');
+          if (oauthEl && typeof oauthEl.scrollIntoView === 'function') {
+            oauthEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
         }
 
         function openProviderKeyConfig(providerName) {
@@ -3212,11 +3245,25 @@ export function renderLayout(
               row.style.display = visible ? 'flex' : 'none';
               if (visible) groupShown++;
             }
-            const sectionVisible = groupShown > 0 || Boolean(providerSearch && !searchActive);
+            const group = curationCatalogData[p];
+            const providerHay = String((group && group.provider) || '').toLowerCase() + ' ' + String(providerDisplayNameFor(group && group.provider) || '').toLowerCase();
+            const isEmptyGroup = rows.length === 0;
+            const emptyGroupMatchesGlobal = isEmptyGroup && searchActive && matchesSearchTokens(providerHay, globalTokens);
+            const sectionVisible = groupShown > 0
+              || (isEmptyGroup && !searchActive)
+              || emptyGroupMatchesGlobal
+              || Boolean(providerSearch && !searchActive);
             section.style.display = sectionVisible ? 'block' : 'none';
             section.setAttribute('data-shown', String(groupShown));
             const emptyEl = section.querySelector('[data-provider-empty]');
-            if (emptyEl) emptyEl.style.display = (sectionVisible && groupShown === 0) ? 'flex' : 'none';
+            if (emptyEl) {
+              if (isEmptyGroup && !providerSearch) {
+                emptyEl.innerText = 'No models cached yet — click 🔄 Fetch live to review current available models from this provider endpoint.';
+              } else {
+                emptyEl.innerText = 'No models match this provider search.';
+              }
+              emptyEl.style.display = (sectionVisible && groupShown === 0) ? 'flex' : 'none';
+            }
             if (groupShown > 0) matchingProviders++;
             shown += groupShown;
           }
@@ -3439,15 +3486,19 @@ export function renderLayout(
           });
           let html = '';
 
+          curationCatalogData = [...curationCatalogData].sort(function(a, b) {
+            return String((a && a.provider) || '').localeCompare(String((b && b.provider) || ''), 'en', { sensitivity: 'base' });
+          });
+
           for (let p = 0; p < curationCatalogData.length; p++) {
             const group = curationCatalogData[p];
             const models = (group && Array.isArray(group.models)) ? group.models : [];
-            if (models.length === 0) continue;
             html += '<section class="provider-group" data-provider="' + escapeHtml(group.provider) + '" data-g="' + p + '">'
               + '<h3>' + escapeHtml(group.provider) + ' <span class="muted" data-curation-count="' + p + '"></span> ' + providerKeyStatusHtml(group.provider)
               + ' <button type="button" class="button-secondary" data-catalog-select-all="' + escapeHtml(group.provider) + '" style="padding: 1px 8px; font-size: 11px;">Select all</button>'
               + ' <button type="button" class="button-secondary" data-catalog-clear="' + escapeHtml(group.provider) + '" style="padding: 1px 8px; font-size: 11px;">Deselect all</button>'
               + '</h3>'
+              + providerSubscriptionNoteHtml(group.provider)
               + '<input type="search" class="curation-provider-search" data-curation-provider="' + escapeHtml(group.provider) + '"'
               + ' placeholder="Search ' + escapeHtml(group.provider) + ' models…"'
               + ' value="' + escapeHtml(searchSnapshot.get(group.provider) || '') + '"'
@@ -3530,6 +3581,11 @@ export function renderLayout(
             if (list && saved) list.scrollTop = saved;
           });
 
+          catalogEl.querySelectorAll('button[data-open-oauth]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+              scrollToOAuthSection();
+            });
+          });
           catalogEl.querySelectorAll('button[data-configure-provider]').forEach(function(btn) {
             btn.addEventListener('click', function() {
               openProviderKeyConfig(btn.getAttribute('data-configure-provider') || '');
@@ -3868,7 +3924,7 @@ export function renderLayout(
 
           const descEl = document.getElementById('catalogDescription');
           if (descEl) {
-            descEl.innerHTML = 'Check models to serve them across OpenAI &amp; Ollama endpoints (saves automatically). Click <strong>+ Fallback</strong> to stage a model in <a href="/config/fallback">Fallback Routes</a>.';
+            descEl.innerHTML = 'Providers are listed alphabetically (A–Z), including Antigravity, Cursor, GitHub Copilot, and OpenAI so you can review live endpoint models even when a tier restricts execution. Check models to serve them across OpenAI &amp; Ollama endpoints (saves automatically), or click <strong>+ Fallback</strong> to stage a model in <a href="/config/fallback">Fallback Routes</a>.';
           }
 
           setCurationControlsVisible(true);
@@ -4572,7 +4628,7 @@ export function renderLayout(
           } catch {}
 
           if (!statuses.length) {
-            const oauthProviders = ['openai', 'antigravity', 'github-copilot', 'cursor'];
+            const oauthProviders = ['antigravity', 'cursor', 'github-copilot', 'openai'];
             statuses = (await Promise.all(oauthProviders.map(async (name) => {
               try {
                 const res = await fetch('/api/oauth/status/' + encodeURIComponent(name));
@@ -4582,6 +4638,10 @@ export function renderLayout(
               }
             }))).filter(Boolean);
           }
+
+          statuses = [...statuses].sort((a, b) =>
+            String((a && a.provider) || '').localeCompare(String((b && b.provider) || ''), 'en', { sensitivity: 'base' })
+          );
 
           if (statuses.length > 0) {
             listEl.innerHTML = statuses.map((status) => {
@@ -4642,19 +4702,6 @@ export function renderLayout(
             const providers = data && data.providers ? data.providers : {};
             const rows = [];
 
-            const cop = providers['github-copilot'];
-            if (cop) {
-              const badge = cop.installed && cop.authenticated
-                ? '<span class="pill status-pill configured">Ready</span>'
-                : (cop.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
-              rows.push(
-                '<div style="margin-bottom:6px;">' + badge +
-                ' <strong>GitHub Copilot CLI</strong> (<code>copilot</code>): ' +
-                (cop.authenticated ? escapeHtml(cop.accountLabel || 'authenticated') + ' · supports <code>github-copilot-auto</code> &amp; <code>auto:efficiency|balance|intelligence</code>' : 'run <code>copilot login</code> to enable auto-model fallback') +
-                '</div>'
-              );
-            }
-
             const agy = providers.antigravity;
             if (agy) {
               const badge = agy.installed && agy.authenticated
@@ -4673,7 +4720,7 @@ export function renderLayout(
               }
               rows.push(
                 '<div style="margin-bottom:6px;">' + badge +
-                ' <strong>Google Antigravity CLI</strong> (<code>agy</code>): ' +
+                ' <strong>Antigravity</strong> (<code>agy</code> CLI): ' +
                 (agy.authenticated
                   ? escapeHtml(agy.accountLabel || 'authenticated') + (agy.discoveredModelCount ? ' · ' + agy.discoveredModelCount + ' live models discovered' : '')
                   : 'run <code>agy login</code> to enable Antigravity models in fallback chains') +
@@ -4688,9 +4735,43 @@ export function renderLayout(
                 ? '<span class="pill status-pill configured">Ready</span>'
                 : (cur.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
               rows.push(
+                '<div style="margin-bottom:6px;">' + badge +
+                ' <strong>Cursor</strong> (<code>cursor-agent</code> CLI): ' +
+                (cur.authenticated ? 'signed in · supports <code>cursor-auto</code> (review AvailableModels in Providers above)' : 'not signed in') +
+                '</div>'
+              );
+            }
+
+            const cop = providers['github-copilot'];
+            if (cop) {
+              const badge = cop.installed && cop.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : (cop.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
+              const tierNote = cop.tierRestrictionNote
+                ? '<div class="muted" style="margin:2px 0 0 12px;">' + escapeHtml(cop.tierRestrictionNote) + '</div>'
+                : '';
+              rows.push(
+                '<div style="margin-bottom:6px;">' + badge +
+                ' <strong>GitHub Copilot</strong> (<code>copilot</code> CLI): ' +
+                (cop.authenticated ? escapeHtml(cop.accountLabel || 'authenticated') + ' · defaults <code>github-copilot-auto</code> to balanced mode (<code>--auto-tier ' + escapeHtml(cop.defaultAutoTier || 'balance') + '</code>)' : 'run <code>copilot login</code> to enable auto-model fallback') +
+                tierNote +
+                '</div>'
+              );
+            }
+
+            const oai = providers.openai;
+            if (oai) {
+              const badge = oai.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : '<span class="pill status-pill pending">Not signed in</span>';
+              const modeDesc = oai.authMode === 'oauth'
+                ? escapeHtml(oai.accountLabel || 'ChatGPT / Codex OAuth') + ' · <code>' + escapeHtml(oai.endpoint || 'https://chatgpt.com/backend-api/codex') + '</code>'
+                : (oai.authMode === 'api-key'
+                  ? 'API key configured · <code>' + escapeHtml(oai.endpoint || 'https://api.openai.com/v1') + '</code>'
+                  : 'sign in with ChatGPT / Codex OAuth below or save <code>OPENAI_API_KEY</code>');
+              rows.push(
                 '<div>' + badge +
-                ' <strong>Cursor CLI</strong> (<code>cursor-agent</code>): ' +
-                (cur.authenticated ? 'signed in · supports <code>cursor-auto</code>' : 'not signed in') +
+                ' <strong>OpenAI</strong>: ' + modeDesc +
                 '</div>'
               );
             }

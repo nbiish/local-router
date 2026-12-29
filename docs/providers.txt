@@ -32,8 +32,8 @@ ollama           | http://127.0.0.1:11435/v1                                    
 cline            | https://api.cline.bot/api/v1                                                         | CLINE_API_KEY            | 18     | openai-effort     | anthropic-cache-control | cline:2026-08-23
 kilo             | https://api.kilo.ai/api/gateway                                                      | KILO_API_KEY             | 370    | openai-effort     | anthropic-cache-control | kilo:2026-08-23
 commandcode      | https://api.commandcode.ai/provider/v1                                               | COMMANDCODE_API_KEY      | 59     | openai-effort     | anthropic-cache-control | commandcode:2026-08-23
-antigravity      | https://generativelanguage.googleapis.com/v1beta                                     | ANTIGRAVITY_API_KEY      | 17     | openai-effort     | implicit-prefix         | antigravity:2026-08-23
-github-copilot   | https://api.githubcopilot.com                                                        | GITHUB_COPILOT_API_KEY   | 33     | openai-effort     | implicit-prefix         | github-copilot:2026-08-23
+antigravity      | https://generativelanguage.googleapis.com/v1beta                                     | ANTIGRAVITY_API_KEY      | 40     | openai-effort     | implicit-prefix         | antigravity:2026-08-23
+github-copilot   | https://api.githubcopilot.com                                                        | GITHUB_COPILOT_API_KEY   | 35     | openai-effort     | implicit-prefix         | github-copilot:2026-08-23
 cursor           | https://api2.cursor.sh/v1                                                            | CURSOR_API_KEY           | 7      | model-id          | implicit-prefix         | cursor:2026-11-08
 openai           | https://api.openai.com/v1                                                            | OPENAI_API_KEY           | 15     | openai-effort     | openai-prompt-cache     | openai:2026-12-29
 fastino          | https://api.fastino.ai/v1                                                            | FASTINO_API_KEY          | 4      | openai-effort     | anthropic-cache-control | fastino:2026-11-12 (wire only — caching behavior NOT re-verified; see status below)
@@ -1235,7 +1235,30 @@ Caching: mechanism=implicit-prefix, maxBreakpoints=0, ttl=null, stickyKey=none
 Caching note: docs/caching/antigravity.txt — Gemini implicit caching, nothing client-configurable; the surface validates its JSON schema and rejects unknown names, so no sticky key is sent [MEASURED 2026-11-20: Unknown name "prompt_cache_key" / "store" are 400s]
 Caching citation: docs/caching/antigravity.txt (Last verified: 2026-08-23)
 Sources: https://ai.google.dev/api/caching | https://ai.google.dev/gemini-api/docs/caching | https://antigravity.google/docs/getting-started
-Catalog models (17):
+Catalog models (40):
+  - gemini-4-neon-xhigh: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Neon (XHigh); Gemini 5h/weekly quota group"
+  - gemini-4-neon-high: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Neon (High); Gemini 5h/weekly quota group"
+  - gemini-4-neon-medium: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Neon (Medium); Gemini 5h/weekly quota group"
+  - gemini-4-neon-low: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Neon (Low); Gemini 5h/weekly quota group"
+  - gemini-4-carbon-high: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Carbon (High); Gemini 5h/weekly quota group"
+  - gemini-4-carbon-medium: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Carbon (Medium); Gemini 5h/weekly quota group"
+  - gemini-4-carbon-low: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Carbon (Low); Gemini 5h/weekly quota group"
+  - gemini-helium-xhigh: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Helium (XHigh); Gemini 5h/weekly quota group"
+  - gemini-helium-high: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Helium (High); Gemini 5h/weekly quota group"
+  - gemini-helium-medium: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Helium (Medium); Gemini 5h/weekly quota group"
+  - gemini-helium-low: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Helium (Low); Gemini 5h/weekly quota group"
+  - gemini-4-hydrogen-xhigh: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Hydrogen (XHigh); Gemini 5h/weekly quota group"
+  - gemini-4-hydrogen-high: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Hydrogen (High); Gemini 5h/weekly quota group"
+  - gemini-4-hydrogen-medium: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Hydrogen (Medium); Gemini 5h/weekly quota group"
+  - gemini-4-hydrogen-low: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Gemini Hydrogen (Low); Gemini 5h/weekly quota group"
+  - gemini-pro-orchestrator-neon: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Orchestrator (Neon); Gemini 5h/weekly quota group"
+  - gemini-pro-orchestrator: ctx=1,048,576 | out=65,536 | tools, vision, tier=subscription | note="Antigravity CLI — Orchestrator (Carbon); Gemini 5h/weekly quota group"
+  - claude-opus-5-5-high: ctx=200,000 | out=64,000 | tools, vision, tier=subscription | note="Antigravity CLI — Claude Opus 5.5 (High); Claude/GPT 5h/weekly quota group"
+  - claude-opus-5-5-medium: ctx=200,000 | out=64,000 | tools, vision, tier=subscription | note="Antigravity CLI — Claude Opus 5.5 (Medium); Claude/GPT 5h/weekly quota group"
+  - claude-opus-5-5-low: ctx=200,000 | out=64,000 | tools, vision, tier=subscription | note="Antigravity CLI — Claude Opus 5.5 (Low); Claude/GPT 5h/weekly quota group"
+  - claude-sonnet-5-5-high: ctx=200,000 | out=64,000 | tools, vision, tier=subscription | note="Antigravity CLI — Claude Sonnet 5.5 (High); Claude/GPT 5h/weekly quota group"
+  - claude-sonnet-5-5-medium: ctx=200,000 | out=64,000 | tools, vision, tier=subscription | note="Antigravity CLI — Claude Sonnet 5.5 (Medium); Claude/GPT 5h/weekly quota group"
+  - claude-sonnet-5-5-low: ctx=200,000 | out=64,000 | tools, vision, tier=subscription | note="Antigravity CLI — Claude Sonnet 5.5 (Low); Claude/GPT 5h/weekly quota group"
   - gemini-3.7-flash: ctx=1,048,576 | out=65,536 | tools, vision, tier=paid | note="Free tier available"
   - gemini-3.6-flash: ctx=1,048,576 | out=65,536 | tools, vision, tier=paid | note="Free tier available"
   - gemini-3.5-flash: ctx=1,048,576 | out=65,536 | tools, vision, tier=paid | note="Free tier available; $1.50/$9"
@@ -1263,8 +1286,10 @@ Caching: mechanism=implicit-prefix, maxBreakpoints=0, ttl=null, stickyKey=prompt
 Caching note: docs/caching/github-copilot.txt — GitHub caches Claude/Gemini prefixes server-side; sticky prompt_cache_key anchors the cache where honoured and is ignored where not [INFERENCE: acceptance unstated]
 Caching citation: docs/caching/github-copilot.txt (Last verified: 2026-08-23)
 Sources: https://docs.github.com/copilot/reference/copilot-billing/models-and-pricing | https://docs.github.com/en/copilot/how-tos/copilot-cli/cli-best-practices | https://docs.github.com/en/copilot/reference/ai-models/model-hosting | https://docs.github.com/en/enterprise-cloud@latest/copilot/tutorials/optimize-ai-usage
-Catalog models (33):
-  - auto: ctx=- | out=- | tools, tier=subscription | note="VS Code auto model — the only chat model on Free/Student plans; GitHub routes to an entitled backend"
+Catalog models (35):
+  - auto: ctx=200,000 | out=64,000 | tools, tier=subscription | note="Copilot Fusion Auto (balanced default via --auto-tier balance) — Copilot subscription tier allows auto mode on balanced only; served via first-party copilot CLI bridge"
+  - auto:balance: ctx=200,000 | out=64,000 | tools, tier=subscription | note="Copilot Fusion Auto (balanced tier, --auto-tier balance) — supported auto mode on Copilot subscription tier via first-party copilot CLI bridge"
+  - auto:intelligence: ctx=200,000 | out=64,000 | tools, tier=subscription | note="Copilot Fusion Auto (intelligence tier, --auto-tier intelligence) — plan-gated; standard Copilot subscription tier restricts auto mode to balanced"
   - gpt-5-mini: ctx=264,000 | out=64,000 | tools, vision, tier=subscription | note="0x multiplier"
   - gpt-5.3-codex: ctx=400,000 | out=128,000 | tools, tier=subscription | note="1M ctx option"
   - gpt-5.4: ctx=1,050,000 | out=128,000 | tools, tier=subscription | note="1M ctx option"

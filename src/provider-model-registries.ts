@@ -193,10 +193,9 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     { id: 'cursor-small', contextLength: 128000, outputTokens: 8192, supportsTools: true, tier: 'subscription' },
   ],
   'github-copilot': [
-    { id: 'auto', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto via first-party `copilot` CLI bridge — routes each request to the best entitled model in your Copilot plan' },
-    { id: 'auto:efficiency', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (efficiency tier) via first-party `copilot` CLI bridge' },
-    { id: 'auto:balance', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (balance tier) via first-party `copilot` CLI bridge' },
-    { id: 'auto:intelligence', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (intelligence tier) via first-party `copilot` CLI bridge' },
+    { id: 'auto', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (balanced default via --auto-tier balance) — Copilot subscription tier allows auto mode on balanced only; served via first-party copilot CLI bridge' },
+    { id: 'auto:balance', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (balanced tier, --auto-tier balance) — supported auto mode on Copilot subscription tier via first-party copilot CLI bridge' },
+    { id: 'auto:intelligence', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (intelligence tier, --auto-tier intelligence) — plan-gated; standard Copilot subscription tier restricts auto mode to balanced' },
     { id: 'gpt-5-mini', contextLength: 264000, outputTokens: 64000, supportsTools: true, supportsImages: true, tier: 'subscription', note: '0x multiplier' },
     { id: 'gpt-5.3-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, tier: 'subscription', note: '1M ctx option' },
     { id: 'gpt-5.4', contextLength: 1050000, outputTokens: 128000, supportsTools: true, tier: 'subscription', note: '1M ctx option' },

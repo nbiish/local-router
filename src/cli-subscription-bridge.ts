@@ -20,9 +20,20 @@ const USAGE_CACHE_TTL_MS = 45_000;
 const TOOL_CALL_START_SENTINEL = '<<<LR_TOOL_CALLS_JSON>>>';
 const TOOL_CALL_END_SENTINEL = '<<<END_LR_TOOL_CALLS_JSON>>>';
 
-const VALID_COPILOT_AUTO_TIERS = new Set(['efficiency', 'balance', 'intelligence']);
+const VALID_COPILOT_AUTO_TIERS = new Set(['balance', 'intelligence']);
 const VALID_EFFORT_LEVELS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 const SAFE_MODEL_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,127}$/;
+
+export const COPILOT_BALANCED_AUTO_NOTE =
+  'Copilot subscription tier allows auto mode on balanced (--auto-tier balance) only; endpoint models remain listed below for review.';
+
+export type CopilotAutoTier = 'balance' | 'intelligence';
+
+export function defaultCopilotAutoTier(): CopilotAutoTier {
+  const raw = String(process.env.LOCAL_ROUTER_COPILOT_AUTO_TIER || '').trim().toLowerCase();
+  if (raw === 'intelligence') return 'intelligence';
+  return 'balance';
+}
 
 export type CliSubscriptionProvider = 'github-copilot' | 'antigravity' | 'cursor';
 
@@ -141,23 +152,38 @@ export interface CursorCliStatus {
   authenticated: boolean;
 }
 
+export interface OpenAiSubscriptionStatus {
+  installed: boolean;
+  authenticated: boolean;
+  authMode: 'oauth' | 'api-key' | 'none';
+  accountLabel?: string;
+  transport: 'codex-oauth' | 'api-key' | 'unconfigured';
+  endpoint: string;
+  tierRestrictionNote: string;
+}
+
 export interface SubscriptionUsageSummary {
   checkedAt: string;
   providers: {
-    'github-copilot': CopilotCliStatus & {
-      transport: 'cli-bridge';
-      supportsAutoModel: boolean;
-      autoTiers: string[];
-    };
     antigravity: AntigravityCliStatus & {
       transport: 'cli-bridge';
       discoveredModelCount: number;
       quota: AntigravityUsageSnapshot | null;
+      tierRestrictionNote: string;
     };
     cursor: CursorCliStatus & {
       transport: 'cli-bridge';
       supportsAutoModel: boolean;
+      tierRestrictionNote: string;
     };
+    'github-copilot': CopilotCliStatus & {
+      transport: 'cli-bridge';
+      supportsAutoModel: boolean;
+      defaultAutoTier: CopilotAutoTier;
+      autoTiers: CopilotAutoTier[];
+      tierRestrictionNote: string;
+    };
+    openai: OpenAiSubscriptionStatus;
   };
 }
 
@@ -210,19 +236,23 @@ export function sanitizeCliModelSlug(raw: unknown): string | null {
 
 export function parseCopilotModelSpec(actualModel: string): {
   model: string;
-  autoTier?: 'efficiency' | 'balance' | 'intelligence';
+  autoTier?: CopilotAutoTier;
 } | null {
   const trimmed = String(actualModel || '').trim();
   const lower = trimmed.toLowerCase();
   if (lower === 'auto') {
-    return { model: 'auto' };
+    return { model: 'auto', autoTier: defaultCopilotAutoTier() };
   }
-  const autoTierMatch = /^auto[:/-](efficiency|balance|intelligence)$/.exec(lower);
-  if (autoTierMatch && VALID_COPILOT_AUTO_TIERS.has(autoTierMatch[1])) {
-    return {
-      model: 'auto',
-      autoTier: autoTierMatch[1] as 'efficiency' | 'balance' | 'intelligence'
-    };
+  // Retired Copilot CLI profile (copilot 1.0.129 rejects `--auto-tier efficiency`).
+  if (/^auto[:/-]efficiency$/.test(lower)) {
+    return null;
+  }
+  const autoTierMatch = /^auto[:/-](balance|balanced|intelligence)$/.exec(lower);
+  if (autoTierMatch) {
+    const normalized: CopilotAutoTier = autoTierMatch[1] === 'intelligence' ? 'intelligence' : 'balance';
+    if (VALID_COPILOT_AUTO_TIERS.has(normalized)) {
+      return { model: 'auto', autoTier: normalized };
+    }
   }
   const safe = sanitizeCliModelSlug(trimmed);
   if (!safe) return null;
@@ -926,6 +956,9 @@ export async function getSubscriptionUsageSummary(options?: {
   refresh?: boolean;
   copilotOAuthConfigured?: boolean;
   copilotOAuthLabel?: string;
+  openaiOAuthConfigured?: boolean;
+  openaiOAuthLabel?: string;
+  openaiHasApiKey?: boolean;
 }): Promise<SubscriptionUsageSummary> {
   const copilot = detectCopilotCliStatus({
     hasRouterOAuth: options?.copilotOAuthConfigured,
@@ -945,25 +978,54 @@ export async function getSubscriptionUsageSummary(options?: {
     if (modelsRes.status === 'fulfilled') discoveredModelCount = modelsRes.value.length;
   }
 
+  const openaiAuthMode: 'oauth' | 'api-key' | 'none' = options?.openaiOAuthConfigured
+    ? 'oauth'
+    : options?.openaiHasApiKey
+      ? 'api-key'
+      : 'none';
+
   return {
     checkedAt: new Date().toISOString(),
     providers: {
-      'github-copilot': {
-        ...copilot,
-        transport: 'cli-bridge',
-        supportsAutoModel: copilot.installed,
-        autoTiers: ['efficiency', 'balance', 'intelligence']
-      },
       antigravity: {
         ...agyStatus,
         transport: 'cli-bridge',
         discoveredModelCount,
-        quota
+        quota,
+        tierRestrictionNote: 'Runs through first-party agy CLI with separate Gemini and Claude/GPT 5h + weekly quota buckets.'
       },
       cursor: {
         ...cursor,
         transport: 'cli-bridge',
-        supportsAutoModel: cursor.installed
+        supportsAutoModel: cursor.installed,
+        tierRestrictionNote: 'Runtime inference routes through cursor-auto via cursor-agent CLI; AvailableModels endpoint remains reviewable in Providers.'
+      },
+      'github-copilot': {
+        ...copilot,
+        transport: 'cli-bridge',
+        supportsAutoModel: copilot.installed,
+        defaultAutoTier: defaultCopilotAutoTier(),
+        autoTiers: ['balance', 'intelligence'],
+        tierRestrictionNote: COPILOT_BALANCED_AUTO_NOTE
+      },
+      openai: {
+        installed: openaiAuthMode !== 'none',
+        authenticated: openaiAuthMode !== 'none',
+        authMode: openaiAuthMode,
+        ...(openaiAuthMode === 'oauth'
+          ? { accountLabel: options?.openaiOAuthLabel || 'ChatGPT / Codex OAuth' }
+          : openaiAuthMode === 'api-key'
+            ? { accountLabel: 'OPENAI_API_KEY' }
+            : {}),
+        transport: openaiAuthMode === 'oauth'
+          ? 'codex-oauth'
+          : openaiAuthMode === 'api-key'
+            ? 'api-key'
+            : 'unconfigured',
+        endpoint: openaiAuthMode === 'oauth'
+          ? 'https://chatgpt.com/backend-api/codex'
+          : 'https://api.openai.com/v1',
+        tierRestrictionNote: 'Supports ChatGPT / Codex OAuth subscription models or direct OPENAI_API_KEY (/v1) models; review current endpoint models in Providers.'
       }
     }
   };

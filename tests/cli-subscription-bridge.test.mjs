@@ -40,13 +40,21 @@ test('sanitizeCliModelSlug blocks flag injection and shell metacharacters', () =
   assert.equal(bridge.sanitizeCliModelSlug(''), null);
 });
 
-test('parseCopilotModelSpec handles auto, auto tiers, and concrete slugs', () => {
-  assert.deepEqual(bridge.parseCopilotModelSpec('auto'), { model: 'auto' });
-  assert.deepEqual(bridge.parseCopilotModelSpec('auto:efficiency'), { model: 'auto', autoTier: 'efficiency' });
-  assert.deepEqual(bridge.parseCopilotModelSpec('auto:balance'), { model: 'auto', autoTier: 'balance' });
-  assert.deepEqual(bridge.parseCopilotModelSpec('auto:intelligence'), { model: 'auto', autoTier: 'intelligence' });
-  assert.deepEqual(bridge.parseCopilotModelSpec('gpt-5.4'), { model: 'gpt-5.4' });
-  assert.equal(bridge.parseCopilotModelSpec('--allow-all'), null);
+test('parseCopilotModelSpec defaults auto to balanced tier, rejects retired efficiency, and handles concrete slugs', () => {
+  const prevTier = process.env.LOCAL_ROUTER_COPILOT_AUTO_TIER;
+  try {
+    delete process.env.LOCAL_ROUTER_COPILOT_AUTO_TIER;
+    assert.deepEqual(bridge.parseCopilotModelSpec('auto'), { model: 'auto', autoTier: 'balance' });
+    assert.equal(bridge.parseCopilotModelSpec('auto:efficiency'), null);
+    assert.deepEqual(bridge.parseCopilotModelSpec('auto:balance'), { model: 'auto', autoTier: 'balance' });
+    assert.deepEqual(bridge.parseCopilotModelSpec('auto:balanced'), { model: 'auto', autoTier: 'balance' });
+    assert.deepEqual(bridge.parseCopilotModelSpec('auto:intelligence'), { model: 'auto', autoTier: 'intelligence' });
+    assert.deepEqual(bridge.parseCopilotModelSpec('gpt-5.4'), { model: 'gpt-5.4' });
+    assert.equal(bridge.parseCopilotModelSpec('--allow-all'), null);
+  } finally {
+    if (prevTier === undefined) delete process.env.LOCAL_ROUTER_COPILOT_AUTO_TIER;
+    else process.env.LOCAL_ROUTER_COPILOT_AUTO_TIER = prevTier;
+  }
 });
 
 test('buildIsolatedCliEnv strips loopback shims and locks down Copilot process spawning', () => {

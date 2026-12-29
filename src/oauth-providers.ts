@@ -1159,7 +1159,7 @@ export function isOAuthProvider(name: string): boolean {
 }
 
 export function listOAuthProviders(): OAuthProviderId[] {
-  return ['openai', 'antigravity', 'github-copilot', 'cursor'];
+  return ['antigravity', 'cursor', 'github-copilot', 'openai'];
 }
 
 export function getOAuthProviderConfig(provider: OAuthProviderId) {
@@ -1923,14 +1923,14 @@ export async function fetchOAuthProviderModels(provider: OAuthProviderId): Promi
   // subscription lineup (Gemini 4 Neon/Carbon/Helium/Hydrogen, Orchestrator,
   // Claude Opus/Sonnet 5.5). Prefer it whenever `agy` is installed and enabled.
   if (provider === 'antigravity' && process.env.LOCAL_ROUTER_ANTIGRAVITY_CLI_BRIDGE !== '0') {
-    const cliModels = await fetchAntigravityCliModels().catch(() => []);
+    const cliModels = await fetchAntigravityCliModels({ force: true }).catch(() => []);
     if (cliModels.length > 0) {
       return cliModels;
     }
   }
 
-  const ensureCopilotAutoEntries = <T extends { id: string }>(models: T[]): T[] => {
-    if (provider !== 'github-copilot') return models;
+  const ensureSubscriptionAutoEntries = <T extends { id: string }>(models: T[]): T[] => {
+    if (provider !== 'github-copilot' && provider !== 'cursor') return models;
     const seen = new Set(models.map((m) => m.id.toLowerCase()));
     const autoDefaults = registryFallback.filter((m) => m.id === 'auto' || m.id.startsWith('auto:'));
     const missing = autoDefaults.filter((m) => !seen.has(m.id.toLowerCase()));
@@ -1952,7 +1952,7 @@ export async function fetchOAuthProviderModels(provider: OAuthProviderId): Promi
     if (provider === 'cursor') {
       const cursorModels = await fetchCursorLiveModels(accessToken);
       if (cursorModels.length > 0) {
-        return cursorModels;
+        return ensureSubscriptionAutoEntries(cursorModels);
       }
       return registryFallback;
     }
@@ -1984,7 +1984,7 @@ export async function fetchOAuthProviderModels(provider: OAuthProviderId): Promi
         }))
         .filter((m: { id: string }) => m.id);
       if (models.length > 0) {
-        return ensureCopilotAutoEntries(models);
+        return ensureSubscriptionAutoEntries(models);
       }
     }
   } catch (err) {

@@ -221,6 +221,7 @@ import {
 } from './ollama-keys';
 import { assertSafeUpstreamUrl, safeFetch } from './ssrf-guard';
 import {
+  COPILOT_BALANCED_AUTO_NOTE,
   detectCopilotCliStatus,
   isAntigravityCliConfiguredSync,
   resolveCliBinary,
@@ -747,13 +748,23 @@ function sanitizeDiagnosticText(value: string, maxLength = 180) {
   return scrubSensitiveText(value, maxLength);
 }
 
+const PROVIDER_NAME_COLLATOR = new Intl.Collator('en', { sensitivity: 'base' });
+
+function compareProviderNames(a: string, b: string): number {
+  const al = a.toLowerCase();
+  const bl = b.toLowerCase();
+  return al < bl ? -1 : al > bl ? 1 : PROVIDER_NAME_COLLATOR.compare(a, b);
+}
+
 let catalogProviderSummariesCache: ProviderSummary[] | null = null;
 
 function readCatalogProviderSummaries(): ProviderSummary[] {
   // In-code registry (src/provider-registry.ts) — providers.txt was removed
-  // from the project 2026-08-20. Static per process; the module caches.
+  // from the project 2026-08-20. Static per process; sorted alphabetically once.
   if (catalogProviderSummariesCache) return catalogProviderSummariesCache;
-  catalogProviderSummariesCache = catalogProviderSummaries() as ProviderSummary[];
+  catalogProviderSummariesCache = [...(catalogProviderSummaries() as ProviderSummary[])].sort((a, b) =>
+    compareProviderNames(a.name, b.name)
+  );
   return catalogProviderSummariesCache;
 }
 
@@ -769,7 +780,11 @@ function readCustomProviderSummaries(): ProviderSummary[] {
 }
 
 function allProviderSummaries(): ProviderSummary[] {
-  return [...readCatalogProviderSummaries(), ...readCustomProviderSummaries()];
+  const catalog = readCatalogProviderSummaries();
+  if (customProviderStore.length === 0) return catalog;
+  return [...catalog, ...readCustomProviderSummaries()].sort((a, b) =>
+    compareProviderNames(a.name, b.name)
+  );
 }
 
 function isCustomProvider(providerName: string): boolean {
@@ -1439,6 +1454,21 @@ function knownProviderModels(rawProviderName: string): ProviderModel[] {
   return Array.from(byKey.values());
 }
 
+function providerSubscriptionNote(providerName: string): string | undefined {
+  switch (providerName) {
+    case 'antigravity':
+      return 'Subscription CLI / OAuth: runs through first-party agy CLI (separate Gemini and Claude/GPT 5h + weekly quota buckets). Click Fetch live to review entitled models from agy models.';
+    case 'cursor':
+      return 'Subscription CLI / OAuth: runtime inference routes through cursor-auto via cursor-agent CLI. Click Fetch live to review current available models from Cursor AvailableModels.';
+    case 'github-copilot':
+      return COPILOT_BALANCED_AUTO_NOTE;
+    case 'openai':
+      return 'ChatGPT / Codex OAuth (chatgpt.com/backend-api/codex) or OPENAI_API_KEY (/v1). Click Fetch live to review current available models from your OpenAI endpoint.';
+    default:
+      return undefined;
+  }
+}
+
 function providerConfigs() {
   return allProviderSummaries().map((provider) => {
     const rawKeyStoreKey = keyStore[provider.name];
@@ -1486,17 +1516,20 @@ function providerConfigs() {
     // Attach OAuth status for OAuth-based providers so the config UI can
     // render the correct auth control (login button vs. key text field).
     const oauthStatus = isOAuthProvider(provider.name) ? getOAuthStatus(provider.name as OAuthProviderId) : undefined;
+    const subscriptionNote = providerSubscriptionNote(provider.name);
 
     return {
       ...provider,
       isCustom,
+      isOAuth: isOauth,
       configured,
       configuredSource,
       ollamaPlaceholder: provider.name === 'ollama' ? ollamaPlaceholder : undefined,
       modelSource: providerModelSource(provider.name),
       modelCount: models.length,
       models,
-      oauthStatus
+      oauthStatus,
+      ...(subscriptionNote ? { subscriptionNote } : {})
     };
   });
 }
@@ -2836,6 +2869,69 @@ function seedRegistryCatalogIfNeeded(): void {
     console.log(`[catalog] Registry seed v${CATALOG_MIGRATION_VERSION}: ${added} new model(s) unioned, all pre-checked.`);
   } catch (error) {
     console.error('[catalog] Registry catalog seed failed:', error);
+  }
+}
+
+/**
+ * Ensure built-in providers added in later releases (for example `openai` or
+ * updated subscription providers) always appear in `/config/providers` on
+ * upgraded machines whose `catalogMigrationVersion` is already current.
+ * Newly seeded entries land UNCHECKED so operator curation is never mutated.
+ */
+function ensureMissingProvidersSeededInCache(): void {
+  try {
+    const byKey = new Map(endpointModelsCache.map((model) => [endpointModelCurationKey(model), model]));
+    const cachedProviders = new Set(endpointModelsCache.map((model) => model.provider));
+    const curatedSet = new Set(modelSourceConfig.curatedEndpointModelKeys);
+    let changed = false;
+
+    // Seed any built-in registry provider that currently has 0 cached rows (unchecked).
+    for (const [providerName, entries] of Object.entries(PROVIDER_MODEL_REGISTRY)) {
+      if (cachedProviders.has(providerName) || entries.length === 0) continue;
+      const mapped = mapLiveRawModelsToCatalog(providerName, entries.map((entry) => ({ ...entry })));
+      for (const model of mapped) {
+        const key = endpointModelCurationKey(model);
+        if (!byKey.has(key)) {
+          byKey.set(key, model);
+          changed = true;
+        }
+      }
+    }
+
+    // Ensure subscription auto rows exist for Copilot (balanced default) and Cursor,
+    // and prune the retired `github-copilot::auto:efficiency` row if uncurated.
+    const retiredCopilotEfficiencyKey = 'github-copilot::auto:efficiency';
+    if (byKey.has(retiredCopilotEfficiencyKey) && !curatedSet.has(retiredCopilotEfficiencyKey)) {
+      byKey.delete(retiredCopilotEfficiencyKey);
+      changed = true;
+    }
+    for (const [providerName, requiredIds] of [
+      ['github-copilot', ['auto', 'auto:balance']],
+      ['cursor', ['auto']]
+    ] as const) {
+      const registry = PROVIDER_MODEL_REGISTRY[providerName] || [];
+      for (const id of requiredIds) {
+        const key = `${providerName}::${id}`;
+        if (byKey.has(key)) continue;
+        const entry = registry.find((row) => row.id === id);
+        if (!entry) continue;
+        const mapped = mapLiveRawModelsToCatalog(providerName, [{ ...entry }])[0];
+        if (mapped) {
+          byKey.set(key, mapped);
+          changed = true;
+        }
+      }
+    }
+
+    if (!changed) return;
+    endpointModelsCache = [...byKey.values()].sort((a, b) =>
+      a.provider === b.provider
+        ? a.model.localeCompare(b.model)
+        : a.provider.localeCompare(b.provider)
+    );
+    persistEndpointModelsCache();
+  } catch (error) {
+    console.error('[catalog] Missing-provider cache seed failed:', error);
   }
 }
 
@@ -7054,6 +7150,7 @@ if (shouldServe) {
 }
 mergeBaselineProviderModelOverrides();
 seedRegistryCatalogIfNeeded();
+ensureMissingProvidersSeededInCache();
 ensureStandardLocalBackends();
 loadPersistedFallbackModels();
 if (waferZdrEnabled) {
@@ -9179,7 +9276,7 @@ async function proxyModelAttempt(
   // reset-aware quota cooldowns for long-running fallback chains.
   if (target.providerName === 'github-copilot') {
     const isCopilotAuto = target.actualModel === 'auto'
-      || /^auto[:/-](efficiency|balance|intelligence)$/i.test(target.actualModel);
+      || /^auto[:/-](balance|balanced|intelligence)$/i.test(target.actualModel);
     const copilotCliAll = process.env.LOCAL_ROUTER_COPILOT_CLI_MODE === 'all';
     const copilotHasApiOAuth = Boolean(getOAuthStateSafe('github-copilot')?.accessToken);
     const copilotCli = detectCopilotCliStatus();

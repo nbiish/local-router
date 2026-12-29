@@ -127,9 +127,9 @@ test("detectLocalAntigravitySession auto-detects host installation if present", 
   }
 });
 
-test("listOAuthProviders includes openai, antigravity, github-copilot, and cursor", () => {
+test("listOAuthProviders includes antigravity, cursor, github-copilot, and openai in alphabetical order", () => {
   const list = listOAuthProviders();
-  assert.deepEqual(list, ["openai", "antigravity", "github-copilot", "cursor"]);
+  assert.deepEqual(list, ["antigravity", "cursor", "github-copilot", "openai"]);
   assert.equal(isOAuthProvider("openai"), true);
   assert.equal(isOAuthProvider("cursor"), true);
   assert.equal(isOAuthProvider("antigravity"), true);
