@@ -289,6 +289,51 @@ export function buildIsolatedCliEnv(kind: 'copilot' | 'agy' | 'cursor'): NodeJS.
 // Cross-platform binary resolution
 // ---------------------------------------------------------------------------
 
+/**
+ * Resolve a cross-platform `spawn` / `execFile` invocation with `shell: false`.
+ * - `.mjs` / `.cjs` / `.js` scripts invoke `process.execPath` directly so Node
+ *   test mocks and JS CLI entrypoints work identically on Windows and POSIX.
+ * - Windows `.cmd` / `.bat` shims (e.g. npm-installed CLIs) cannot be launched
+ *   with `shell: false` directly on Node 22/24 (CVE-2024-27980 -> EINVAL/EFTYPE);
+ *   route them through `cmd.exe /d /c` ONLY after asserting every argument is
+ *   free of cmd metacharacters (prompts travel over `stdin`, never argv).
+ */
+export function resolveSpawnInvocation(
+  binary: string,
+  args: string[],
+  platform: NodeJS.Platform = process.platform
+): { command: string; args: string[] } {
+  if (/\.(mjs|cjs|js)$/i.test(binary)) {
+    return { command: process.execPath, args: [binary, ...args] };
+  }
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(binary)) {
+    const unsafeCmdMeta = /[\r\n&|<>^%!"']/;
+    for (const arg of args) {
+      if (unsafeCmdMeta.test(arg)) {
+        throw new Error('Refused to pass shell metacharacter to Windows .cmd shim.');
+      }
+    }
+    return {
+      command: process.env.ComSpec || 'cmd.exe',
+      args: ['/d', '/c', binary, ...args]
+    };
+  }
+  return { command: binary, args };
+}
+
+async function execCliFile(
+  binary: string,
+  args: string[],
+  options: { timeout: number; maxBuffer: number; cwd?: string; env: NodeJS.ProcessEnv }
+): Promise<{ stdout: string; stderr: string }> {
+  const inv = resolveSpawnInvocation(binary, args);
+  return execFileAsync(inv.command, inv.args, {
+    ...options,
+    shell: false,
+    windowsHide: true
+  });
+}
+
 function executableExists(filePath: string): boolean {
   try {
     const stat = fs.statSync(filePath);
@@ -515,13 +560,12 @@ export async function detectAntigravityCliStatusAsync(options?: {
 
   const promise = (async (): Promise<AntigravityCliStatus> => {
     try {
-      const { stdout, stderr } = await execFileAsync(
+      const { stdout, stderr } = await execCliFile(
         binaryPath,
         ['login', '--status'],
         {
           timeout: STATUS_PROBE_TIMEOUT_MS,
           maxBuffer: 512 * 1024,
-          shell: false,
           env: buildIsolatedCliEnv('agy')
         }
       );
@@ -657,13 +701,12 @@ export async function fetchAntigravityCliModels(options?: {
 
   const promise = (async (): Promise<AntigravityDiscoveredModel[]> => {
     try {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await execCliFile(
         binaryPath,
         ['models'],
         {
           timeout: MODELS_PROBE_TIMEOUT_MS,
           maxBuffer: 2 * 1024 * 1024,
-          shell: false,
           env: buildIsolatedCliEnv('agy')
         }
       );
@@ -794,13 +837,12 @@ export async function fetchAntigravityCliUsage(options?: {
 
   const promise = (async (): Promise<AntigravityUsageSnapshot | null> => {
     try {
-      const { stdout } = await execFileAsync(
+      const { stdout } = await execCliFile(
         binaryPath,
         ['usage', '--json'],
         {
           timeout: USAGE_PROBE_TIMEOUT_MS,
           maxBuffer: 1024 * 1024,
-          shell: false,
           env: buildIsolatedCliEnv('agy')
         }
       );
@@ -1668,16 +1710,33 @@ export async function runCopilotCliBridge(
     };
   }
 
-  const child = spawn(binary, args, {
-    cwd: workDir,
-    shell: false,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: buildIsolatedCliEnv('copilot')
-  });
+  let child: ReturnType<typeof spawn>;
+  try {
+    const inv = resolveSpawnInvocation(binary, args);
+    child = spawn(inv.command, inv.args, {
+      cwd: workDir,
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: buildIsolatedCliEnv('copilot')
+    });
+  } catch (error: any) {
+    removeIsolatedWorkDir(workDir);
+    return {
+      ok: false,
+      error: {
+        errorType: 'upstream_http_unavailable',
+        status: 503,
+        providerName: 'github-copilot',
+        actualModel,
+        message: `Failed to launch Copilot CLI: ${sanitizeText(error?.message || error, 180)}`
+      }
+    };
+  }
 
   // Pipe prompt over stdin so arbitrarily large agent histories never hit E2BIG / Windows 32KB argv limit.
-  child.stdin.on('error', () => { /* child may exit early on auth/quota error */ });
-  child.stdin.end(prompt, 'utf8');
+  child.stdin!.on('error', () => { /* child may exit early on auth/quota error */ });
+  child.stdin!.end(prompt, 'utf8');
 
   return new Promise<CliBridgeAttemptResult>((resolve) => {
     let settled = false;
@@ -1825,7 +1884,7 @@ export async function runCopilotCliBridge(
       }
     };
 
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout!.on('data', (chunk: Buffer) => {
       stdoutBuffer += chunk.toString('utf8');
       let nl = stdoutBuffer.indexOf('\n');
       while (nl !== -1) {
@@ -1836,7 +1895,7 @@ export async function runCopilotCliBridge(
       }
     });
 
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr!.on('data', (chunk: Buffer) => {
       if (stderrText.length < 8192) {
         stderrText += chunk.toString('utf8');
       }
@@ -2056,17 +2115,34 @@ export async function runAntigravityCliBridge(
     args.push('--effort', effort);
   }
 
-  const child = spawn(binary, args, {
-    cwd: workDir,
-    shell: false,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: buildIsolatedCliEnv('agy')
-  });
+  let child: ReturnType<typeof spawn>;
+  try {
+    const inv = resolveSpawnInvocation(binary, args);
+    child = spawn(inv.command, inv.args, {
+      cwd: workDir,
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: buildIsolatedCliEnv('agy')
+    });
+  } catch (error: any) {
+    removeIsolatedWorkDir(workDir);
+    return {
+      ok: false,
+      error: {
+        errorType: 'upstream_http_unavailable',
+        status: 503,
+        providerName: 'antigravity',
+        actualModel: safeModel,
+        message: `Failed to launch Antigravity CLI: ${sanitizeText(error?.message || error, 180)}`
+      }
+    };
+  }
 
   // Send prompt as stream-json NDJSON on stdin (zero argv size cap) and close stdin so agy exits after the turn.
   const inputPayload = `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n`;
-  child.stdin.on('error', () => { /* child may exit early on auth/model error */ });
-  child.stdin.end(inputPayload, 'utf8');
+  child.stdin!.on('error', () => { /* child may exit early on auth/model error */ });
+  child.stdin!.end(inputPayload, 'utf8');
 
   return new Promise<CliBridgeAttemptResult>((resolve) => {
     let settled = false;
@@ -2215,7 +2291,7 @@ export async function runAntigravityCliBridge(
       }
     };
 
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout!.on('data', (chunk: Buffer) => {
       stdoutBuffer += chunk.toString('utf8');
       let nl = stdoutBuffer.indexOf('\n');
       while (nl !== -1) {
@@ -2226,7 +2302,7 @@ export async function runAntigravityCliBridge(
       }
     });
 
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr!.on('data', (chunk: Buffer) => {
       if (stderrText.length < 8192) {
         stderrText += chunk.toString('utf8');
       }
@@ -2368,14 +2444,13 @@ export async function runCursorCliBridge(
   let workDir: string | null = null;
   try {
     workDir = createIsolatedWorkDir();
-    const { stdout } = await execFileAsync(
+    const { stdout } = await execCliFile(
       binary,
       ['-p', prompt, '--model', safeModel, '--output-format', 'text', '--mode', 'ask', '--trust'],
       {
         cwd: workDir,
         timeout: timeoutMs,
         maxBuffer: 16 * 1024 * 1024,
-        shell: false,
         env: buildIsolatedCliEnv('cursor')
       }
     );

@@ -13,6 +13,21 @@ function makeExecutableScript(dir, name, jsSource) {
   return filePath;
 }
 
+test('resolveSpawnInvocation handles JS scripts cross-platform and guards Windows .cmd shims', () => {
+  const jsInv = bridge.resolveSpawnInvocation('/tmp/mock-cli.mjs', ['--model', 'auto'], 'win32');
+  assert.equal(jsInv.command, process.execPath);
+  assert.deepEqual(jsInv.args, ['/tmp/mock-cli.mjs', '--model', 'auto']);
+
+  const winCmd = bridge.resolveSpawnInvocation('C:\\npm\\copilot.cmd', ['--model', 'auto'], 'win32');
+  assert.match(winCmd.command.toLowerCase(), /cmd(\.exe)?$/);
+  assert.deepEqual(winCmd.args.slice(0, 3), ['/d', '/c', 'C:\\npm\\copilot.cmd']);
+
+  assert.throws(
+    () => bridge.resolveSpawnInvocation('C:\\npm\\copilot.cmd', ['--model', 'auto&whoami'], 'win32'),
+    /metacharacter/i
+  );
+});
+
 test('sanitizeCliModelSlug blocks flag injection and shell metacharacters', () => {
   assert.equal(bridge.sanitizeCliModelSlug('auto'), 'auto');
   assert.equal(bridge.sanitizeCliModelSlug('auto:efficiency'), 'auto:efficiency');
