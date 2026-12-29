@@ -41,6 +41,8 @@ export function renderFallbackPage(params: {
           </div>
         </div>
 
+        <div id="fallbackSubscriptionQuotaBar" class="muted" style="margin-top:10px; padding:8px 12px; border:1px solid var(--border); border-radius:6px; font-size:12px; display:none;"></div>
+
         <div style="margin-top:14px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <label style="margin:0;">Chain Order <span class="muted" style="font-weight:normal; font-size:12px;">(drag handle to reorder · checkbox skips without removing · ✕ removes)</span></label>
@@ -190,10 +192,47 @@ export function renderFallbackPage(params: {
           await loadFallbackSyncStatus();
         }
 
+        async function loadFallbackSubscriptionQuotaBar() {
+          var bar = document.getElementById('fallbackSubscriptionQuotaBar');
+          if (!bar) return;
+          try {
+            var res = await fetch('/api/subscription-usage');
+            if (!res.ok) return;
+            var data = await res.json();
+            if (!data || !data.providers) return;
+            var parts = [];
+            var cop = data.providers['github-copilot'];
+            if (cop && cop.installed) {
+              parts.push('<strong>Copilot CLI:</strong> ' + (cop.authenticated ? 'signed in (' + portableEscape(cop.accountLabel || 'active') + ') · <code>github-copilot-auto</code> ready' : 'not signed in'));
+            }
+            var agy = data.providers.antigravity;
+            if (agy && agy.installed) {
+              var agyText = '<strong>Antigravity CLI:</strong> ' + (agy.authenticated ? 'signed in (' + portableEscape(agy.accountLabel || 'active') + ')' : 'not signed in');
+              if (agy.quota && Array.isArray(agy.quota.groups) && agy.quota.groups.length > 0) {
+                var groupBits = agy.quota.groups.map(function(g) {
+                  var bucketBits = (g.buckets || []).map(function(b) {
+                    var pct = Math.round((Number(b.remainingFraction) || 0) * 100);
+                    return portableEscape(b.window) + ' ' + pct + '%';
+                  }).join(' / ');
+                  return portableEscape(g.name) + ' (' + bucketBits + ')';
+                }).join(' · ');
+                agyText += ' — ' + groupBits;
+              }
+              parts.push(agyText);
+            }
+            if (parts.length > 0) {
+              bar.innerHTML = '<strong>Subscription CLI Bridges:</strong> ' + parts.join(' &nbsp;|&nbsp; ') + ' <span class="muted">(designate models above via Add Model to Chain)</span>';
+              bar.style.display = 'block';
+            }
+          } catch (e) { /* non-fatal */ }
+        }
+
         if (document.readyState === 'loading') {
           document.addEventListener('DOMContentLoaded', loadFallbackSyncStatus);
+          document.addEventListener('DOMContentLoaded', loadFallbackSubscriptionQuotaBar);
         } else {
           loadFallbackSyncStatus();
+          loadFallbackSubscriptionQuotaBar();
         }
 
         var pendingFallbackConfigText = '';

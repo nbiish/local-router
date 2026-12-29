@@ -1,4 +1,9 @@
 import { PROVIDER_MODEL_REGISTRY } from './provider-model-registries';
+import {
+  detectCopilotCliStatus,
+  fetchAntigravityCliModels,
+  getCachedAntigravityCliStatus
+} from './cli-subscription-bridge';
 import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1158,6 +1163,41 @@ export function getOAuthStatus(provider: OAuthProviderId): OAuthProviderSummary 
   const state = getOAuthState(provider);
   const config = PROVIDER_CONFIG[provider];
   const pendingDeviceCode = DEVICE_FLOW_PENDING[provider];
+
+  if (!state?.accessToken && !getLogoutMarker(provider)) {
+    if (provider === 'antigravity') {
+      const cli = getCachedAntigravityCliStatus();
+      if (cli?.authenticated) {
+        return {
+          provider,
+          authType: config.authType,
+          displayName: config.displayName,
+          configured: true,
+          accountId: 'antigravity-cli',
+          accountLabel: `${cli.accountLabel || 'Antigravity CLI'} (agy CLI)`,
+          modelCount: 0,
+          lastRefreshedAt: cli.checkedAt,
+          pendingDeviceCode
+        };
+      }
+    }
+    if (provider === 'github-copilot') {
+      const cli = detectCopilotCliStatus();
+      if (cli.installed && cli.authenticated) {
+        return {
+          provider,
+          authType: config.authType,
+          displayName: config.displayName,
+          configured: true,
+          accountId: 'copilot-cli',
+          accountLabel: cli.accountLabel || 'GitHub Copilot (copilot CLI)',
+          modelCount: 0,
+          pendingDeviceCode
+        };
+      }
+    }
+  }
+
   return {
     provider,
     authType: config.authType,
@@ -1804,12 +1844,48 @@ export async function fetchCursorLiveModels(accessToken: string): Promise<Array<
   return [];
 }
 
-export async function fetchOAuthProviderModels(provider: OAuthProviderId): Promise<Array<{ id: string; object: string; owned_by: string }>> {
+export async function fetchOAuthProviderModels(provider: OAuthProviderId): Promise<Array<{
+  id: string;
+  object: string;
+  owned_by: string;
+  contextLength?: number;
+  outputTokens?: number;
+  supportsTools?: boolean;
+  supportsImages?: boolean;
+  supportsCache?: boolean;
+  supportsReasoning?: boolean;
+  tier?: 'free' | 'paid' | 'subscription';
+}>> {
   const registryFallback = (PROVIDER_MODEL_REGISTRY[provider] || []).map((m) => ({
     id: m.id.replace(/^models\//, ''),
     object: 'model',
-    owned_by: provider
+    owned_by: provider,
+    ...(m.contextLength ? { contextLength: m.contextLength } : {}),
+    ...(m.outputTokens ? { outputTokens: m.outputTokens } : {}),
+    ...(m.supportsTools !== undefined ? { supportsTools: m.supportsTools } : {}),
+    ...(m.supportsImages !== undefined ? { supportsImages: m.supportsImages } : {}),
+    ...(m.supportsCache !== undefined ? { supportsCache: m.supportsCache } : {}),
+    ...(m.supportsReasoning !== undefined ? { supportsReasoning: m.supportsReasoning } : {}),
+    ...(m.tier ? { tier: m.tier } : {})
   }));
+
+  // First-party Antigravity CLI (`agy models`) returns the exact live entitled
+  // subscription lineup (Gemini 4 Neon/Carbon/Helium/Hydrogen, Orchestrator,
+  // Claude Opus/Sonnet 5.5). Prefer it whenever `agy` is installed and enabled.
+  if (provider === 'antigravity' && process.env.LOCAL_ROUTER_ANTIGRAVITY_CLI_BRIDGE !== '0') {
+    const cliModels = await fetchAntigravityCliModels().catch(() => []);
+    if (cliModels.length > 0) {
+      return cliModels;
+    }
+  }
+
+  const ensureCopilotAutoEntries = <T extends { id: string }>(models: T[]): T[] => {
+    if (provider !== 'github-copilot') return models;
+    const seen = new Set(models.map((m) => m.id.toLowerCase()));
+    const autoDefaults = registryFallback.filter((m) => m.id === 'auto' || m.id.startsWith('auto:'));
+    const missing = autoDefaults.filter((m) => !seen.has(m.id.toLowerCase()));
+    return missing.length > 0 ? ([...missing, ...models] as T[]) : models;
+  };
 
   try {
     const state = getOAuthState(provider);
@@ -1850,7 +1926,7 @@ export async function fetchOAuthProviderModels(provider: OAuthProviderId): Promi
         }))
         .filter((m: { id: string }) => m.id);
       if (models.length > 0) {
-        return models;
+        return ensureCopilotAutoEntries(models);
       }
     }
   } catch (err) {

@@ -87,15 +87,29 @@ export const PROVIDER_USAGE_POLICIES: Record<string, UsagePolicy> = {
   unsloth: { class: 'local', note: 'local backend; no usage window' },
   'llama-cpp': { class: 'local', note: 'local backend; no usage window' },
 
-  // --- OAuth sessions ------------------------------------------------------
-  // The router treats any OAuth provider as already-paid capacity
-  // (fallback-topology doctrine). The operator does not hold a Cursor or
-  // Copilot subscription, so these resolve through local session detection;
-  // they are recorded as free-with-unknown-allowance rather than subscription
-  // until the operator says otherwise.
-  cursor: { class: 'free', resetPublished: false, note: 'local OAuth session detected; operator holds no Cursor subscription (2026-11-18) — allowance unknown' },
-  'github-copilot': { class: 'free', resetPublished: false, note: 'local OAuth session detected; operator holds no Copilot subscription (2026-11-18) — allowance unknown' },
-  antigravity: { class: 'free', resetPublished: false, note: UNKNOWN_FREE_NOTE }
+  // --- OAuth / CLI subscription sessions -----------------------------------
+  // The router treats OAuth / first-party CLI subscription providers as
+  // already-paid capacity (fallback-topology doctrine). GitHub Copilot CLI and
+  // Google Antigravity (`agy` CLI) meter across rolling session/5h and weekly
+  // buckets; Antigravity publishes exact ISO-8601 reset timestamps via
+  // `agy usage --json` and Copilot emits session/weekly/plan reset notices.
+  cursor: { class: 'free', resetPublished: false, note: 'local OAuth/CLI session detected — allowance depends on Cursor plan' },
+  'github-copilot': {
+    class: 'subscription',
+    windowMinutes: 5 * 60,
+    reprobeMinutes: 15,
+    maxReprobeMinutes: 30,
+    resetPublished: true,
+    note: 'GitHub Copilot subscription via first-party `copilot` CLI bridge (`auto`, auto tiers, and entitled models) — session, weekly, and plan limits with adaptive re-probe'
+  },
+  antigravity: {
+    class: 'subscription',
+    windowMinutes: 5 * 60,
+    reprobeMinutes: 15,
+    maxReprobeMinutes: 30,
+    resetPublished: true,
+    note: 'Google Antigravity subscription via first-party `agy` CLI bridge — separate 5-hour and weekly quota buckets for Gemini Models vs Claude/GPT models with exact reset timestamps from `agy usage --json`'
+  }
 };
 
 /** Normalize provider aliases so a registry name always finds its row. */
