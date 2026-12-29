@@ -4622,6 +4622,85 @@ export function renderLayout(
             }).join('');
           }
           bindOAuthProviderButtons(listEl);
+          void loadSubscriptionUsage(false);
+        }
+
+        async function loadSubscriptionUsage(forceRefresh) {
+          const panel = document.getElementById('cliSubscriptionUsagePanel');
+          if (!panel) return;
+          if (forceRefresh) {
+            panel.textContent = 'Refreshing first-party CLI subscription bridges and quota buckets…';
+          }
+          try {
+            const url = forceRefresh ? '/api/subscription-usage?refresh=1' : '/api/subscription-usage';
+            const res = await fetch(url);
+            if (!res.ok) {
+              panel.textContent = 'Subscription CLI usage status unavailable (HTTP ' + res.status + ').';
+              return;
+            }
+            const data = await res.json();
+            const providers = data && data.providers ? data.providers : {};
+            const rows = [];
+
+            const cop = providers['github-copilot'];
+            if (cop) {
+              const badge = cop.installed && cop.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : (cop.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
+              rows.push(
+                '<div style="margin-bottom:6px;">' + badge +
+                ' <strong>GitHub Copilot CLI</strong> (<code>copilot</code>): ' +
+                (cop.authenticated ? escapeHtml(cop.accountLabel || 'authenticated') + ' · supports <code>github-copilot-auto</code> &amp; <code>auto:efficiency|balance|intelligence</code>' : 'run <code>copilot login</code> to enable auto-model fallback') +
+                '</div>'
+              );
+            }
+
+            const agy = providers.antigravity;
+            if (agy) {
+              const badge = agy.installed && agy.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : (agy.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
+              let quotaHtml = '';
+              if (agy.quota && Array.isArray(agy.quota.groups) && agy.quota.groups.length > 0) {
+                quotaHtml = '<div style="margin:4px 0 0 12px;">' + agy.quota.groups.map((g) => {
+                  const buckets = (g.buckets || []).map((b) => {
+                    const pct = Math.round((Number(b.remainingFraction) || 0) * 100);
+                    const reset = b.resetTime ? ' (resets ' + escapeHtml(b.resetTime) + ')' : '';
+                    return '<code>' + escapeHtml(b.window) + ': ' + pct + '%</code>' + reset;
+                  }).join(' · ');
+                  return '<div><strong>' + escapeHtml(g.name) + '</strong>: ' + buckets + '</div>';
+                }).join('') + '</div>';
+              }
+              rows.push(
+                '<div style="margin-bottom:6px;">' + badge +
+                ' <strong>Google Antigravity CLI</strong> (<code>agy</code>): ' +
+                (agy.authenticated
+                  ? escapeHtml(agy.accountLabel || 'authenticated') + (agy.discoveredModelCount ? ' · ' + agy.discoveredModelCount + ' live models discovered' : '')
+                  : 'run <code>agy login</code> to enable Antigravity models in fallback chains') +
+                quotaHtml +
+                '</div>'
+              );
+            }
+
+            const cur = providers.cursor;
+            if (cur) {
+              const badge = cur.installed && cur.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : (cur.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
+              rows.push(
+                '<div>' + badge +
+                ' <strong>Cursor CLI</strong> (<code>cursor-agent</code>): ' +
+                (cur.authenticated ? 'signed in · supports <code>cursor-auto</code>' : 'not signed in') +
+                '</div>'
+              );
+            }
+
+            panel.innerHTML = rows.length > 0
+              ? rows.join('')
+              : 'No first-party CLI subscription bridges detected on PATH.';
+          } catch (err) {
+            panel.textContent = 'Failed to load CLI subscription usage: ' + (err && err.message ? err.message : String(err));
+          }
         }
 
         // -- Check for updates -------------------------------------------------

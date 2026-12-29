@@ -128,9 +128,22 @@ export function parseResetHeaders(headers: Record<string, string | undefined>): 
  * shortens a park — it never licenses parking for hours.
  */
 export function parseResetHint(bodyText: string): ResetEvidence | null {
-  const text = String(bodyText || '').toLowerCase();
+  const text = String(bodyText || '');
+  const lower = text.toLowerCase();
 
-  const explicit = /(?:retry|try again|resets?|available)\s+(?:in|after)\s+(\d+)\s*(second|sec|minute|min|hour|hr)s?/.exec(text);
+  // ISO-8601 reset timestamp (e.g. `resets 2026-12-29T23:36:02Z` from Antigravity or Copilot CLI).
+  const isoMatch = /(?:resets?|available|until|after)\s+(?:at\s+)?(20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))/i.exec(text);
+  if (isoMatch) {
+    const when = Date.parse(isoMatch[1]);
+    if (Number.isFinite(when)) {
+      const delta = clampHeaderSeconds((when - Date.now()) / 1000);
+      if (delta > 0) {
+        return { seconds: delta, source: 'body-hint', inferred: false, detail: `resets ${isoMatch[1]}` };
+      }
+    }
+  }
+
+  const explicit = /(?:retry|try again|resets?|available)\s+(?:in|after)\s+(\d+)\s*(second|sec|minute|min|hour|hr)s?/.exec(lower);
   if (explicit) {
     const n = Number(explicit[1]);
     const unit = explicit[2];
@@ -138,7 +151,7 @@ export function parseResetHint(bodyText: string): ResetEvidence | null {
     return { seconds: n * mult, source: 'body-hint', inferred: false, detail: explicit[0] };
   }
 
-  const retryAfterSeconds = /retry[- ]after[":\s]+(\d+)/.exec(text);
+  const retryAfterSeconds = /retry[- ]after[":\s]+(\d+)/.exec(lower);
   if (retryAfterSeconds) {
     return { seconds: Number(retryAfterSeconds[1]), source: 'body-hint', inferred: false, detail: retryAfterSeconds[0] };
   }
@@ -147,8 +160,8 @@ export function parseResetHint(bodyText: string): ResetEvidence | null {
   // "temporarily rate-limited upstream. Please retry shortly", plus Z.ai's
   // RPM/concurrency burst code 1302 ("Rate limit reached for requests").
   if (
-    /retry shortly|temporarily rate.?limited|please try again|slow down|rate limit reached for requests/.test(text)
-    || /"code"\s*:\s*"?1302"?/.test(text)
+    /retry shortly|temporarily rate.?limited|please try again|slow down|rate limit reached for requests/.test(lower)
+    || /"code"\s*:\s*"?1302"?/.test(lower)
   ) {
     return { seconds: 60, source: 'body-hint', inferred: true, detail: 'burst hint ("retry shortly" / RPM burst)' };
   }
@@ -163,7 +176,7 @@ export function parseResetHint(bodyText: string): ResetEvidence | null {
  */
 export function looksLikeWindowExhaustion(bodyText: string): boolean {
   const text = String(bodyText || '').toLowerCase();
-  return /usage limit|freeusagelimiterror|free usage limit|quota exceeded|quota exhausted|out of quota|"type"\s*:\s*"limitation"|limit resets|window|daily limit|hourly limit|monthly limit|plan limit|credits exhausted/.test(text);
+  return /usage limit|freeusagelimiterror|free usage limit|quota exceeded|quota exhausted|out of quota|"type"\s*:\s*"limitation"|limit resets|window|daily limit|hourly limit|five hour limit|5-hour limit|weekly limit|weekly rate limit|session rate limit|monthly limit|plan limit|plan:\s*100%|credits exhausted|ai credit/.test(text);
 }
 
 export interface CooldownDecision {

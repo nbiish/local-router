@@ -165,13 +165,23 @@ test('the same inputs always produce the same cooldown (determinism)', () => {
 // The provider table reflects what the operator stated
 // ---------------------------------------------------------------------------
 
-test('subscription providers match what the operator holds (GLM z.ai + OpenAI ChatGPT/Codex)', () => {
+test('subscription providers (zai, github-copilot, antigravity, openai) carry rolling 5h window policies', () => {
   const subscriptions = Object.entries(PROVIDER_USAGE_POLICIES)
     .filter(([, policy]) => policy.class === 'subscription')
     .map(([name]) => name);
-  assert.deepEqual(subscriptions, ['zai', 'openai'], 'operator holds GLM (z.ai) and OpenAI ChatGPT/Codex subscriptions');
-  assert.equal(usagePolicyFor('zai').windowMinutes, 300, 'five-hour cool time for z.ai');
+  assert.deepEqual(subscriptions, ['zai', 'github-copilot', 'antigravity', 'openai']);
+  assert.equal(usagePolicyFor('zai').windowMinutes, 300, 'five-hour cool time');
+  assert.equal(usagePolicyFor('github-copilot').windowMinutes, 300, 'five-hour cool time');
+  assert.equal(usagePolicyFor('antigravity').windowMinutes, 300, 'five-hour cool time');
+  assert.equal(usagePolicyFor('antigravity').resetPublished, true);
   assert.equal(usagePolicyFor('openai').windowMinutes, 300, 'five-hour rolling cool time for OpenAI ChatGPT/Codex');
+
+  // ISO-8601 reset timestamp in body hint parses deterministically
+  const futureIso = new Date(Date.now() + 90 * 60 * 1000).toISOString();
+  const parsed = parseResetHint(`Antigravity Gemini Models 5h limit exhausted (0% remaining; resets ${futureIso}).`);
+  assert.ok(parsed);
+  assert.equal(parsed.inferred, false);
+  assert.ok(parsed.seconds >= 88 * 60 && parsed.seconds <= 91 * 60);
 });
 
 test('Xiaomi is a token allowance, not a rolling window', () => {

@@ -23,6 +23,10 @@ import {
   startOpenAIDeviceLogin,
   OAuthProviderId
 } from '../oauth-providers';
+import {
+  detectAntigravityCliStatusAsync,
+  getSubscriptionUsageSummary
+} from '../cli-subscription-bridge';
 import { ollamaBackendVersionUrl } from '../ollama-backend';
 import { renderProvidersPage } from '../ui/pages/providers';
 import { renderFallbackPage } from '../ui/pages/fallback';
@@ -575,6 +579,7 @@ app.delete('/api/keys/:provider', (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 
 app.get('/api/oauth/providers', async (_req: Request, res: Response) => {
+  await detectAntigravityCliStatusAsync().catch(() => {});
   const providers = listOAuthProviders();
   const statuses = providers.map((id) => getOAuthStatus(id));
   res.json({
@@ -583,14 +588,41 @@ app.get('/api/oauth/providers', async (_req: Request, res: Response) => {
   });
 });
 
+app.get('/api/subscription-usage', async (req: Request, res: Response) => {
+  try {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const copilotOAuth = getOAuthState('github-copilot');
+    const summary = await getSubscriptionUsageSummary({
+      refresh,
+      copilotOAuthConfigured: Boolean(copilotOAuth?.accessToken),
+      copilotOAuthLabel: copilotOAuth?.accountLabel
+    });
+    res.json({
+      success: true,
+      ...summary,
+      chainHealth: healthRegistry.snapshot()
+    });
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      error: sanitizeDiagnosticText(String(error?.message || 'Failed to read subscription CLI usage.'))
+    });
+  }
+});
+
 
 app.get('/api/oauth/status/:provider', async (req: Request, res: Response) => {
   const providerName = String(req.params.provider || '').trim().toLowerCase();
   if (!isOAuthProvider(providerName)) {
     return res.status(400).json({ error: `Provider "${providerName}" is not an OAuth provider.` });
   }
-  if (providerName === 'antigravity' || providerName === 'cursor') {
-    await refreshHostOAuthSessionAsync(providerName, { timeoutMs: 1500 });
+  if (providerName === 'antigravity') {
+    await Promise.allSettled([
+      detectAntigravityCliStatusAsync(),
+      refreshHostOAuthSessionAsync('antigravity', { timeoutMs: 1500 })
+    ]);
+  } else if (providerName === 'cursor') {
+    await refreshHostOAuthSessionAsync('cursor', { timeoutMs: 1500 });
   }
   const status = getOAuthStatus(providerName as OAuthProviderId);
   res.json(status);

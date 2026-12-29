@@ -251,8 +251,14 @@ export function renderProvidersPage(params: {
       </div>
 
       <div class="card">
-        <h2>OAuth Provider Logins</h2>
-        <p class="muted">Sign in to OAuth-based providers below. Tokens stay locally in <code>~/.config/local-router/oauth-credentials.json</code> and refresh automatically.</p>
+        <div class="catalog-meta">
+          <div>
+            <h2>OAuth Provider Logins &amp; CLI Subscription Bridges</h2>
+            <p class="muted">Sign in to OAuth providers or use your signed-in first-party CLIs (<code>copilot</code>, <code>agy</code>, <code>cursor-agent</code>) so usage stays inside each tool while remaining selectable in <code>local-router/fallback-models</code>.</p>
+          </div>
+          <button type="button" class="button-secondary" onclick="loadSubscriptionUsage(true)" style="padding: 5px 10px; font-size: 12px;">🔄 Refresh CLI Usage</button>
+        </div>
+        <div id="cliSubscriptionUsagePanel" class="muted" style="margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px;">Checking first-party CLI subscription bridges (<code>copilot</code>, <code>agy</code>, <code>cursor-agent</code>)…</div>
         <div id="oauthProviderList" class="provider-grid">${renderOAuthProviderCards()}</div>
       </div>
 `;

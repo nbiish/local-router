@@ -17,6 +17,7 @@ import {
   clearOAuthCredentials,
   fetchOAuthProviderModels,
   getOAuthAccessToken,
+  getLogoutMarker,
   getOAuthState,
   getOAuthStatus,
   getOAuthUpstreamHeaders,
@@ -219,7 +220,15 @@ import {
   resolveOllamaApiKey
 } from './ollama-keys';
 import { assertSafeUpstreamUrl, safeFetch } from './ssrf-guard';
-import { runCliAuto } from './cli-auto-bridge';
+import {
+  detectCopilotCliStatus,
+  isAntigravityCliConfiguredSync,
+  resolveCliBinary,
+  runAntigravityCliBridge,
+  runCopilotCliBridge,
+  runCursorCliBridge,
+  warmCliSubscriptionBridgesAsync
+} from './cli-subscription-bridge';
 import { localBackendKeyEgressAllowed } from './local-backends';
 import {
   advertisedDecisionModels,
@@ -1440,12 +1449,19 @@ function providerConfigs() {
       && isOllamaPlaceholderKey(keyStore.ollama || process.env.OLLAMA_API_KEY);
     // OAuth-based providers are "configured" when they have a valid access
     // token in the OAuth credentials store (OpenAI ChatGPT/Codex PKCE/device,
-    // GitHub Copilot device flow, Google Antigravity PKCE, Cursor). Without
-    // this, the UI shows "Not configured" for OAuth-authenticated providers.
+    // GitHub Copilot device flow, Google Antigravity PKCE, Cursor) OR an
+    // authenticated first-party CLI subscription runtime (Copilot CLI,
+    // Antigravity `agy` CLI, Cursor CLI).
     const isOauth = isOAuthProvider(provider.name);
     const oauthAccessToken = isOauth ? getOAuthState(provider.name as OAuthProviderId)?.accessToken : undefined;
     const hasOAuthKey = Boolean(oauthAccessToken);
-    const configured = provider.name === 'ollama' || hasKeyStoreKey || hasEnvKey || hasOAuthKey;
+    const cliSuppressed = isOauth && Boolean(getLogoutMarker(provider.name as OAuthProviderId));
+    const hasCliSubscription = !cliSuppressed && (
+      (provider.name === 'github-copilot' && (() => { const s = detectCopilotCliStatus(); return s.installed && s.authenticated; })())
+      || (provider.name === 'antigravity' && process.env.LOCAL_ROUTER_ANTIGRAVITY_CLI_BRIDGE !== '0' && isAntigravityCliConfiguredSync())
+      || (provider.name === 'cursor' && cursorCliAuthenticated())
+    );
+    const configured = provider.name === 'ollama' || hasKeyStoreKey || hasEnvKey || hasOAuthKey || hasCliSubscription;
     let configuredSource: string;
     if (provider.name === 'ollama' && ollamaPlaceholder) {
       configuredSource = 'default';
@@ -1459,6 +1475,8 @@ function providerConfigs() {
       configuredSource = 'env';
     } else if (hasOAuthKey) {
       configuredSource = 'oauth';
+    } else if (hasCliSubscription) {
+      configuredSource = 'cli';
     } else {
       configuredSource = 'none';
     }
@@ -7772,8 +7790,9 @@ function catalogHealthSnapshot(): Record<string, unknown> {
   const curated = modelSourceConfig.curatedEndpointModelKeys.length;
   const cached = endpointModelsCache.length;
   const bridges: Record<string, boolean> = {
-    copilot: binaryOnPath(process.env.LOCAL_ROUTER_COPILOT_BIN || 'copilot'),
-    cursor: binaryOnPath(process.env.LOCAL_ROUTER_CURSOR_BIN || 'cursor-agent')
+    copilot: Boolean(resolveCliBinary('copilot')),
+    antigravity: Boolean(resolveCliBinary('agy')),
+    cursor: Boolean(resolveCliBinary('cursor'))
   };
   return {
     timestamp: new Date().toISOString(),
@@ -7799,7 +7818,12 @@ function persistHealthState(snapshot: Record<string, unknown>): void {
 
 async function probeFirstFallbackTargetReachability(): Promise<void> {
   const chain = fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID]?.models || [];
-  const first = chain.find((id) => !id.startsWith('cursor-') && id !== 'github-copilot-auto');
+  const first = chain.find((id) => (
+    !id.startsWith('cursor-')
+    && !id.startsWith('github-copilot-auto')
+    && !id.startsWith('antigravity-')
+    && !id.startsWith('antigravity/')
+  ));
   if (!first) return;
   const target = resolveModelTarget(first);
   if (!target || !target.actualModel) return;
@@ -7914,8 +7938,9 @@ function writeProviderEndpointsDoc(): void {
       '|---|---|---|---|---|---|---|---|'
     ];
     const cliBridgeStatus = (slug: string): string => {
-      if (slug === 'github-copilot') return binaryOnPath(process.env.LOCAL_ROUTER_COPILOT_BIN || 'copilot') ? 'yes (copilot CLI — `github-copilot-auto`)' : 'CLI not found';
-      if (slug === 'cursor') return binaryOnPath(process.env.LOCAL_ROUTER_CURSOR_BIN || 'cursor-agent') ? 'yes (cursor-agent CLI — `cursor-auto`)' : 'CLI not found';
+      if (slug === 'github-copilot') return resolveCliBinary('copilot') ? 'yes (`copilot` CLI — `auto`, auto tiers & CLI models)' : 'CLI not found';
+      if (slug === 'antigravity') return resolveCliBinary('agy') ? 'yes (`agy` CLI — subscription models & 5h/weekly quota)' : 'CLI not found';
+      if (slug === 'cursor') return resolveCliBinary('cursor') ? 'yes (`cursor-agent` CLI — `cursor-auto`)' : 'CLI not found';
       return '—';
     };
     for (const summary of allProviderSummaries()) {
@@ -7960,7 +7985,21 @@ function providerHasConfiguredKey(providerName: string) {
   }
   // Cursor CLI carries its own auth (outside the router's OAuth store):
   // treat the provider as configured when the CLI is signed in (2026-09-04).
-  if (providerName === 'cursor' && cursorCliAuthenticated()) {
+  if (providerName === 'cursor' && !getLogoutMarker('cursor') && cursorCliAuthenticated()) {
+    return true;
+  }
+  // GitHub Copilot CLI carries its own signed-in subscription session (keyring / ~/.copilot).
+  if (providerName === 'github-copilot' && !getLogoutMarker('github-copilot')) {
+    const cli = detectCopilotCliStatus();
+    if (cli.installed && cli.authenticated) return true;
+  }
+  // Antigravity CLI (`agy`) carries its own signed-in Google OAuth subscription session.
+  if (
+    providerName === 'antigravity'
+    && process.env.LOCAL_ROUTER_ANTIGRAVITY_CLI_BRIDGE !== '0'
+    && !getLogoutMarker('antigravity')
+    && isAntigravityCliConfiguredSync()
+  ) {
     return true;
   }
   // Local loopback custom providers (llama-server/unsloth service shims)
@@ -9050,101 +9089,6 @@ export function injectPromptCaching(body: any, providerName: string, modelName?:
 
 const execFileAsync = promisify(execFileCallback);
 
-// ── GitHub Copilot auto bridge ──────────────────────────────────────────────
-
-const COPILOT_BRIDGE_TIMEOUT_MS = 180_000;
-
-/** Flatten an OpenAI chat request to the plain-text prompt the CLI expects. */
-function copilotAutoPromptFromBody(body: any): string {
-  const parts: string[] = [];
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
-  for (const message of messages) {
-    if (!message || typeof message !== 'object') continue;
-    const content = typeof message.content === 'string'
-      ? message.content
-      : JSON.stringify(message.content);
-    if (message.role === 'system') parts.push(`[system]\n${content}`);
-    else if (message.role === 'user') parts.push(content);
-    else if (message.role === 'assistant') parts.push(`[assistant]\n${content}`);
-  }
-  return parts.join('\n\n') || 'Say OK';
-}
-
-/** Strip the CLI's trailing stat lines (Changes / AI Credits / Tokens / Resume). */
-function stripCopilotCliStats(stdout: string): string {
-  const statMarkers = /^(Changes|AI Credits|Tokens|Resume|Error:)\s/i;
-  const lines = stdout.replace(/\r/g, '').split('\n');
-  let end = lines.length;
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    if (lines[i].trim() === '') continue;
-    if (statMarkers.test(lines[i])) end = i;
-    else break;
-  }
-  return lines.slice(0, end).join('\n').trim();
-}
-
-async function runCopilotAutoBridge(
-  body: any,
-  targetModelName: string,
-  stream: boolean,
-  requestStartedAt: number
-): Promise<AttemptResult> {
-  const prompt = copilotAutoPromptFromBody(body);
-  const args = ['-p', prompt, '--model', 'auto'];
-  try {
-    const { stdout } = await execFileAsync(
-      process.env.LOCAL_ROUTER_COPILOT_BIN || 'copilot',
-      args,
-      { timeout: COPILOT_BRIDGE_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, shell: false, env: { ...process.env, NO_COLOR: '1' } }
-    );
-    const content = stripCopilotCliStats(stdout);
-    if (!content) {
-      return {
-        ok: false,
-        error: { errorType: 'upstream_http', status: 502, message: 'Copilot CLI auto bridge returned an empty response.' }
-      };
-    }
-    const completionId = `copilot-auto-${Date.now()}`;
-    const payload = {
-      id: completionId,
-      object: 'chat.completion',
-      created: Math.floor(Date.now() / 1000),
-      model: 'auto',
-      choices: [{
-        index: 0,
-        message: { role: 'assistant', content },
-        finish_reason: 'stop'
-      }],
-      usage: {
-        prompt_tokens: Math.ceil(prompt.length / 4),
-        completion_tokens: Math.ceil(content.length / 4),
-        total_tokens: Math.ceil((prompt.length + content.length) / 4)
-      }
-    };
-    const responseBody = stream
-      ? `data: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
-      : JSON.stringify(payload);
-    const response = new globalThis.Response(responseBody, {
-      status: 200,
-      headers: { 'content-type': stream ? 'text/event-stream' : 'application/json' }
-    });
-    console.log(`[copilot-auto] bridge served ${content.length} chars in ${Date.now() - requestStartedAt}ms`);
-    return {
-      ok: true,
-      value: { providerName: 'github-copilot', actualModel: 'auto', servedModelId: targetModelName, requestBody: body, response }
-    };
-  } catch (error: any) {
-    const message = error?.killed
-      ? `Copilot CLI auto bridge timed out after ${COPILOT_BRIDGE_TIMEOUT_MS / 1000}s.`
-      : `Copilot CLI auto bridge failed: ${String(error?.message || error).slice(0, 200)}`;
-    console.warn(`[copilot-auto] ${sanitizeDiagnosticText(message)}`);
-    return {
-      ok: false,
-      error: { errorType: 'upstream_http', status: 502, providerName: 'github-copilot', actualModel: 'auto', message }
-    };
-  }
-}
-
 async function proxyModelAttempt(
   body: any,
   requestRoute: string,
@@ -9228,58 +9172,50 @@ async function proxyModelAttempt(
     };
   }
 
-  // GitHub Copilot auto bridge (2026-09-04): the `auto` model only resolves
-  // inside first-party Copilot clients — the API rejects it outright
-  // (400 model_not_supported). Run the logged-in Copilot CLI headlessly
-  // (`copilot -p <prompt> --model auto`) and wrap stdout as an
-  // OpenAI-shaped response.
-  if (target.providerName === 'github-copilot' && target.actualModel === 'auto') {
-    return await runCopilotAutoBridge(body, targetModelName, stream, requestStartedAt);
+  // First-party CLI/ADK subscription bridges (2026-12-29):
+  // Keep subscription inference inside each vendor's official signed-in CLI
+  // (`copilot`, `agy`, `cursor-agent`) with stdin transport, live streaming,
+  // deterministic tool-call bridging, fail-closed host isolation, and
+  // reset-aware quota cooldowns for long-running fallback chains.
+  if (target.providerName === 'github-copilot') {
+    const isCopilotAuto = target.actualModel === 'auto'
+      || /^auto[:/-](efficiency|balance|intelligence)$/i.test(target.actualModel);
+    const copilotCliAll = process.env.LOCAL_ROUTER_COPILOT_CLI_MODE === 'all';
+    const copilotHasApiOAuth = Boolean(getOAuthStateSafe('github-copilot')?.accessToken);
+    const copilotCli = detectCopilotCliStatus();
+    if (isCopilotAuto || copilotCliAll || (!copilotHasApiOAuth && copilotCli.installed && copilotCli.authenticated)) {
+      const bridgeRes = await runCopilotCliBridge(body, target.actualModel, targetModelName, stream, requestStartedAt);
+      if (bridgeRes.ok) {
+        console.log(`[copilot-cli] served ${bridgeRes.value.resolvedUpstreamModel || target.actualModel} in ${bridgeRes.value.elapsedMs}ms`);
+        return bridgeRes;
+      }
+      console.warn(`[copilot-cli] failed (${bridgeRes.error.errorType}): ${sanitizeDiagnosticText(bridgeRes.error.message)}`);
+      return bridgeRes;
+    }
   }
 
-  // CLI auto bridges (2026-09-04): Copilot and Cursor resolve `auto`
-  // client-side — their APIs reject the literal id.
-  if (target.actualModel === 'auto' && (target.providerName === 'github-copilot' || target.providerName === 'cursor')) {
-    const label = target.providerName === 'github-copilot' ? 'copilot' : 'cursor';
-    const bridge = await runCliAuto(label, body);
-    if (bridge.ok) {
-      const completionId = `cli-auto-${Date.now()}`;
-      const payload = {
-        id: completionId,
-        object: 'chat.completion',
-        created: Math.floor(Date.now() / 1000),
-        model: 'auto',
-        choices: [{ index: 0, message: { role: 'assistant', content: bridge.content }, finish_reason: 'stop' }],
-        usage: {
-          prompt_tokens: Math.max(1, Math.ceil((bridge.content || '').length / 4)),
-          completion_tokens: Math.max(1, Math.ceil((bridge.content || '').length / 4)),
-          total_tokens: Math.ceil(((body && JSON.stringify(body).length) || 0) / 4) + Math.ceil((bridge.content || '').length / 4)
-        }
-      };
-      const responseBody = stream
-        ? `data: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: { role: 'assistant', content: bridge.content }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ id: completionId, object: 'chat.completion.chunk', model: 'auto', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`
-        : JSON.stringify(payload);
-      const response = new globalThis.Response(responseBody, {
-        status: 200,
-        headers: { 'content-type': stream ? 'text/event-stream' : 'application/json' }
-      });
-      console.log(`[cli-auto] ${label} bridge served ${bridge.elapsedMs}ms`);
-      return {
-        ok: true,
-        value: { providerName: target.providerName, actualModel: 'auto', servedModelId: targetModelName, requestBody: body, response }
-      };
+  if (
+    target.providerName === 'antigravity'
+    && process.env.LOCAL_ROUTER_ANTIGRAVITY_CLI_BRIDGE !== '0'
+    && Boolean(resolveCliBinary('agy'))
+  ) {
+    const bridgeRes = await runAntigravityCliBridge(body, target.actualModel, targetModelName, stream, requestStartedAt);
+    if (bridgeRes.ok) {
+      console.log(`[antigravity-cli] served ${target.actualModel} in ${bridgeRes.value.elapsedMs}ms`);
+      return bridgeRes;
     }
-    console.warn(`[cli-auto] ${label} bridge failed: ${bridge.errorMessage || 'unknown'}`);
-    return {
-      ok: false,
-      error: {
-        errorType: 'upstream_http',
-        status: bridge.errorStatus || 502,
-        providerName: target.providerName,
-        actualModel: 'auto',
-        message: bridge.errorMessage || 'CLI auto bridge failed.'
-      }
-    };
+    console.warn(`[antigravity-cli] failed (${bridgeRes.error.errorType}): ${sanitizeDiagnosticText(bridgeRes.error.message)}`);
+    return bridgeRes;
+  }
+
+  if (target.providerName === 'cursor' && target.actualModel === 'auto') {
+    const bridgeRes = await runCursorCliBridge(body, 'auto', targetModelName, stream, requestStartedAt);
+    if (bridgeRes.ok) {
+      console.log(`[cursor-cli] served auto in ${bridgeRes.value.elapsedMs}ms`);
+      return bridgeRes;
+    }
+    console.warn(`[cursor-cli] failed (${bridgeRes.error.errorType}): ${sanitizeDiagnosticText(bridgeRes.error.message)}`);
+    return bridgeRes;
   }
 
   const provider = await loadProvider(target.providerName);
@@ -13320,10 +13256,11 @@ const server = shouldServe ? app.listen(PORT, bindHost, () => {
     }
   }).catch(() => {});
 
-  // Hydrate host Cursor / Antigravity OAuth sessions asynchronously on a
-  // background worker thread AFTER 127.0.0.1:11434 is already serving so
-  // external-app SQLite opens or macOS App Data TCC prompts never stall startup.
+  // Hydrate host Cursor / Antigravity OAuth sessions and first-party CLI
+  // subscription bridges (`agy` login status, models, 5h/weekly quota)
+  // asynchronously AFTER 127.0.0.1:11434 is already serving so boot never stalls.
   void warmHostOAuthSessionsAsync({ log: true }).catch(() => {});
+  void warmCliSubscriptionBridgesAsync().catch(() => {});
 
   // Log rotation on a long cadence. Every log this deployment writes is
   // append-only, and a router meant to run for days would otherwise fill the
