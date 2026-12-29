@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "macOS PQC status freeze fix + GUI clarity release: eliminates a 90-second macOS event-loop freeze on `/api/pqc/status` caused by packaged `bin/pqc-secrets` invoking `pqc_bootstrap` -> `python3` before checking for the absent Python engine (now resolves secret names natively via `pqc-secrets.darwin-arm64` in <150ms with zero values exposed and zero orphaned subshells), alongside v1.2.26's companion removal and configuration UI simplification."
+          releaseBody: "Unified physical machine identity across Windows, WSL, and terminal environments: Desktop App, PowerShell, CMD, Git Bash, and WSL on the same physical PC now compute the same hardware machine hash and share one Windows host PQC identity & ML-DSA-65 lease (never burning two machine quota slots on Free or Pro tiers). Also defaults Desktop App pairing to `desktop`, surfaces detected host platform & runtime environment in `localrouter account status` and `/config/account`, and pairs with control-plane physical-machine consolidation preserving friendly machine labels, tunnels, and Primary status."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
