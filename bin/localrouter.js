@@ -54,6 +54,8 @@ Usage:
                                        Inspect, copy (zero-echo), rotate, or inject this machine's PQC bridge key into pqc-secrets
   localrouter bridge <status|start|stop|set-token|clear-token|copy-key> [--mode named-token|quick] [--token-stdin] [--json]
                                        Manage the packaged Cloudflared + PQC remote bridge and inspect hardware/app hashes
+  localrouter agents <status|enable|disable> [claude|codex|hermes|pi|all] [--model <id>] [--json]
+                                       Inspect or toggle Local Router CLI inference shimming per harness
   localrouter route <set|unset|status|custom ...>
   localrouter version
 
@@ -147,6 +149,10 @@ function parseGlobalOptions(argv) {
     }
     if (token === '--mode' && i + 1 < argv.length) {
       options.mode = argv[++i];
+      continue;
+    }
+    if (token === '--model' && i + 1 < argv.length) {
+      options.model = String(argv[++i] || '').trim();
       continue;
     }
     if (token === '--port') {
@@ -1019,6 +1025,125 @@ async function main() {
       }
 
       throw new Error('Unknown bridge subcommand. Use: status | start | stop | set-token | clear-token | copy-key');
+    }
+
+    if (command === 'agents') {
+      const baseUrl = `http://${options.host}:${options.port}`;
+      const action = (sub || 'status').toLowerCase();
+      const targetArg = (args[1] || '').toLowerCase();
+      const validHarnesses = ['claude', 'codex', 'hermes', 'pi'];
+
+      if (action === 'status') {
+        let payload = null;
+        try {
+          const res = await fetch(`${baseUrl}/api/agents-proxy/status`);
+          if (res.ok) payload = await res.json();
+        } catch {
+          // Offline fallback using compiled modules directly.
+        }
+        if (!payload) {
+          const persistence = require(path.join(__dirname, '..', 'build', 'config-persistence.js'));
+          const harnessStatus = require(path.join(__dirname, '..', 'build', 'agent-harness-status.js'));
+          const cfg = persistence.loadAgentProxyConfig();
+          payload = { ok: true, status: harnessStatus.collectAgentHarnessStatus(cfg, { baseUrl }) };
+        }
+        const s = payload.status || payload;
+        emitOrJson(options, s, (st) => {
+          console.log(`Agent CLI Inference Shimming (${st.baseUrl || baseUrl}):`);
+          const rows = [
+            ['claude', st.claude?.interception?.enabled, `env=${st.claude?.env?.applied ? 'ok' : 'stale'} (${st.claude?.env?.mode || ''})`],
+            ['codex', st.codex?.interception?.enabled, `model=${st.codex?.interception?.model || 'default'} env=${st.codex?.env?.applied ? 'ok' : 'stale'} cfg=${st.codex?.config?.providerBlock}/${st.codex?.config?.profile}`],
+            ['hermes', st.hermes?.interception?.enabled, `model=${st.hermes?.interception?.model || 'default'} wired=${Boolean(st.hermes?.config?.providerPresent)}`],
+            ['pi', st.pi?.interception?.enabled, `model=${st.pi?.interception?.model || 'default'} state=${st.pi?.config?.providerState || 'missing'}`]
+          ];
+          for (const [name, enabled, detail] of rows) {
+            console.log(`  ${name.padEnd(8)} ${enabled ? 'ON  (shimmed)' : 'OFF (native) '}  ${detail}`);
+          }
+          const codexWarnings = st.codex?.config?.unmanagedOverride?.warnings || [];
+          if (!st.codex?.interception?.enabled && codexWarnings.length > 0) {
+            for (const w of codexWarnings) {
+              console.log(`  [warn] ${w}`);
+            }
+          }
+        });
+        return 0;
+      }
+
+      if (action === 'enable' || action === 'disable') {
+        const enable = action === 'enable';
+        const targets = targetArg === 'all'
+          ? validHarnesses
+          : (validHarnesses.includes(targetArg) ? [targetArg] : []);
+        if (targets.length === 0) {
+          throw new Error('Specify a harness: localrouter agents enable|disable <claude|codex|hermes|pi|all> [--model <id>]');
+        }
+        const patch = {};
+        for (const h of targets) {
+          if (h === 'claude') {
+            patch.claudeCode = { enabled: enable };
+          } else {
+            patch[h] = { enabled: enable, ...(options.model ? { model: options.model } : {}) };
+          }
+        }
+
+        let result = null;
+        try {
+          const res = await fetch(`${baseUrl}/api/agents-proxy`, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(patch)
+          });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+          result = body;
+        } catch (err) {
+          // If server is unreachable, apply offline to config + env + harness files.
+          if (err && /ECONNREFUSED|fetch failed|Failed to fetch/i.test(String(err.message || err))) {
+            const persistence = require(path.join(__dirname, '..', 'build', 'config-persistence.js'));
+            const envSync = require(path.join(__dirname, '..', 'build', 'agent-env-sync.js'));
+            const codexSync = require(path.join(__dirname, '..', 'build', 'agent-codex-config.js'));
+            const hermesSync = require(path.join(__dirname, '..', 'build', 'agent-hermes-config.js'));
+            const piSync = require(path.join(__dirname, '..', 'build', 'agent-pi-config.js'));
+            const cfg = persistence.loadAgentProxyConfig();
+            if (patch.claudeCode) cfg.claudeCode.enabled = patch.claudeCode.enabled;
+            if (patch.codex) {
+              cfg.codex.enabled = patch.codex.enabled;
+              if (patch.codex.model) cfg.codex.model = patch.codex.model;
+            }
+            if (patch.hermes) {
+              cfg.hermes = { ...(cfg.hermes || { enabled: false, model: 'local-router/fallback-models', syncProfiles: true }), ...patch.hermes };
+            }
+            if (patch.pi) {
+              cfg.pi = { ...(cfg.pi || { enabled: false, model: 'local-router/fallback-models' }), ...patch.pi };
+            }
+            persistence.saveAgentProxyConfig(cfg);
+            const applied = {
+              env: envSync.syncSystemAgentEnv({
+                baseUrl,
+                claudeEnabled: Boolean(cfg.claudeCode?.enabled),
+                codexEnabled: Boolean(cfg.codex?.enabled),
+                skipOsEnvironment: process.env.LOCAL_ROUTER_SKIP_OS_ENV === '1'
+              }),
+              codex: codexSync.syncCodexHarnessConfig({ enabled: Boolean(cfg.codex?.enabled), model: cfg.codex.model, baseUrl }),
+              hermes: hermesSync.syncHermesHarnessConfig({ enabled: Boolean(cfg.hermes?.enabled), model: cfg.hermes.model, syncProfiles: cfg.hermes.syncProfiles !== false, baseUrl }),
+              pi: piSync.syncPiHarnessConfig({ enabled: Boolean(cfg.pi?.enabled), model: cfg.pi.model, baseUrl })
+            };
+            result = { ok: true, offline: true, config: cfg, applied };
+          } else {
+            throw err;
+          }
+        }
+
+        emitOrJson(options, result, (r) => {
+          console.log(`${enable ? 'Enabled' : 'Disabled'} Local Router inference shimming for: ${targets.join(', ')}${r.offline ? ' (applied offline)' : ''}.`);
+          if (!enable) {
+            console.log('Loopback env vars removed from env.sh; CLI shims now pass through directly to native subscriptions.');
+          }
+        });
+        return 0;
+      }
+
+      throw new Error('Unknown agents subcommand. Use: status | enable <harness|all> | disable <harness|all>');
     }
 
     throw new Error(`Unknown command: ${command}`);

@@ -13,11 +13,12 @@ function renderOAuthProviderCards(): string {
       `<div class="muted">Account: ${escapeHtml(accountLabel)}</div>` +
       `<div class="muted">Auth: ${escapeHtml(status.authType || "")}</div>`;
     if (pending) {
+      const openLabel = id === 'openai' ? 'Open OpenAI ↗' : 'Open GitHub ↗';
       html += `<div class="pill status-pill pending" style="font-size:13px;font-weight:bold;margin:4px 0;">Code: ${escapeHtml(pending.userCode)}</div>` +
         `<div class="muted" style="margin:4px 0 8px;">Enter code at <a href="${escapeHtml(pending.verificationUri)}" target="_blank" rel="noopener noreferrer" style="color:var(--link);font-weight:bold;text-decoration:underline;">${escapeHtml(pending.verificationUri)}</a></div>` +
         `<div class="row row-actions" style="gap:6px;">` +
           `<button type="button" data-copy-code="${escapeHtml(pending.userCode)}">📋 Copy Code</button>` +
-          `<a href="${escapeHtml(pending.verificationUri)}" target="_blank" rel="noopener noreferrer" class="button button-secondary" style="display:inline-flex;align-items:center;padding:4px 8px;font-size:12px;text-decoration:none;">Open GitHub ↗</a>` +
+          `<a href="${escapeHtml(pending.verificationUri)}" target="_blank" rel="noopener noreferrer" class="button button-secondary" style="display:inline-flex;align-items:center;padding:4px 8px;font-size:12px;text-decoration:none;">${openLabel}</a>` +
         `</div>`;
     }
     if (configured) {
@@ -26,9 +27,13 @@ function renderOAuthProviderCards(): string {
           `<button data-oauth-logout="${escapeHtml(id)}">Log out</button>` +
         `</div>`;
     } else {
+      const extraBtn = id === 'openai'
+        ? `<button type="button" class="button-secondary" data-oauth-login="openai" data-oauth-login-flow="device">Device code</button>`
+        : '';
       html += `<div class="pill status-pill pending">Not logged in</div>` +
-        `<div class="row row-actions">` +
+        `<div class="row row-actions" style="gap:6px;flex-wrap:wrap;">` +
           `<button data-oauth-login="${escapeHtml(id)}">Log in with ${escapeHtml(status.displayName || id)}</button>` +
+          extraBtn +
         `</div>`;
     }
     html += `</section>`;

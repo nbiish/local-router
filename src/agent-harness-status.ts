@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { AgentProxyConfig } from './config-persistence';
-import { agentHarnessEnv, readShellExport } from './agent-env-sync';
+import {
+  agentHarnessEnv,
+  CLAUDE_ENV_KEYS,
+  isLocalRouterManagedEnvValue,
+  OPENAI_ENV_KEYS,
+  readShellExport
+} from './agent-env-sync';
 import { readCodexHarnessState, type CodexHarnessState } from './agent-codex-config';
 import { readHermesHarnessState, type HermesHarnessState } from './agent-hermes-config';
 import { readPiHarnessState, type PiHarnessState } from './agent-pi-config';
@@ -28,6 +34,8 @@ export type HarnessCliInfo = {
 
 export type HarnessEnvInfo = {
   applied: boolean;
+  /** 'shimmed' when loopback routing env is expected; 'passthrough' when disabled & scrubbed. */
+  mode?: 'shimmed' | 'passthrough';
   envScriptPath: string;
   expected: Record<string, string>;
   observed: Record<string, string | null>;
@@ -171,10 +179,21 @@ export function findHarnessCli(command: string, opts?: { extraDirs?: string[] })
   return { command, found: false, path: null, searched: dirs };
 }
 
-function envInfo(homeDir: string | undefined, baseUrl: string): HarnessEnvInfo {
+function harnessEnvInfo(
+  homeDir: string | undefined,
+  baseUrl: string,
+  family: 'claude' | 'codex',
+  enabled: boolean
+): HarnessEnvInfo {
   const configDir = path.join(homeDir || os.homedir(), '.config', 'local-router');
   const envScriptPath = path.join(configDir, 'env.sh');
-  const expected = agentHarnessEnv(baseUrl);
+  const keys = family === 'claude' ? CLAUDE_ENV_KEYS : OPENAI_ENV_KEYS;
+  const expected = enabled
+    ? agentHarnessEnv(baseUrl, {
+        claudeEnabled: family === 'claude',
+        codexEnabled: family === 'codex'
+      })
+    : {};
   const content = (() => {
     try {
       return fs.existsSync(envScriptPath) ? fs.readFileSync(envScriptPath, 'utf8') : '';
@@ -183,11 +202,15 @@ function envInfo(homeDir: string | undefined, baseUrl: string): HarnessEnvInfo {
     }
   })();
   const observed: Record<string, string | null> = {};
-  for (const key of Object.keys(expected)) {
+  for (const key of keys) {
     observed[key] = readShellExport(content, key);
   }
+  const applied = enabled
+    ? Object.entries(expected).every(([key, value]) => observed[key] === value)
+    : keys.every((key) => !isLocalRouterManagedEnvValue(key, observed[key]));
   return {
-    applied: Object.entries(expected).every(([key, value]) => observed[key] === value),
+    applied,
+    mode: enabled ? 'shimmed' : 'passthrough',
     envScriptPath,
     expected,
     observed
@@ -206,7 +229,10 @@ export function collectAgentHarnessStatus(
 ): AgentHarnessStatus {
   const homeDir = opts?.homeDir || os.homedir();
   const baseUrl = (opts?.baseUrl || `http://127.0.0.1:${process.env.PORT || '11434'}`).replace(/\/+$/, '');
-  const env = envInfo(homeDir, baseUrl);
+  const claudeEnabled = Boolean(config.claudeCode?.enabled);
+  const codexEnabled = Boolean(config.codex?.enabled);
+  const claudeEnv = harnessEnvInfo(homeDir, baseUrl, 'claude', claudeEnabled);
+  const codexEnv = harnessEnvInfo(homeDir, baseUrl, 'codex', codexEnabled);
   const codexHome = opts?.homeDir && !process.env.CODEX_HOME
     ? path.join(opts.homeDir, '.codex')
     : undefined;
@@ -226,17 +252,17 @@ export function collectAgentHarnessStatus(
     baseUrl,
     claude: {
       cli: opts?.cli?.claude || findHarnessCli('claude'),
-      interception: { enabled: Boolean(config.claudeCode?.enabled) },
-      env,
+      interception: { enabled: claudeEnabled },
+      env: claudeEnv,
       configPath: path.join(homeDir, '.config', 'local-router', 'agent-proxy-config.json')
     },
     codex: {
       cli: opts?.cli?.codex || findHarnessCli('codex'),
       interception: {
-        enabled: Boolean(config.codex?.enabled),
+        enabled: codexEnabled,
         model: String(config.codex?.model || '')
       },
-      env,
+      env: codexEnv,
       config: readCodexHarnessState({ codexHome }),
       launchCommand: 'codex --profile local-router'
     },

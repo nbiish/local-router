@@ -95,7 +95,15 @@ export const PROVIDER_USAGE_POLICIES: Record<string, UsagePolicy> = {
   // until the operator says otherwise.
   cursor: { class: 'free', resetPublished: false, note: 'local OAuth session detected; operator holds no Cursor subscription (2026-11-18) — allowance unknown' },
   'github-copilot': { class: 'free', resetPublished: false, note: 'local OAuth session detected; operator holds no Copilot subscription (2026-11-18) — allowance unknown' },
-  antigravity: { class: 'free', resetPublished: false, note: UNKNOWN_FREE_NOTE }
+  antigravity: { class: 'free', resetPublished: false, note: UNKNOWN_FREE_NOTE },
+  openai: {
+    class: 'subscription',
+    windowMinutes: 5 * 60,
+    reprobeMinutes: 15,
+    maxReprobeMinutes: 30,
+    resetPublished: true,
+    note: 'OpenAI (ChatGPT / Codex subscription OAuth rolling window + weekly cap, or metered OPENAI_API_KEY)'
+  }
 };
 
 /** Normalize provider aliases so a registry name always finds its row. */

@@ -1253,6 +1253,26 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     { id: 'laguna-s-2.1-free', contextLength: 256000, outputTokens: 32000, tier: 'free', note: 'Live-only; -free suffix' },
     { id: 'minimax-m3-free', contextLength: 1000000, outputTokens: 512000, supportsTools: true, supportsImages: true, tier: 'free', note: 'Chat-proven; renamed upstream' },
   ],
+  'openai': [
+    // OpenAI / ChatGPT Codex subscription & direct Platform API models.
+    // Live discovery queries `chatgpt.com/backend-api/codex/models` (OAuth) or
+    // `api.openai.com/v1/models` (API key) and merges any newer models automatically.
+    { id: 'gpt-5.5', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.5 flagship (Codex subscription / Platform API)' },
+    { id: 'gpt-5.4', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.4 (Codex subscription / Platform API)' },
+    { id: 'gpt-5.4-mini', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.4 Mini (fast Codex / Platform model)' },
+    { id: 'gpt-5.4-nano', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.4 Nano (low-latency Codex / Platform model)' },
+    { id: 'gpt-5.3-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.3 Codex coding specialist' },
+    { id: 'gpt-5.2-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.2 Codex coding specialist' },
+    { id: 'gpt-5.1-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.1 Codex coding specialist' },
+    { id: 'gpt-5', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5' },
+    { id: 'gpt-5-mini', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5 Mini' },
+    { id: 'o4-mini', contextLength: 200000, outputTokens: 100000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'paid', note: 'OpenAI o4-mini reasoning model' },
+    { id: 'o3', contextLength: 200000, outputTokens: 100000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'paid', note: 'OpenAI o3 reasoning model' },
+    { id: 'gpt-4.1', contextLength: 1047576, outputTokens: 32768, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: false, tier: 'paid', note: 'OpenAI GPT-4.1 (1M context)' },
+    { id: 'gpt-4o', contextLength: 128000, outputTokens: 16384, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: false, tier: 'paid', note: 'OpenAI GPT-4o multimodal' },
+    { id: 'text-embedding-3-small', contextLength: 8192, outputTokens: 0, tier: 'paid', note: 'OpenAI embeddings (API key mode)' },
+    { id: 'text-embedding-3-large', contextLength: 8192, outputTokens: 0, tier: 'paid', note: 'OpenAI embeddings (API key mode)' },
+  ],
   'openrouter': [
     // Embedding models. OpenRouter's public /models catalog advertises no embedding models
     // (0 of 458 as of 2026-11-06) yet /v1/embeddings serves these ids and bills correctly, so they

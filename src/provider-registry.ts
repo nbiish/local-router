@@ -83,6 +83,7 @@ export const PROVIDER_REGISTRY: readonly ProviderRegistryEntry[] = [
   { name: 'antigravity', endpoint: 'https://generativelanguage.googleapis.com/v1beta', keyEnvVar: 'ANTIGRAVITY_API_KEY', note: 'Google AI Studio (Gemini API) surface' },
   { name: 'github-copilot', endpoint: 'https://api.githubcopilot.com', keyEnvVar: 'GITHUB_COPILOT_API_KEY' },
   { name: 'cursor', endpoint: 'https://api2.cursor.sh/v1', keyEnvVar: 'CURSOR_API_KEY', note: 'Cursor subscription / CLI OAuth session' },
+  { name: 'openai', endpoint: 'https://api.openai.com/v1', keyEnvVar: 'OPENAI_API_KEY', note: 'OpenAI Platform API key (/v1) or ChatGPT / Codex subscription OAuth (chatgpt.com/backend-api/codex/responses)' },
   { name: 'fastino', endpoint: 'https://api.fastino.ai/v1', keyEnvVar: 'FASTINO_API_KEY', note: 'formerly pioneer (api.pioneer.ai); legacy pioneer-* ids still resolve' },
   { name: 'nous-portal', endpoint: 'https://inference-api.nousresearch.com/v1', keyEnvVar: 'NOUS_API_KEY' }
 ] as const;

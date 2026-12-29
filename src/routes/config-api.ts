@@ -8,15 +8,19 @@ import { ThinkingLevel } from '../reasoning';
 import { ProxyProvider } from '../types';
 import {
   clearOAuthCredentials,
+  completeOpenAILoginFromRedirectUrl,
   getOAuthStatus,
   getOAuthState,
   getSuppressedHostSession,
   clearLogoutMarker,
   initAntigravityLogin,
+  initOpenAILogin,
+  isLocalRouterPlaceholderKey,
   isOAuthProvider,
   listOAuthProviders,
   refreshHostOAuthSessionAsync,
   startCopilotLogin,
+  startOpenAIDeviceLogin,
   OAuthProviderId
 } from '../oauth-providers';
 import { ollamaBackendVersionUrl } from '../ollama-backend';
@@ -439,6 +443,9 @@ app.post('/api/keys', async (req: Request, res: Response) => {
     if (!keyValue) {
       return res.status(400).json({ error: 'apiKey is required.' });
     }
+    if (providerName.toLowerCase() !== 'ollama' && isLocalRouterPlaceholderKey(keyValue)) {
+      return res.status(400).json({ error: '"local-router" is a loopback shim placeholder, not a real provider API key.' });
+    }
     if (keyValue.length > 8192) {
       return res.status(400).json({ error: 'apiKey is too long.' });
     }
@@ -659,6 +666,59 @@ app.post('/api/oauth/login/:provider', async (req: Request, res: Response) => {
     }
   }
 
+  if (providerName === 'openai') {
+    const flow = String(req.body?.flow || 'pkce').trim().toLowerCase();
+    try {
+      if (flow === 'adopt-host') {
+        clearLogoutMarker('openai');
+        const session = getOAuthState('openai');
+        if (session) {
+          return res.json({
+            success: true,
+            provider: 'openai',
+            authType: session.authType,
+            configured: true,
+            message: `Logged in to OpenAI (ChatGPT / Codex) as ${session.accountLabel || 'user'} (Codex CLI session adopted).`,
+            status: getOAuthStatus('openai')
+          });
+        }
+        return res.json({
+          success: true,
+          provider: 'openai',
+          authType: 'oauth-pkce',
+          configured: false,
+          message: 'No active ChatGPT session found in ~/.codex/auth.json. Use browser login or device code below, or run `codex login`.'
+        });
+      }
+
+      if (flow === 'device') {
+        const init = await startOpenAIDeviceLogin();
+        return res.json({
+          success: true,
+          provider: 'openai',
+          authType: 'oauth-device',
+          userCode: init.userCode,
+          verificationUri: init.verificationUri,
+          expiresAt: init.expiresAt,
+          interval: init.interval,
+          message: `Enter code ${init.userCode} at ${init.verificationUri} to authorize your ChatGPT / Codex subscription.`
+        });
+      }
+
+      const init = initOpenAILogin();
+      return res.json({
+        success: true,
+        provider: 'openai',
+        authType: 'oauth-pkce',
+        authUrl: init.authUrl,
+        redirectUri: init.redirectUri,
+        message: 'Open the auth URL in your browser and sign in with your ChatGPT account. The Local Router callback server on localhost:1455 will capture the authorization code automatically.'
+      });
+    } catch (error: any) {
+      return res.status(500).json({ error: error?.message || 'Failed to start OpenAI login.' });
+    }
+  }
+
   return res.status(400).json({ error: `OAuth login not implemented for "${providerName}".` });
 });
 
@@ -702,6 +762,28 @@ app.post('/api/oauth/complete/:provider', async (req: Request, res: Response) =>
       return res.json({ success: true, provider: 'github-copilot', configured: true, status });
     }
     return res.json({ success: true, provider: 'github-copilot', configured: false, pending: status.pendingDeviceCode ? true : false });
+  }
+
+  if (providerName === 'openai') {
+    const { redirectUrl } = req.body || {};
+    if (typeof redirectUrl === 'string' && redirectUrl.trim()) {
+      try {
+        await completeOpenAILoginFromRedirectUrl(redirectUrl.trim());
+        return res.json({
+          success: true,
+          provider: 'openai',
+          configured: true,
+          status: getOAuthStatus('openai')
+        });
+      } catch (error: any) {
+        return res.status(400).json({ error: error?.message || 'Failed to complete OpenAI OAuth login.' });
+      }
+    }
+    const status = getOAuthStatus('openai');
+    if (status.configured) {
+      return res.json({ success: true, provider: 'openai', configured: true, status });
+    }
+    return res.json({ success: true, provider: 'openai', configured: false, pending: Boolean(status.pendingDeviceCode) });
   }
 
   return res.status(400).json({ error: `OAuth complete not implemented for "${providerName}".` });
@@ -2486,6 +2568,8 @@ function applyAgentHarnessState(config: AgentProxyConfig) {
   const baseUrl = agentHarnessBaseUrl();
   const env = syncSystemAgentEnv({
     baseUrl,
+    claudeEnabled: Boolean(config.claudeCode?.enabled),
+    codexEnabled: Boolean(config.codex?.enabled),
     skipOsEnvironment: process.env.LOCAL_ROUTER_SKIP_OS_ENV === '1'
   });
   const codex = syncCodexHarnessConfig({

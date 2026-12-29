@@ -7,10 +7,11 @@ export function renderAgentsPage(params: {
       <div class="card">
         <div class="catalog-meta">
           <div>
-            <h2>Harness Readiness</h2>
+            <h2>Harness Readiness &amp; Inference Shimming</h2>
             <p class="muted">
-              Live wiring checks for all 4 managed agent harnesses: <strong>Claude Code</strong> (<code>/v1/messages</code>),
+              Live wiring and Local Router inference shimming toggles for all 4 managed agent harnesses: <strong>Claude Code</strong> (<code>/v1/messages</code>),
               <strong>Codex CLI</strong> (<code>/v1/responses</code>), <strong>Hermes Agent</strong>, and <strong>pi CLI</strong> (<code>/v1/chat/completions</code>).
+              Turn any harness <strong>OFF</strong> to use its native subscription directly (ChatGPT/Codex, Claude Pro/Max, etc.) without loopback env hijacking.
             </p>
           </div>
           <div class="muted" id="harnessStatusStamp">Checking wiring&hellip;</div>
@@ -18,10 +19,14 @@ export function renderAgentsPage(params: {
 
         <div id="harnessStatusRows" style="margin-top:14px;">
           <div class="harness-row" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-soft);margin-bottom:10px;">
-            <div style="min-width:200px;">
+            <div style="min-width:190px;">
               <strong>Claude Code</strong>
               <div class="muted" style="font-size:12px;"><code>claude</code> &rarr; <code>POST /v1/messages</code></div>
             </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer;margin:0;" title="Turn Local Router inference shimming ON or OFF for Claude Code">
+              <input type="checkbox" id="claudeQuickShimToggle" onchange="quickToggleHarnessShim('claude', this.checked)" style="width:15px;height:15px;">
+              Shim
+            </label>
             <div style="font-size:12px;"><span class="muted">CLI</span> <span id="claudeCliState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Interception</span> <span id="claudeInterceptState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Env</span> <span id="claudeEnvState">checking&hellip;</span></div>
@@ -30,22 +35,32 @@ export function renderAgentsPage(params: {
           </div>
 
           <div class="harness-row" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-soft);margin-bottom:10px;">
-            <div style="min-width:200px;">
+            <div style="min-width:190px;">
               <strong>Codex CLI</strong>
               <div class="muted" style="font-size:12px;"><code>codex</code> &rarr; <code>POST /v1/responses</code></div>
             </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer;margin:0;" title="Turn Local Router inference shimming ON or OFF for Codex CLI (turn OFF to use native ChatGPT/Codex subscription)">
+              <input type="checkbox" id="codexQuickShimToggle" onchange="quickToggleHarnessShim('codex', this.checked)" style="width:15px;height:15px;">
+              Shim
+            </label>
             <div style="font-size:12px;"><span class="muted">CLI</span> <span id="codexCliState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Interception</span> <span id="codexInterceptState">checking&hellip;</span></div>
+            <div style="font-size:12px;"><span class="muted">Env</span> <span id="codexEnvState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Config</span> <span id="codexConfigState">checking&hellip;</span></div>
             <div style="font-size:12px;flex:1;min-width:180px;" id="codexProbeState"><span class="muted">Not probed yet</span></div>
             <button class="button-secondary" id="codexProbeBtn" onclick="verifyHarness('codex')" style="padding:4px 12px;" title="Send a 16-token live request through the active fallback chain">Verify responses</button>
           </div>
+          <div id="codexUnmanagedWarning" class="routing-info-box" style="display:none;margin:-4px 0 10px;border-color:#d97706;font-size:12px;"></div>
 
           <div class="harness-row" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-soft);margin-bottom:10px;">
-            <div style="min-width:200px;">
+            <div style="min-width:190px;">
               <strong>Hermes Agent</strong>
               <div class="muted" style="font-size:12px;"><code>hermes</code> &rarr; <code>POST /v1/chat/completions</code></div>
             </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer;margin:0;" title="Turn Local Router provider wiring ON or OFF for Hermes Agent">
+              <input type="checkbox" id="hermesQuickShimToggle" onchange="quickToggleHarnessShim('hermes', this.checked)" style="width:15px;height:15px;">
+              Shim
+            </label>
             <div style="font-size:12px;"><span class="muted">CLI</span> <span id="hermesCliState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Interception</span> <span id="hermesInterceptState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Config</span> <span id="hermesConfigState">checking&hellip;</span></div>
@@ -54,10 +69,14 @@ export function renderAgentsPage(params: {
           </div>
 
           <div class="harness-row" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--surface-soft);">
-            <div style="min-width:200px;">
+            <div style="min-width:190px;">
               <strong>pi CLI</strong>
               <div class="muted" style="font-size:12px;"><code>pi</code> &rarr; <code>POST /v1/chat/completions</code></div>
             </div>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;cursor:pointer;margin:0;" title="Turn Local Router provider wiring ON or OFF for pi CLI">
+              <input type="checkbox" id="piQuickShimToggle" onchange="quickToggleHarnessShim('pi', this.checked)" style="width:15px;height:15px;">
+              Shim
+            </label>
             <div style="font-size:12px;"><span class="muted">CLI</span> <span id="piCliState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Interception</span> <span id="piInterceptState">checking&hellip;</span></div>
             <div style="font-size:12px;"><span class="muted">Config</span> <span id="piConfigState">checking&hellip;</span></div>
@@ -292,13 +311,16 @@ export function renderAgentsPage(params: {
           </div>
         </div>
         <details class="endpoint-help" style="margin:12px 0 0;">
-          <summary>Managed environment variables &amp; CLI verification commands</summary>
+          <summary>Managed environment variables, per-harness toggling &amp; CLI verification commands</summary>
           <ul style="margin:8px 0 10px 18px;padding:0;font-size:12px;line-height:1.6;">
-            <li><code>ANTHROPIC_BASE_URL="http://127.0.0.1:11434"</code> + <code>ANTHROPIC_AUTH_TOKEN="local-router"</code></li>
-            <li><code>OPENAI_BASE_URL="http://127.0.0.1:11434/v1"</code> + <code>OPENAI_API_KEY="local-router"</code></li>
-            <li>Stored in <code>~/.config/local-router/env.sh</code> (macOS/Linux/WSL) and User Environment Variables (Windows), plus CLI shims (<code>claude</code>, <code>codex</code>).</li>
+            <li><strong>Claude Code (when ON):</strong> <code>ANTHROPIC_BASE_URL="http://127.0.0.1:11434"</code> + <code>ANTHROPIC_AUTH_TOKEN="local-router"</code>. When <strong>OFF</strong>, removed from <code>env.sh</code> / User env and scrubbed inside the <code>claude</code> shim so native Claude subscriptions work immediately.</li>
+            <li><strong>Codex CLI (when ON):</strong> <code>OPENAI_BASE_URL="http://127.0.0.1:11434/v1"</code> + <code>OPENAI_API_KEY="local-router"</code> + managed <code>~/.codex/local-router.config.toml</code>. When <strong>OFF</strong>, removed from <code>env.sh</code> / User env and scrubbed inside the <code>codex</code> shim so native ChatGPT/Codex subscriptions work immediately.</li>
+            <li><strong>One-shot shell bypass:</strong> set <code>LOCAL_ROUTER_NO_SHIM=1</code>, <code>LOCAL_ROUTER_BYPASS_CODEX=1</code>, or <code>LOCAL_ROUTER_BYPASS_CLAUDE=1</code> for a single command without changing saved settings.</li>
           </ul>
-          <pre style="background:var(--log-bg);color:var(--log-text);padding:10px;border-radius:6px;font-size:12px;overflow-x:auto;">claude /status
+          <pre style="background:var(--log-bg);color:var(--log-text);padding:10px;border-radius:6px;font-size:12px;overflow-x:auto;">localrouter agents status
+localrouter agents disable codex     # use native ChatGPT/Codex subscription
+localrouter agents enable codex      # route Codex through local-router/fallback-models
+claude /status
 codex exec --profile local-router "say OK"</pre>
         </details>
       </div>

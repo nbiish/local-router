@@ -54,21 +54,22 @@ function resolveCommandShim(shimPath) {
   return null;
 }
 
-function spawnCli(candidate, args) {
+function spawnCli(candidate, args, opts) {
+  const env = (opts && opts.env) ? opts.env : process.env;
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(candidate)) {
     const target = resolveCommandShim(candidate);
     if (target) {
       return spawnSync(target.command, [...target.prefixArgs, ...args], {
         stdio: 'inherit',
-        env: process.env
+        env
       });
     }
     // Unknown wrapper format — fall back to the shell, accepting its quoting
     // limits rather than refusing to run the CLI at all.
-    return spawnSync(candidate, args, { stdio: 'inherit', env: process.env, shell: true });
+    return spawnSync(candidate, args, { stdio: 'inherit', env, shell: true });
   }
 
-  return spawnSync(candidate, args, { stdio: 'inherit', env: process.env });
+  return spawnSync(candidate, args, { stdio: 'inherit', env });
 }
 
 module.exports = { resolveCommandShim, spawnCli };

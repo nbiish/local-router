@@ -73,16 +73,19 @@ async function main() {
 
   const checks = [];
   checks.push(check('server', 'loopback server', server.ok, `${baseUrl} (${server.detail})`, { fatal: true }));
-  checks.push(check('claude.env', 'Claude env (env.sh)', status.claude.env.applied, status.claude.env.envScriptPath, {
+  checks.push(check('claude.env', 'Claude env (env.sh)', status.claude.env.applied, `${status.claude.env.mode || 'shimmed'} (${status.claude.env.envScriptPath})`, {
     fatal: Boolean(config.claudeCode?.enabled)
   }));
   checks.push(check('claude.cli', 'Claude Code CLI', status.claude.cli.found, status.claude.cli.path || 'not on PATH'));
-  checks.push(check('claude.proxy', 'Claude interception', Boolean(config.claudeCode?.enabled), config.claudeCode?.enabled ? 'remapping slots' : 'off'));
+  checks.push(check('claude.proxy', 'Claude interception', Boolean(config.claudeCode?.enabled), config.claudeCode?.enabled ? 'remapping slots' : 'off (native passthrough)'));
 
   const codexConfig = status.codex.config;
   const codexWired = codexConfig.providerBlock === 'present' && codexConfig.profile === 'present';
+  checks.push(check('codex.env', 'Codex env (env.sh)', status.codex.env.applied, `${status.codex.env.mode || 'shimmed'} (${status.codex.env.envScriptPath})`, {
+    fatal: Boolean(config.codex?.enabled)
+  }));
   checks.push(check('codex.cli', 'Codex CLI', status.codex.cli.found, status.codex.cli.path || 'not on PATH'));
-  checks.push(check('codex.proxy', 'Codex interception', Boolean(config.codex?.enabled), config.codex?.enabled ? `profile → ${config.codex.model}` : 'off'));
+  checks.push(check('codex.proxy', 'Codex interception', Boolean(config.codex?.enabled), config.codex?.enabled ? `profile → ${config.codex.model}` : 'off (native passthrough)'));
   checks.push(check(
     'codex.config',
     'Codex provider + profile',
