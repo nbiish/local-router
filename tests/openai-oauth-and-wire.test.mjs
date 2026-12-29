@@ -420,7 +420,7 @@ test('ChatGPT / Codex OAuth session routes openai/gpt-5.5 inside fallback-models
       OPENAI_API_KEY: null,
       tokens: {
         access_token: fakeAccessToken,
-        refresh_token: 'rt_synthetic_123',
+        refresh_token: 'rt-test',
         id_token: fakeIdToken,
         account_id: 'acct_live_999'
       }
