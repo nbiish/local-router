@@ -354,6 +354,20 @@ test('re-sync is idempotent and disabling Codex removes only the managed wiring'
   const restored = readFileSync(join(codexHome(), 'config.toml'), 'utf8');
   assert.doesNotMatch(restored, /model_providers\.local-router/);
   assert.match(restored, /model = "gpt-5\.3-codex"/);
+
+  // Disabling Codex must remove Local Router's OPENAI_* exports from env.sh
+  // while keeping ANTHROPIC_* because Claude Code is still enabled.
+  const envAfterCodexOff = readFileSync(envPath(), 'utf8');
+  assert.doesNotMatch(envAfterCodexOff, /OPENAI_BASE_URL=/);
+  assert.doesNotMatch(envAfterCodexOff, /OPENAI_API_BASE=/);
+  assert.doesNotMatch(envAfterCodexOff, /OPENAI_API_KEY=/);
+  assert.match(envAfterCodexOff, /ANTHROPIC_BASE_URL=/);
+
+  const statusAfterCodexOff = await (await fetch(`${baseUrl}/api/agents-proxy/status`)).json();
+  assert.equal(statusAfterCodexOff.status.codex.env.mode, 'passthrough');
+  assert.equal(statusAfterCodexOff.status.codex.env.applied, true);
+  assert.equal(statusAfterCodexOff.status.claude.env.mode, 'shimmed');
+  assert.equal(statusAfterCodexOff.status.claude.env.applied, true);
 });
 
 test('PUT /api/agents-proxy rejects malformed Codex models', async () => {
@@ -418,4 +432,51 @@ test('PUT /api/agents-proxy wires Hermes and pi harnesses, status, and chat veri
   const html = await pageRes.text();
   assert.match(html, /id="hermesProxyToggle"/);
   assert.match(html, /id="piProxyToggle"/);
+  assert.match(html, /id="codexQuickShimToggle"/);
+  assert.match(html, /id="claudeQuickShimToggle"/);
+});
+
+test('localrouter agents CLI toggles codex and claude shimming via the live API', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const cliEnv = {
+    ...scrubbedEnv(),
+    HOME: testHome,
+    USERPROFILE: testHome,
+    CODEX_HOME: codexHome(),
+    LOCAL_ROUTER_HOST: '127.0.0.1',
+    LOCAL_ROUTER_PORT: port,
+    LOCAL_ROUTER_SKIP_OS_ENV: '1'
+  };
+
+  const disableOut = execFileSync(process.execPath, ['bin/localrouter.js', 'agents', 'disable', 'all', '--json'], {
+    cwd: process.cwd(),
+    env: cliEnv,
+    encoding: 'utf8'
+  });
+  const disabledJson = JSON.parse(disableOut);
+  assert.equal(disabledJson.config.claudeCode.enabled, false);
+  assert.equal(disabledJson.config.codex.enabled, false);
+  assert.equal(disabledJson.config.hermes.enabled, false);
+  assert.equal(disabledJson.config.pi.enabled, false);
+
+  const statusOut = execFileSync(process.execPath, ['bin/localrouter.js', 'agents', 'status', '--json'], {
+    cwd: process.cwd(),
+    env: cliEnv,
+    encoding: 'utf8'
+  });
+  const statusJson = JSON.parse(statusOut);
+  assert.equal(statusJson.codex.env.mode, 'passthrough');
+  assert.equal(statusJson.codex.env.applied, true);
+  assert.equal(statusJson.claude.env.mode, 'passthrough');
+  assert.equal(statusJson.claude.env.applied, true);
+
+  const enableCodexOut = execFileSync(process.execPath, ['bin/localrouter.js', 'agents', 'enable', 'codex', '--model', agentModel(), '--json'], {
+    cwd: process.cwd(),
+    env: cliEnv,
+    encoding: 'utf8'
+  });
+  const enabledCodex = JSON.parse(enableCodexOut);
+  assert.equal(enabledCodex.config.codex.enabled, true);
+  assert.equal(enabledCodex.config.codex.model, agentModel());
+  assert.equal(enabledCodex.config.claudeCode.enabled, false);
 });

@@ -507,6 +507,23 @@ export const PROVIDER_POLICIES: Record<string, ProviderPolicy> = {
     })
   },
 
+  openai: {
+    reasoning: effortPolicy(EFFORT_FIVE, 'docs/caching/openai.txt — OpenAI GPT-5.x / Codex / o-series reasoning_effort (mapped to reasoning.effort on ChatGPT Codex Responses wire)', {
+      acceptsXhigh: true
+    }),
+    caching: {
+      mechanism: 'openai-prompt-cache',
+      maxBreakpoints: 0,
+      toolBreakpoint: false,
+      ttl: null,
+      retention: '24h',
+      stickyKey: 'prompt_cache_key',
+      stripsCacheControl: true,
+      includeStreamUsage: true,
+      note: 'docs/caching/openai.txt — automatic prefix cache (>=1024 tok), sticky prompt_cache_key, 24h extended retention on Platform API; cache_control stripped'
+    }
+  },
+
   fastino: {
     reasoning: effortPolicy(EFFORT_FIVE, 'docs/caching/fastino.txt — Nemotron family on api.fastino.ai; reasoning dial unverified on the new host 2026-11-12'),
     caching: anthropicCache('docs/caching/fastino.txt — 4 markers, 1h TTL, content-block arrays; measured on the predecessor wire (api.pioneer.ai, 2026-08-23) and enabled at maximum per operator directive 2026-11-12 — live re-measurement on api.fastino.ai blocked on a valid key (pio_sk_ keys retired)')

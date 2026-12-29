@@ -165,12 +165,13 @@ test('the same inputs always produce the same cooldown (determinism)', () => {
 // The provider table reflects what the operator stated
 // ---------------------------------------------------------------------------
 
-test('GLM (z.ai) is the only subscription, per the operator', () => {
+test('subscription providers match what the operator holds (GLM z.ai + OpenAI ChatGPT/Codex)', () => {
   const subscriptions = Object.entries(PROVIDER_USAGE_POLICIES)
     .filter(([, policy]) => policy.class === 'subscription')
     .map(([name]) => name);
-  assert.deepEqual(subscriptions, ['zai'], 'the operator holds exactly one subscription');
-  assert.equal(usagePolicyFor('zai').windowMinutes, 300, 'five-hour cool time');
+  assert.deepEqual(subscriptions, ['zai', 'openai'], 'operator holds GLM (z.ai) and OpenAI ChatGPT/Codex subscriptions');
+  assert.equal(usagePolicyFor('zai').windowMinutes, 300, 'five-hour cool time for z.ai');
+  assert.equal(usagePolicyFor('openai').windowMinutes, 300, 'five-hour rolling cool time for OpenAI ChatGPT/Codex');
 });
 
 test('Xiaomi is a token allowance, not a rolling window', () => {

@@ -24,6 +24,7 @@ import {
   enableNonBlockingHostOAuthMode,
   warmHostOAuthSessionsAsync,
   isOAuthProvider,
+  isLocalRouterPlaceholderKey,
   listOAuthProviders,
   refreshOAuthToken,
   startCopilotLogin,
@@ -83,6 +84,15 @@ import cursorProvider from './providers/cursor';
 import githubCopilotProvider from './providers/github-copilot';
 import modalProxyProvider from './providers/modal-proxy';
 import ollamaProvider from './providers/ollama';
+import openaiProvider, {
+  getOpenAIResolvedBaseUrl,
+  isOpenAICodexOAuthMode,
+  registerOpenAIStaticKeyResolver
+} from './providers/openai';
+import {
+  chatBodyToCodexResponsesBody,
+  codexResponsesStreamToChatResponse
+} from './providers/openai-codex-wire';
 import { rotateKnownLogs } from './log-rotation';
 import { TrajectoryTracker, TrajectoryChain, TrajectoryExcludedTarget, TrajectoryRecord, TrajectoryReceipt, TrajectoryStage, migrateLegacyTracesIfNeeded, recordModalityTrajectory, resolveTrajectoryClient, storeReceipt } from './trajectories';
 import {
@@ -1422,15 +1432,16 @@ function knownProviderModels(rawProviderName: string): ProviderModel[] {
 
 function providerConfigs() {
   return allProviderSummaries().map((provider) => {
-    const hasKeyStoreKey = Boolean(keyStore[provider.name]);
-    const hasMemoryKey = uiSavedProviderKeys.has(provider.name);
+    const rawKeyStoreKey = keyStore[provider.name];
+    const hasKeyStoreKey = Boolean(rawKeyStoreKey && !isLocalRouterPlaceholderKey(rawKeyStoreKey));
+    const hasMemoryKey = uiSavedProviderKeys.has(provider.name) && hasKeyStoreKey;
     const hasEnvKey = Boolean(providerEnvKeyValue(provider.keyEnvVar));
     const ollamaPlaceholder = provider.name === 'ollama'
       && isOllamaPlaceholderKey(keyStore.ollama || process.env.OLLAMA_API_KEY);
     // OAuth-based providers are "configured" when they have a valid access
-    // token in the OAuth credentials store (GitHub Copilot device flow,
-    // Google Antigravity PKCE). Without this, the UI shows "Not configured"
-    // for providers that are actually authenticated via OAuth.
+    // token in the OAuth credentials store (OpenAI ChatGPT/Codex PKCE/device,
+    // GitHub Copilot device flow, Google Antigravity PKCE, Cursor). Without
+    // this, the UI shows "Not configured" for OAuth-authenticated providers.
     const isOauth = isOAuthProvider(provider.name);
     const oauthAccessToken = isOauth ? getOAuthState(provider.name as OAuthProviderId)?.accessToken : undefined;
     const hasOAuthKey = Boolean(oauthAccessToken);
@@ -1438,6 +1449,8 @@ function providerConfigs() {
     let configuredSource: string;
     if (provider.name === 'ollama' && ollamaPlaceholder) {
       configuredSource = 'default';
+    } else if (provider.name === 'openai' && hasOAuthKey) {
+      configuredSource = 'oauth';
     } else if (hasMemoryKey) {
       configuredSource = 'memory';
     } else if (pqcBundleProviders.has(provider.name)) {
@@ -3252,6 +3265,11 @@ async function fetchLiveProviderModels(providerName: string): Promise<LiveModels
     return { models: await mod.fetchLiveOllamaModels(), source: 'live' };
   }
 
+  const staticProvider = STATIC_SPECIALIZED_PROVIDERS[providerName];
+  if (staticProvider?.getModels) {
+    return { models: await staticProvider.getModels(), source: 'live' };
+  }
+
   try {
     const mod = await import(`./providers/${providerName}`);
     const provider = mod.default || mod;
@@ -4884,9 +4902,34 @@ function ollamaTag(model: ProviderModel) {
   };
 }
 
-function findProviderModel(modelName: string): ProviderModel | undefined {
+function findModelInList(list: ProviderModel[], modelName: string): ProviderModel | undefined {
   const lookup = resolveGatewayPresentedLegacyId(stripOllamaLatestSuffix(modelName.trim()));
-  return activeProviderModelList().find((model) => providerModelAliases(model).has(lookup));
+  if (!lookup) return undefined;
+
+  // 1. Exact presented model ID always wins (e.g. `openai-gpt-5.5`, `kilo-openai-gpt-5.5-paid`).
+  const exactId = list.find((model) => model.id === lookup);
+  if (exactId) return exactId;
+
+  // 2. Explicit `provider/model` matches the named provider before any gateway
+  //    whose bare upstream `model` field happens to contain `openai/...` or
+  //    `deepseek/...` (e.g. `openai/gpt-5.5` must resolve to provider `openai`,
+  //    not to `kilo`'s `openai/gpt-5.5` upstream slug).
+  const slashIdx = lookup.indexOf('/');
+  if (slashIdx > 0) {
+    const providerPrefix = canonicalProviderSlug(lookup.slice(0, slashIdx));
+    const remainder = lookup.slice(slashIdx + 1);
+    const exactProviderModel = list.find((model) => (
+      canonicalProviderSlug(model.provider) === providerPrefix && model.model === remainder
+    ));
+    if (exactProviderModel) return exactProviderModel;
+  }
+
+  // 3. Fallback to full alias set (legacy aliases, bare upstream ids).
+  return list.find((model) => providerModelAliases(model).has(lookup));
+}
+
+function findProviderModel(modelName: string): ProviderModel | undefined {
+  return findModelInList(activeProviderModelList(), modelName);
 }
 
 /**
@@ -4896,8 +4939,7 @@ function findProviderModel(modelName: string): ProviderModel | undefined {
  * at runtime, so authoring must not be gated on the curated serving subset.
  */
 function findCatalogModel(modelName: string): ProviderModel | undefined {
-  const lookup = resolveGatewayPresentedLegacyId(stripOllamaLatestSuffix(modelName.trim()));
-  return allCatalogModels().find((model) => providerModelAliases(model).has(lookup));
+  return findModelInList(allCatalogModels(), modelName);
 }
 
 function normalizeCatalogModelId(raw: string): string {
@@ -4993,9 +5035,11 @@ function topologyCandidateFor(modelId: string): TopologyCandidate | undefined {
   // upstream tier label: OAuth subscriptions and loopback backends are capacity
   // the operator has already paid for, so an `antigravity` model labelled
   // tier:'paid' by Google must not sort behind metered per-token billing.
-  const accessPath: TopologyCandidate['accessPath'] = isOAuthProviderName(model.provider)
-    ? 'oauth'
-    : (isLocalLoopbackProvider(model.provider) ? 'local' : 'key');
+  const accessPath: TopologyCandidate['accessPath'] = model.provider === 'openai'
+    ? (isOpenAICodexOAuthMode() ? 'oauth' : 'key')
+    : isOAuthProviderName(model.provider)
+      ? 'oauth'
+      : (isLocalLoopbackProvider(model.provider) ? 'local' : 'key');
   return {
     id: modelId,
     tier: model.tier,
@@ -5779,7 +5823,7 @@ function loadKeysFromEnvironment(): number {
     // prefixes are accepted (LOCALROUTER_, and the legacy LOCAL_ROUTER_).
     const envValue = process.env[localRouterEnvVarName(summary.keyEnvVar)]
       || process.env[`LOCAL_ROUTER_${summary.keyEnvVar}`];
-    if (envValue) {
+    if (envValue && !isLocalRouterPlaceholderKey(envValue)) {
       keyStore[summary.name] = envValue;
       count++;
     }
@@ -5787,7 +5831,7 @@ function loadKeysFromEnvironment(): number {
 
   // Alias names exported by the operator (LOCALROUTER_ZAI, LOCAL_ROUTER_ZAI_API_KEY, …)
   for (const [name, value] of Object.entries(process.env)) {
-    if (!value) continue;
+    if (!value || isLocalRouterPlaceholderKey(value)) continue;
     if (!/^LOCAL[_-]?ROUTER_/i.test(name)) continue;
     for (const provider of resolveProvidersForKey(name, allSummaries)) {
       if (keyStore[provider.name]) continue;
@@ -5987,6 +6031,9 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
         strippedModalAux === 'MODAL_PROXY_URL' ||
         strippedModalAux === 'MODAL_SESSION_ID';
       if (providers.length > 0) {
+        if (isLocalRouterPlaceholderKey(value)) {
+          continue;
+        }
         dirProviders += 1;
         for (const provider of providers) {
           process.env[localRouterEnvVarName(provider.keyEnvVar)] = value;
@@ -6363,9 +6410,13 @@ function localRouterEnvVarName(keyEnvVar: string): string {
  */
 function providerEnvKeyValue(keyEnvVar: string): string | undefined {
   const prefixed = process.env[localRouterEnvVarName(keyEnvVar)];
-  if (typeof prefixed === 'string' && prefixed.trim()) return prefixed;
+  if (typeof prefixed === 'string' && prefixed.trim() && !isLocalRouterPlaceholderKey(prefixed)) {
+    return prefixed;
+  }
   const bare = process.env[keyEnvVar];
-  if (typeof bare === 'string' && bare.trim()) return bare;
+  if (typeof bare === 'string' && bare.trim() && !isLocalRouterPlaceholderKey(bare)) {
+    return bare;
+  }
   return undefined;
 }
 
@@ -6403,6 +6454,7 @@ function buildDesiredLocalRouterSecrets(): {
   const packedEnvVars = new Set<string>();
   for (const [providerName, keyValue] of Object.entries(keyStore)) {
     if (!keyValue) continue;
+    if (isLocalRouterPlaceholderKey(keyValue)) continue;
     if (providerName === 'ollama' && isOllamaPlaceholderKey(keyValue)) continue;
     const summary = getProviderSummary(providerName);
     if (summary) {
@@ -6796,6 +6848,11 @@ const configApiDeps = {
 
 registerConfigApiRoutes(app, configApiDeps);
 
+registerOpenAIStaticKeyResolver(() => {
+  const stored = keyStore['openai'];
+  return stored && !isLocalRouterPlaceholderKey(stored) ? stored : undefined;
+});
+
 // Statically bundled specialized providers (OAuth / Modal / Ollama).
 // Static imports guarantee esbuild bundles them into the single-file Desktop
 // CJS binary (`local-router-server.cjs`) where dynamic `import(\`./providers/${name}\`)`
@@ -6805,7 +6862,8 @@ const STATIC_SPECIALIZED_PROVIDERS: Record<string, ProxyProvider> = {
   cursor: cursorProvider,
   'github-copilot': githubCopilotProvider,
   'modal-proxy': modalProxyProvider,
-  ollama: ollamaProvider
+  ollama: ollamaProvider,
+  openai: openaiProvider
 };
 
 // Lazy load provider module
@@ -7926,7 +7984,8 @@ function providerHasConfiguredKey(providerName: string) {
   }
   const summary = getProviderSummary(providerName);
   if (!summary) return false;
-  return Boolean(keyStore[summary.name] || providerEnvKeyValue(summary.keyEnvVar));
+  const storedKey = keyStore[summary.name];
+  return Boolean((storedKey && !isLocalRouterPlaceholderKey(storedKey)) || providerEnvKeyValue(summary.keyEnvVar));
 }
 
 function shouldCascadeDirectModelToSystemFallback(modelName: string): boolean {
@@ -9329,6 +9388,13 @@ async function proxyModelAttempt(
   // a caller's. A lenient surface is untouched.
   const fieldGate = dropUnsupportedRequestFields(cachedRequestBody, target.providerName, target.actualModel);
   let finalBody = provider.formatBody ? provider.formatBody(fieldGate.body) : fieldGate.body;
+  // OpenAI ChatGPT / Codex subscription OAuth targets the strict Codex
+  // Responses SSE wire (`https://chatgpt.com/backend-api/codex/responses`),
+  // whereas an OpenAI Platform API key uses standard `/v1/chat/completions`.
+  const openaiCodexOAuth = target.providerName === 'openai' && isOpenAICodexOAuthMode();
+  if (openaiCodexOAuth) {
+    finalBody = chatBodyToCodexResponsesBody(finalBody);
+  }
   // Captured once, attached to BOTH outcomes: the failure path is where an
   // outbound body is most needed (a router-authored 400) and where it was
   // previously unavailable. The trajectory spills it and keeps only a sha:
@@ -9346,7 +9412,11 @@ async function proxyModelAttempt(
 
   const attemptStartedAt = Date.now();
   try {
-    const chatUrl = `${provider.baseUrl}/chat/completions`;
+    const chatUrl = openaiCodexOAuth
+      ? `${getOpenAIResolvedBaseUrl('oauth')}/responses`
+      : target.providerName === 'openai'
+        ? `${getOpenAIResolvedBaseUrl('api-key')}/chat/completions`
+        : `${provider.baseUrl}/chat/completions`;
     const firstByteMs = stream ? STREAM_FIRST_BYTE_TIMEOUT_MS : NON_STREAM_TIMEOUT_MS;
     const executeUpstreamFetch = async (serializedBody: string): Promise<globalThis.Response> => {
       const attemptAbort = new AbortController();
@@ -9403,6 +9473,15 @@ async function proxyModelAttempt(
         };
         return { ok: false, error: normalizeHttpFailure(rawError) };
       }
+    }
+
+    // Translate Codex Responses SSE back into standard OpenAI Chat Completions
+    // (streaming chunks or buffered JSON) before downstream stream/content guards.
+    if (response.ok && openaiCodexOAuth) {
+      response = await codexResponsesStreamToChatResponse(response, {
+        stream: Boolean(stream),
+        model: target.actualModel
+      });
     }
 
     // Pre-commit stream guard: buffer up to first visible output/tool_call (or cap)

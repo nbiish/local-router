@@ -31,7 +31,17 @@ import { Worker } from 'node:worker_threads';
  * redacted from all logs and telemetry.
  */
 
-export type OAuthProviderId = 'antigravity' | 'github-copilot' | 'cursor';
+export type OAuthProviderId = 'antigravity' | 'github-copilot' | 'cursor' | 'openai';
+
+/**
+ * Local Router's own loopback sentinel keys exported by `env.sh` / Codex
+ * config for local clients. Must never be mistaken for a real upstream API key.
+ */
+export function isLocalRouterPlaceholderKey(value: string | undefined | null): boolean {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === 'local-router' || normalized === 'local-router-localhost-no-auth';
+}
 
 export type OAuthProviderState = {
   provider: OAuthProviderId;
@@ -140,6 +150,23 @@ const COPILOT_BASE_URL = 'https://api.githubcopilot.com';
 const COPILOT_DISPLAY_NAME = 'GitHub Copilot';
 const GITHUB_OAUTH_SCOPES = 'read:user';
 
+// Public OAuth client ID registered by OpenAI for Codex CLI / ChatGPT subscription sign-in.
+// Public PKCE client (no client_secret); overridable via OPENAI_CODEX_CLIENT_ID.
+const DEFAULT_OPENAI_CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
+function getOpenAICodexClientId(): string {
+  return (process.env.OPENAI_CODEX_CLIENT_ID || DEFAULT_OPENAI_CODEX_CLIENT_ID).trim();
+}
+const OPENAI_AUTH_URL = 'https://auth.openai.com/oauth/authorize';
+const OPENAI_TOKEN_URL = 'https://auth.openai.com/oauth/token';
+const OPENAI_DEVICE_USERCODE_URL = 'https://auth.openai.com/api/accounts/deviceauth/usercode';
+const OPENAI_DEVICE_TOKEN_URL = 'https://auth.openai.com/api/accounts/deviceauth/token';
+const OPENAI_DEVICE_VERIFICATION_URI = 'https://auth.openai.com/codex/device';
+const OPENAI_DEVICE_REDIRECT_URI = 'https://auth.openai.com/deviceauth/callback';
+const OPENAI_CODEX_SCOPES = 'openid profile email offline_access';
+const OPENAI_CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex';
+const OPENAI_DISPLAY_NAME = 'OpenAI (ChatGPT / Codex)';
+const OPENAI_CODEX_DEFAULT_CLIENT_VERSION = '0.180.0';
+
 type OAuthStore = Partial<Record<OAuthProviderId, OAuthProviderState>>;
 
 const PROVIDER_CONFIG: Record<OAuthProviderId, {
@@ -173,6 +200,16 @@ const PROVIDER_CONFIG: Record<OAuthProviderId, {
     headers: () => ({
       'User-Agent': 'Cursor/0.46.0',
       'X-Cursor-Client-Version': '0.46.0'
+    })
+  },
+  openai: {
+    authType: 'oauth-pkce',
+    displayName: OPENAI_DISPLAY_NAME,
+    baseUrl: OPENAI_CODEX_BASE_URL,
+    headers: () => ({
+      originator: 'codex_cli_rs',
+      'OpenAI-Beta': 'responses=experimental',
+      'User-Agent': `codex_cli_rs/${resolveOpenAICodexClientVersion()}`
     })
   }
 };
@@ -1049,7 +1086,9 @@ export function clearLogoutMarker(provider: OAuthProviderId): void {
 
 /** Env-var-provided sessions are explicit operator wiring — never suppressed. */
 function isEnvOriginSession(state: OAuthProviderState): boolean {
-  return state.accountId === 'cursor-env' || state.accountId === 'copilot-env';
+  return state.accountId === 'cursor-env'
+    || state.accountId === 'copilot-env'
+    || state.accountId === 'openai-codex-env';
 }
 
 /**
@@ -1073,6 +1112,7 @@ function rememberLogout(provider: OAuthProviderId): void {
   if (!state && provider === 'antigravity') state = detectLocalAntigravitySession() || undefined;
   if (!state && provider === 'cursor') state = detectLocalCursorSession() || undefined;
   if (!state && provider === 'github-copilot') state = detectLocalCopilotSession() || undefined;
+  if (!state && provider === 'openai') state = detectLocalOpenAICodexSession() || undefined;
   const markers = loadLogoutMarkers();
   if (state && state.accessToken) {
     markers[provider] = {
@@ -1096,24 +1136,25 @@ export function getSuppressedHostSession(provider: OAuthProviderId): OAuthProvid
   if (provider === 'antigravity') detected = detectLocalAntigravitySession();
   else if (provider === 'cursor') detected = detectLocalCursorSession();
   else if (provider === 'github-copilot') detected = detectLocalCopilotSession();
+  else if (provider === 'openai') detected = detectLocalOpenAICodexSession();
   if (detected && isSessionSuppressed(provider, detected)) return detected;
   return null;
 }
 
 function sanitizeProviderId(input: string): OAuthProviderId {
   const trimmed = String(input || '').trim().toLowerCase();
-  if (trimmed === 'antigravity' || trimmed === 'github-copilot' || trimmed === 'cursor') {
+  if (trimmed === 'antigravity' || trimmed === 'github-copilot' || trimmed === 'cursor' || trimmed === 'openai') {
     return trimmed;
   }
   throw new Error(`Unknown OAuth provider: ${input}`);
 }
 
 export function isOAuthProvider(name: string): boolean {
-  return name === 'antigravity' || name === 'github-copilot' || name === 'cursor';
+  return name === 'antigravity' || name === 'github-copilot' || name === 'cursor' || name === 'openai';
 }
 
 export function listOAuthProviders(): OAuthProviderId[] {
-  return ['antigravity', 'github-copilot', 'cursor'];
+  return ['openai', 'antigravity', 'github-copilot', 'cursor'];
 }
 
 export function getOAuthProviderConfig(provider: OAuthProviderId) {
@@ -1149,6 +1190,11 @@ export function getOAuthState(provider: OAuthProviderId): OAuthProviderState | u
     const detected = nonBlockingHostOAuthMode
       ? readCachedHostOAuthSession("cursor")
       : detectLocalCursorSession();
+    if (detected && !isSessionSuppressed(provider, detected)) return detected;
+  }
+  if (provider === "openai") {
+    // Plain JSON file read (`~/.codex/auth.json`) — no SQLite/TCC blocking risk.
+    const detected = detectLocalOpenAICodexSession();
     if (detected && !isSessionSuppressed(provider, detected)) return detected;
   }
   return undefined;
@@ -1229,10 +1275,14 @@ export async function refreshOAuthToken(provider: OAuthProviderId): Promise<OAut
         throw new Error(`OAuth provider "${provider}" is not configured.`);
       }
       let next: OAuthProviderState;
-      if (state.authType === 'oauth-pkce') {
+      if (provider === 'antigravity') {
         next = await refreshAntigravityToken(state);
-      } else {
+      } else if (provider === 'openai') {
+        next = await refreshOpenAIToken(state);
+      } else if (provider === 'github-copilot') {
         next = await refreshCopilotToken(state);
+      } else {
+        throw new Error(`Token refresh is not supported for OAuth provider "${provider}".`);
       }
       next.lastRefreshedAt = Date.now();
       persistState(next);
@@ -1831,6 +1881,14 @@ export async function fetchOAuthProviderModels(provider: OAuthProviderId): Promi
       return registryFallback;
     }
 
+    if (provider === 'openai') {
+      const openaiModels = await fetchOpenAICodexLiveModels(accessToken, state.accountId);
+      if (openaiModels.length > 0) {
+        return openaiModels;
+      }
+      return registryFallback;
+    }
+
     const headers: Record<string, string> = {
       Authorization: `Bearer ${accessToken}`,
       Accept: 'application/json'
@@ -1940,5 +1998,667 @@ export async function getOAuthUpstreamHeaders(
       headers['Copilot-Vision-Request'] = 'true';
     }
   }
+  if (provider === 'openai') {
+    headers['Accept'] = 'text/event-stream';
+    if (state.accountId && state.accountId !== 'openai-codex-env') {
+      headers['ChatGPT-Account-Id'] = state.accountId;
+    }
+  }
   return headers;
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI (ChatGPT / Codex subscription) OAuth 2.0 PKCE + Device Flow
+// ---------------------------------------------------------------------------
+
+function escapeHtmlSimple(value: string): string {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function decodeJwtPayload(token: string): Record<string, any> | null {
+  try {
+    if (typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    const decoded = Buffer.from(parts[1], 'base64url').toString('utf8');
+    const parsed = JSON.parse(decoded);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function extractOpenAIAccountFromTokens(params: {
+  accessToken: string;
+  idToken?: string;
+  fallbackAccountId?: string;
+}): { accountId?: string; accountLabel: string; expiresAt: number } {
+  const accessPayload = decodeJwtPayload(params.accessToken);
+  const idPayload = params.idToken ? decodeJwtPayload(params.idToken) : null;
+  const authClaim = (accessPayload?.['https://api.openai.com/auth']
+    || idPayload?.['https://api.openai.com/auth']
+    || {}) as Record<string, any>;
+  const profileClaim = (accessPayload?.['https://api.openai.com/profile']
+    || idPayload?.['https://api.openai.com/profile']
+    || {}) as Record<string, any>;
+
+  const accountId = String(
+    authClaim.chatgpt_account_id
+      || params.fallbackAccountId
+      || authClaim.chatgpt_user_id
+      || idPayload?.sub
+      || accessPayload?.sub
+      || ''
+  ).trim() || undefined;
+
+  const email = String(
+    idPayload?.email
+      || profileClaim?.email
+      || accessPayload?.email
+      || ''
+  ).trim();
+  const planType = String(authClaim.chatgpt_plan_type || '').trim();
+  let accountLabel = 'ChatGPT Subscription';
+  if (email && planType) accountLabel = `${email} (${planType})`;
+  else if (email) accountLabel = email;
+  else if (planType) accountLabel = `ChatGPT (${planType})`;
+
+  let expiresAt = Date.now() + 3600_000;
+  const expSec = Number(accessPayload?.exp);
+  if (Number.isFinite(expSec) && expSec > 0) {
+    expiresAt = expSec * 1000;
+  }
+
+  return { accountId, accountLabel, expiresAt };
+}
+
+function resolveOpenAICodexClientVersion(): string {
+  const envVer = (process.env.OPENAI_CODEX_CLIENT_VERSION || '').trim();
+  if (envVer) return envVer;
+  try {
+    const explicitHome = (process.env.CODEX_HOME || '').trim();
+    const codexHome = explicitHome ? path.resolve(explicitHome) : path.join(os.homedir(), '.codex');
+    const cachePath = path.join(codexHome, 'models_cache.json');
+    if (fs.existsSync(cachePath)) {
+      const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+      if (typeof parsed?.client_version === 'string' && parsed.client_version.trim()) {
+        return parsed.client_version.trim();
+      }
+    }
+  } catch {
+    // Non-fatal — fall back to known Codex CLI version floor.
+  }
+  return OPENAI_CODEX_DEFAULT_CLIENT_VERSION;
+}
+
+/**
+ * Cross-platform candidate paths for `~/.codex/auth.json` (Codex CLI / Codex Desktop).
+ * Respects `CODEX_HOME` and adds WSL `/mnt/<drive>/Users/<user>/.codex/auth.json` interop.
+ */
+export function getOpenAICodexAuthCandidatePaths(): string[] {
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const push = (p: string) => {
+    const resolved = path.resolve(p);
+    if (!seen.has(resolved)) {
+      seen.add(resolved);
+      candidates.push(resolved);
+    }
+  };
+
+  const explicitHome = (process.env.CODEX_HOME || '').trim();
+  if (explicitHome) {
+    push(path.join(explicitHome, 'auth.json'));
+  }
+  push(path.join(os.homedir(), '.codex', 'auth.json'));
+
+  if (process.platform === 'linux') {
+    try {
+      if (fs.existsSync('/proc/version') && fs.readFileSync('/proc/version', 'utf8').toLowerCase().includes('microsoft')) {
+        for (const driveRoot of fs.readdirSync('/mnt')) {
+          const usersRoot = path.join('/mnt', driveRoot, 'Users');
+          if (!fs.existsSync(usersRoot)) continue;
+          for (const user of fs.readdirSync(usersRoot)) {
+            if (user === 'Public' || user === 'Default' || user.startsWith('.')) continue;
+            push(path.join(usersRoot, user, '.codex', 'auth.json'));
+          }
+        }
+      }
+    } catch {
+      /* WSL interop probe unavailable */
+    }
+  }
+
+  return candidates;
+}
+
+/**
+ * Detect an active ChatGPT / Codex OAuth session from `OPENAI_CODEX_ACCESS_TOKEN`
+ * or `~/.codex/auth.json`. Ignores API-key-mode placeholder entries (`local-router`).
+ */
+export function detectLocalOpenAICodexSession(options?: { candidatePaths?: string[] }): OAuthProviderState | null {
+  const envToken = (process.env.OPENAI_CODEX_ACCESS_TOKEN || '').trim();
+  if (envToken && !isLocalRouterPlaceholderKey(envToken)) {
+    const extracted = extractOpenAIAccountFromTokens({ accessToken: envToken });
+    return {
+      provider: 'openai',
+      authType: 'oauth-pkce',
+      accessToken: envToken,
+      refreshToken: (process.env.OPENAI_CODEX_REFRESH_TOKEN || '').trim(),
+      expiresAt: extracted.expiresAt,
+      accountId: 'openai-codex-env',
+      accountLabel: `${extracted.accountLabel} (Environment Variable)`,
+      lastRefreshedAt: Date.now()
+    };
+  }
+
+  if (process.env.LOCAL_ROUTER_SKIP_HOST_OAUTH_PROBE === 'true') {
+    return null;
+  }
+
+  const paths = options?.candidatePaths ?? getOpenAICodexAuthCandidatePaths();
+  for (const authPath of paths) {
+    try {
+      if (!authPath || !fs.existsSync(authPath)) continue;
+      const raw = fs.readFileSync(authPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') continue;
+      const tokens = parsed.tokens && typeof parsed.tokens === 'object' ? parsed.tokens : null;
+      const accessToken = typeof tokens?.access_token === 'string' ? tokens.access_token.trim() : '';
+      if (!accessToken || isLocalRouterPlaceholderKey(accessToken)) continue;
+      const refreshToken = typeof tokens?.refresh_token === 'string' ? tokens.refresh_token.trim() : '';
+      const idToken = typeof tokens?.id_token === 'string' ? tokens.id_token.trim() : undefined;
+      const fallbackAccountId = typeof tokens?.account_id === 'string' ? tokens.account_id.trim() : undefined;
+
+      const extracted = extractOpenAIAccountFromTokens({
+        accessToken,
+        idToken,
+        fallbackAccountId
+      });
+      const state: OAuthProviderState = {
+        provider: 'openai',
+        authType: 'oauth-pkce',
+        accessToken,
+        refreshToken,
+        expiresAt: extracted.expiresAt,
+        accountId: extracted.accountId,
+        accountLabel: `${extracted.accountLabel} (Codex CLI)`,
+        lastRefreshedAt: Date.now()
+      };
+
+      try {
+        const store = loadStore();
+        const existing = store.openai;
+        if (!isSessionSuppressed('openai', state) && (!existing || !existing.accessToken || existing.expiresAt < state.expiresAt)) {
+          store.openai = state;
+          saveStore(store);
+        }
+      } catch {
+        /* ignore store write failure */
+      }
+
+      return state;
+    } catch {
+      /* ignore unreadable or malformed auth.json */
+    }
+  }
+
+  return null;
+}
+
+export type OpenAILoginInit = {
+  authUrl: string;
+  redirectUri: string;
+  state: string;
+  verifier: string;
+};
+
+type OpenAIPendingLogin = {
+  init: OpenAILoginInit;
+  resolve: (value: { code: string }) => void;
+  reject: (error: Error) => void;
+  promise: Promise<{ code: string }>;
+};
+
+const OPENAI_PENDING = new Map<string, OpenAIPendingLogin>();
+let openaiCallbackServerV4: http.Server | null = null;
+let openaiCallbackServerV6: http.Server | null = null;
+
+function openAICallbackPort(): number {
+  const raw = Number.parseInt(process.env.OPENAI_OAUTH_CALLBACK_PORT || '1455', 10);
+  return Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : 1455;
+}
+
+function handleOpenAICallbackRequest(req: http.IncomingMessage, res: http.ServerResponse): void {
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
+    if (url.pathname !== '/auth/callback') {
+      res.statusCode = 404;
+      res.end('not found');
+      return;
+    }
+    const error = url.searchParams.get('error');
+    const errorDescription = url.searchParams.get('error_description');
+    if (error) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      const safeErr = escapeHtmlSimple(errorDescription || error);
+      res.end(`<h1>OpenAI OAuth error</h1><p>${safeErr}</p><p>You may close this window.</p>`);
+      const state = url.searchParams.get('state');
+      if (state) {
+        const pending = OPENAI_PENDING.get(state);
+        if (pending) {
+          pending.reject(new Error(`OpenAI OAuth error: ${error}`));
+          OPENAI_PENDING.delete(state);
+        }
+      }
+      return;
+    }
+    const state = url.searchParams.get('state');
+    const code = url.searchParams.get('code');
+    if (!state || !code) {
+      res.statusCode = 400;
+      res.end('missing state or code');
+      return;
+    }
+    const pending = OPENAI_PENDING.get(state);
+    if (!pending) {
+      res.statusCode = 400;
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end('<h1>Invalid or expired login state</h1><p>Start OpenAI login again from Local Router /config/providers.</p>');
+      return;
+    }
+    const init = pending.init;
+    Promise.resolve()
+      .then(() => completeOpenAILogin(init, code))
+      .then((completed) => {
+        console.log(`[oauth] openai login complete for ${completed.accountLabel || completed.accountId || 'user'}`);
+      })
+      .catch((err) => {
+        console.error('[oauth] openai auto-complete failed:', err?.message || err);
+      });
+
+    const mainPort = Number.parseInt(process.env.PORT || '11434', 10);
+    res.statusCode = 302;
+    res.setHeader('Location', `http://127.0.0.1:${mainPort}/config/providers`);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end('<h1>OpenAI login complete</h1><p>Redirecting to Local Router configuration...</p>');
+  } catch (err) {
+    console.error('[oauth] openai callback error:', err);
+    res.statusCode = 500;
+    res.end('internal error');
+  }
+}
+
+function ensureOpenAICallbackServer(): void {
+  const port = openAICallbackPort();
+  if (!openaiCallbackServerV4) {
+    openaiCallbackServerV4 = http.createServer(handleOpenAICallbackRequest);
+    openaiCallbackServerV4.on('error', () => {
+      openaiCallbackServerV4 = null;
+    });
+    openaiCallbackServerV4.listen(port, '127.0.0.1', () => {
+      /* loopback IPv4 callback ready */
+    });
+    openaiCallbackServerV4.unref?.();
+  }
+  if (!openaiCallbackServerV6) {
+    openaiCallbackServerV6 = http.createServer(handleOpenAICallbackRequest);
+    openaiCallbackServerV6.on('error', () => {
+      openaiCallbackServerV6 = null;
+    });
+    openaiCallbackServerV6.listen(port, '::1', () => {
+      /* loopback IPv6 callback ready for localhost resolution on macOS */
+    });
+    openaiCallbackServerV6.unref?.();
+  }
+}
+
+export function closeOpenAICallbackServer(): void {
+  try { openaiCallbackServerV4?.close(); } catch { /* ignore */ }
+  try { openaiCallbackServerV6?.close(); } catch { /* ignore */ }
+  openaiCallbackServerV4 = null;
+  openaiCallbackServerV6 = null;
+}
+
+export function buildOpenAIAuthUrl(redirectUri: string, state: string, challenge: string): string {
+  const url = new URL(OPENAI_AUTH_URL);
+  url.searchParams.set('response_type', 'code');
+  url.searchParams.set('client_id', getOpenAICodexClientId());
+  url.searchParams.set('redirect_uri', redirectUri);
+  url.searchParams.set('scope', OPENAI_CODEX_SCOPES);
+  url.searchParams.set('code_challenge', challenge);
+  url.searchParams.set('code_challenge_method', 'S256');
+  url.searchParams.set('state', state);
+  url.searchParams.set('id_token_add_organizations', 'true');
+  url.searchParams.set('codex_cli_simplified_flow', 'true');
+  url.searchParams.set('originator', 'codex_cli_rs');
+  return url.toString();
+}
+
+async function exchangeOpenAICode(params: {
+  code: string;
+  verifier: string;
+  redirectUri: string;
+}): Promise<{ access: string; refresh: string; expiresIn: number; idToken?: string }> {
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: getOpenAICodexClientId(),
+    code: params.code,
+    code_verifier: params.verifier,
+    redirect_uri: params.redirectUri
+  });
+  const res = await fetch(OPENAI_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body,
+    signal: AbortSignal.timeout(15_000)
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`OpenAI token exchange failed (${res.status}): ${text.slice(0, 200)}`);
+  }
+  const data = await res.json() as any;
+  if (!data?.access_token) {
+    throw new Error('OpenAI token exchange returned no access_token');
+  }
+  return {
+    access: String(data.access_token),
+    refresh: String(data.refresh_token || ''),
+    expiresIn: Number(data.expires_in) || 3600,
+    idToken: typeof data.id_token === 'string' ? data.id_token : undefined
+  };
+}
+
+async function refreshOpenAIToken(state: OAuthProviderState): Promise<OAuthProviderState> {
+  if (!state.refreshToken) {
+    throw new Error('OpenAI refresh token missing — sign in again via /config/providers.');
+  }
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    client_id: getOpenAICodexClientId(),
+    refresh_token: state.refreshToken
+  });
+  const res = await fetch(OPENAI_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body,
+    signal: AbortSignal.timeout(15_000)
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`OpenAI token refresh failed (${res.status}): ${text.slice(0, 200)}`);
+  }
+  const data = await res.json() as any;
+  if (!data?.access_token) {
+    throw new Error('OpenAI token refresh returned no access_token');
+  }
+  const extracted = extractOpenAIAccountFromTokens({
+    accessToken: String(data.access_token),
+    idToken: typeof data.id_token === 'string' ? data.id_token : undefined,
+    fallbackAccountId: state.accountId
+  });
+  return {
+    ...state,
+    accessToken: String(data.access_token),
+    refreshToken: String(data.refresh_token || state.refreshToken),
+    expiresAt: Number(data.expires_in) > 0
+      ? Date.now() + Number(data.expires_in) * 1000
+      : extracted.expiresAt,
+    accountId: extracted.accountId || state.accountId,
+    accountLabel: extracted.accountLabel || state.accountLabel
+  };
+}
+
+export function initOpenAILogin(): OpenAILoginInit {
+  ensureOpenAICallbackServer();
+  const { verifier, challenge } = generatePkcePair();
+  const state = base64url(randomBytes(16));
+  const redirectUri = `http://localhost:${openAICallbackPort()}/auth/callback`;
+  const authUrl = buildOpenAIAuthUrl(redirectUri, state, challenge);
+  const init: OpenAILoginInit = { authUrl, redirectUri, state, verifier };
+  const entry: OpenAIPendingLogin = {
+    init,
+    resolve: () => {},
+    reject: () => {},
+    promise: Promise.resolve({ code: '' })
+  };
+  entry.promise = new Promise<{ code: string }>((resolve, reject) => {
+    entry.resolve = resolve;
+    entry.reject = reject;
+  });
+  entry.promise.catch(() => {});
+  OPENAI_PENDING.set(state, entry);
+  const expireTimer = setTimeout(() => {
+    const pending = OPENAI_PENDING.get(state);
+    if (pending) {
+      pending.reject(new Error('OpenAI OAuth callback timed out'));
+      OPENAI_PENDING.delete(state);
+    }
+  }, 5 * 60_000);
+  expireTimer.unref?.();
+  return init;
+}
+
+export async function completeOpenAILogin(init: OpenAILoginInit, codeOverride?: string): Promise<OAuthProviderState> {
+  let code = codeOverride || '';
+  if (!code) {
+    const pending = OPENAI_PENDING.get(init.state);
+    if (!pending) {
+      throw new Error('OpenAI login session expired or unknown state token.');
+    }
+    const cb = await pending.promise;
+    code = cb.code;
+  }
+  const tokens = await exchangeOpenAICode({
+    code,
+    verifier: init.verifier,
+    redirectUri: init.redirectUri
+  });
+  const extracted = extractOpenAIAccountFromTokens({
+    accessToken: tokens.access,
+    idToken: tokens.idToken
+  });
+  const nextState: OAuthProviderState = {
+    provider: 'openai',
+    authType: 'oauth-pkce',
+    accessToken: tokens.access,
+    refreshToken: tokens.refresh,
+    expiresAt: tokens.expiresIn > 0 ? Date.now() + tokens.expiresIn * 1000 : extracted.expiresAt,
+    accountId: extracted.accountId,
+    accountLabel: extracted.accountLabel,
+    lastRefreshedAt: Date.now()
+  };
+  persistState(nextState);
+  OPENAI_PENDING.delete(init.state);
+  return nextState;
+}
+
+export async function completeOpenAILoginFromRedirectUrl(redirectUrl: string): Promise<OAuthProviderState> {
+  const parsed = new URL(redirectUrl);
+  const code = parsed.searchParams.get('code');
+  const state = parsed.searchParams.get('state');
+  if (!code || !state) {
+    throw new Error('redirectUrl must include both `code` and `state` query parameters.');
+  }
+  const pending = OPENAI_PENDING.get(state);
+  if (!pending) {
+    throw new Error('OpenAI login session expired or unknown state token. Restart login from /config/providers.');
+  }
+  return completeOpenAILogin(pending.init, code);
+}
+
+export type OpenAIDeviceLoginInit = {
+  userCode: string;
+  verificationUri: string;
+  expiresAt: number;
+  interval: number;
+};
+
+export async function startOpenAIDeviceLogin(): Promise<OpenAIDeviceLoginInit> {
+  const res = await fetch(OPENAI_DEVICE_USERCODE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ client_id: getOpenAICodexClientId() }),
+    signal: AbortSignal.timeout(15_000)
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`OpenAI device code request failed (${res.status}): ${text.slice(0, 200)}`);
+  }
+  const data = await res.json() as any;
+  const deviceAuthId = String(data?.device_auth_id || '').trim();
+  const userCode = String(data?.user_code || data?.usercode || '').trim();
+  const interval = Math.max(3, Number(data?.interval) || 5);
+  if (!deviceAuthId || !userCode) {
+    throw new Error('OpenAI device code response missing device_auth_id or user_code');
+  }
+  const init: OpenAIDeviceLoginInit = {
+    userCode,
+    verificationUri: OPENAI_DEVICE_VERIFICATION_URI,
+    expiresAt: Date.now() + 15 * 60_000,
+    interval
+  };
+  DEVICE_FLOW_PENDING.openai = init;
+  void pollAndStoreOpenAIDeviceLogin(deviceAuthId, userCode, init).catch((err) => {
+    console.error('[oauth] openai device flow failed:', err?.message || err);
+    delete DEVICE_FLOW_PENDING.openai;
+  });
+  return init;
+}
+
+async function pollAndStoreOpenAIDeviceLogin(
+  deviceAuthId: string,
+  userCode: string,
+  init: OpenAIDeviceLoginInit
+): Promise<void> {
+  const intervalMs = Math.max(3000, init.interval * 1000);
+  // eslint-disable-next-line no-constant-condition
+  while (true) {
+    if (!DEVICE_FLOW_PENDING.openai || Date.now() > init.expiresAt) {
+      delete DEVICE_FLOW_PENDING.openai;
+      return;
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+    const res = await fetch(OPENAI_DEVICE_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ device_auth_id: deviceAuthId, user_code: userCode }),
+      signal: AbortSignal.timeout(15_000)
+    });
+    if (res.status === 403 || res.status === 404) {
+      continue;
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`OpenAI device poll failed (${res.status}): ${text.slice(0, 200)}`);
+    }
+    const data = await res.json() as any;
+    const authCode = String(data?.authorization_code || '').trim();
+    const codeVerifier = String(data?.code_verifier || '').trim();
+    if (!authCode || !codeVerifier) {
+      throw new Error('OpenAI device poll response missing authorization_code or code_verifier');
+    }
+    const tokens = await exchangeOpenAICode({
+      code: authCode,
+      verifier: codeVerifier,
+      redirectUri: OPENAI_DEVICE_REDIRECT_URI
+    });
+    const extracted = extractOpenAIAccountFromTokens({
+      accessToken: tokens.access,
+      idToken: tokens.idToken
+    });
+    const nextState: OAuthProviderState = {
+      provider: 'openai',
+      authType: 'oauth-device',
+      accessToken: tokens.access,
+      refreshToken: tokens.refresh,
+      expiresAt: tokens.expiresIn > 0 ? Date.now() + tokens.expiresIn * 1000 : extracted.expiresAt,
+      accountId: extracted.accountId,
+      accountLabel: extracted.accountLabel,
+      lastRefreshedAt: Date.now()
+    };
+    persistState(nextState);
+    delete DEVICE_FLOW_PENDING.openai;
+    return;
+  }
+}
+
+export async function fetchOpenAICodexLiveModels(
+  accessToken: string,
+  accountId?: string
+): Promise<Array<{
+  id: string;
+  object: string;
+  owned_by: string;
+  contextLength?: number;
+  outputTokens?: number;
+  supportsImages?: boolean;
+  supportsReasoning?: boolean;
+}>> {
+  const clientVersion = resolveOpenAICodexClientVersion();
+  const baseOverride = (process.env.LOCAL_ROUTER_PROVIDER_OPENAI_BASE_URL || '').trim();
+  const base = (baseOverride || OPENAI_CODEX_BASE_URL).replace(/\/+$/, '');
+  const url = `${base}/models?client_version=${encodeURIComponent(clientVersion)}`;
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    originator: 'codex_cli_rs',
+    'User-Agent': `codex_cli_rs/${clientVersion}`
+  };
+  if (accountId && accountId !== 'openai-codex-env') {
+    headers['ChatGPT-Account-Id'] = accountId;
+  }
+
+  const mapCodexModelList = (rawList: any[]) => rawList
+    .filter((m: any) => m && typeof (m.slug || m.id) === 'string' && String(m.visibility || '').toLowerCase() !== 'hide')
+    .map((m: any) => {
+      const id = String(m.slug || m.id).trim();
+      const ctx = Number(m.context_window ?? m.context_length);
+      const out = Number(m.max_output_tokens ?? m.max_completion_tokens);
+      const modalities = Array.isArray(m.input_modalities) ? m.input_modalities : [];
+      return {
+        id,
+        object: 'model',
+        owned_by: 'openai',
+        ...(Number.isFinite(ctx) && ctx > 0 ? { contextLength: ctx } : {}),
+        ...(Number.isFinite(out) && out > 0 ? { outputTokens: out } : {}),
+        ...(modalities.length > 0 ? { supportsImages: modalities.includes('image') } : {}),
+        ...(typeof m.default_reasoning_level === 'string' ? { supportsReasoning: m.default_reasoning_level !== 'none' } : {})
+      };
+    })
+    .filter((m: { id: string }) => m.id.length > 0);
+
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8_000) });
+    if (res.ok) {
+      const data = await res.json().catch(() => ({})) as any;
+      const list = Array.isArray(data?.models) ? data.models : Array.isArray(data?.data) ? data.data : [];
+      const mapped = mapCodexModelList(list);
+      if (mapped.length > 0) return mapped;
+    }
+  } catch {
+    // Fall back to local Codex models_cache.json if present.
+  }
+
+  try {
+    const explicitHome = (process.env.CODEX_HOME || '').trim();
+    const codexHome = explicitHome ? path.resolve(explicitHome) : path.join(os.homedir(), '.codex');
+    const cachePath = path.join(codexHome, 'models_cache.json');
+    if (fs.existsSync(cachePath)) {
+      const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+      const list = Array.isArray(parsed?.models) ? parsed.models : [];
+      const mapped = mapCodexModelList(list);
+      if (mapped.length > 0) return mapped;
+    }
+  } catch {
+    // Fall back to curated registry models.
+  }
+
+  return [];
 }
