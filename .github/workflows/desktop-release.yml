@@ -80,7 +80,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Local Router Desktop v__VERSION__"
-          releaseBody: "Unified physical machine identity across Windows, WSL, and terminal environments: Desktop App, PowerShell, CMD, Git Bash, and WSL on the same physical PC now compute the same hardware machine hash and share one Windows host PQC identity & ML-DSA-65 lease (never burning two machine quota slots on Free or Pro tiers). Also defaults Desktop App pairing to `desktop`, surfaces detected host platform & runtime environment in `localrouter account status` and `/config/account`, and pairs with control-plane physical-machine consolidation preserving friendly machine labels, tunnels, and Primary status."
+          releaseBody: "Unified multi-subscription routing & Providers UX release: (1) adds built-in OpenAI provider supporting ChatGPT / Codex OAuth (PKCE, device code, and ~/.codex/auth.json adoption) plus optional static OPENAI_API_KEY and leak-free CLI shimming toggles for Codex, Claude, Hermes, and pi; (2) adds hardened first-party CLI subscription bridges for GitHub Copilot Auto (defaulting to balanced mode `--auto-tier balance`, retiring `auto:efficiency`) and Google Antigravity (`agy` CLI with live streaming, caller-allowlisted tool calls, and 5-hour/weekly quota-group failover inside `local-router/fallback-models`), plus Windows `.mjs`/`.cmd` spawn guards and `/api/subscription-usage`; (3) organizes the Providers section alphabetically (A-Z) and guarantees Antigravity, Cursor, GitHub Copilot, and OpenAI always appear with OAuth/CLI status pills, subscription tier notes, and live endpoint model review."
           releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
