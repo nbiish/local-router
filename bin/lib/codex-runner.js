@@ -2,9 +2,16 @@
 /**
  * codex-runner.js — transparent `codex` shim for Local Router.
  *
- * When Codex interception is enabled on the Agents page, run the real Codex
+ * When Codex interception is enabled on the Agents page (and not bypassed via
+ * LOCAL_ROUTER_NO_SHIM=1 or LOCAL_ROUTER_BYPASS_CODEX=1), run the real Codex
  * CLI through the managed `local-router` profile so it talks to the loopback
- * Responses shim. When interception is off, this is a pure passthrough.
+ * Responses shim.
+ *
+ * When interception is OFF (e.g. operator uses a ChatGPT / Codex subscription
+ * or direct OpenAI key), actively scrub any stale inherited Local Router
+ * loopback URL / placeholder key (`OPENAI_BASE_URL`, `OPENAI_API_BASE`,
+ * `OPENAI_API_KEY="local-router"`) before launching the real binary — never
+ * touching an operator's real `OPENAI_API_KEY` or custom non-loopback endpoint.
  */
 const fs = require('fs');
 const path = require('path');
@@ -12,9 +19,31 @@ const os = require('os');
 const { execFileSync } = require('child_process');
 const { spawnCli } = require('./cli-spawn');
 
-function loadAgentProxyConfig() {
+function isLoopbackRouterUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return false;
   try {
-    const configPath = path.join(os.homedir(), '.config', 'local-router', 'agent-proxy-config.json');
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]') {
+      return false;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return cleanPath === '' || cleanPath === '/v1';
+  } catch {
+    return false;
+  }
+}
+
+function isPlaceholderKey(value) {
+  if (typeof value !== 'string') return false;
+  const lower = value.trim().toLowerCase();
+  return lower === 'local-router' || lower === 'local-router-localhost-no-auth';
+}
+
+function loadAgentProxyConfig(homeOverride) {
+  try {
+    const configPath = path.join(homeOverride || os.homedir(), '.config', 'local-router', 'agent-proxy-config.json');
     if (fs.existsSync(configPath)) {
       return JSON.parse(fs.readFileSync(configPath, 'utf8'));
     }
@@ -101,36 +130,72 @@ function withManagedProvider(args, opts) {
   return [...injected, ...args];
 }
 
-const config = loadAgentProxyConfig();
-const interceptionEnabled = Boolean(config && config.codex && config.codex.enabled);
-const args = interceptionEnabled
-  ? withManagedProvider(process.argv.slice(2), {
-      model: String(config.codex.model || '').trim(),
-      baseUrl: `http://127.0.0.1:${process.env.PORT || '11434'}/v1`
-    })
-  : process.argv.slice(2);
+/**
+ * Compute child argv + environment for invoking the real `codex` binary.
+ * Exported for unit testing.
+ */
+function prepareCodexExecution(rawArgs, config, baseEnv) {
+  const env = { ...baseEnv };
+  const bypassed = env.LOCAL_ROUTER_NO_SHIM === '1' || env.LOCAL_ROUTER_BYPASS_CODEX === '1';
+  const interceptionEnabled = !bypassed && Boolean(config && config.codex && config.codex.enabled);
 
-if (interceptionEnabled && !process.env.OPENAI_API_KEY) {
-  // The managed provider uses env_key = "OPENAI_API_KEY"; Local Router accepts
-  // any non-empty value and never forwards it upstream.
-  process.env.OPENAI_API_KEY = 'local-router';
+  if (interceptionEnabled) {
+    const port = env.PORT || '11434';
+    const baseUrl = (env.LOCAL_ROUTER_BASE_URL || `http://127.0.0.1:${port}`).replace(/\/+$/, '');
+    const v1Url = baseUrl.endsWith('/v1') ? baseUrl : `${baseUrl}/v1`;
+    if (!env.OPENAI_API_KEY) {
+      env.OPENAI_API_KEY = 'local-router';
+    }
+    return {
+      interceptionEnabled: true,
+      args: withManagedProvider(rawArgs, {
+        model: String(config.codex.model || '').trim(),
+        baseUrl: v1Url
+      }),
+      env
+    };
+  }
+
+  // Passthrough mode: scrub only Local Router's own loopback / placeholder
+  // exports so already-open shells immediately talk to native OpenAI/ChatGPT.
+  if (isLoopbackRouterUrl(env.OPENAI_BASE_URL)) delete env.OPENAI_BASE_URL;
+  if (isLoopbackRouterUrl(env.OPENAI_API_BASE)) delete env.OPENAI_API_BASE;
+  if (isPlaceholderKey(env.OPENAI_API_KEY)) delete env.OPENAI_API_KEY;
+
+  return {
+    interceptionEnabled: false,
+    args: [...rawArgs],
+    env
+  };
 }
 
-const realCodex = findRealCodex();
+if (require.main === module) {
+  const config = loadAgentProxyConfig();
+  const prepared = prepareCodexExecution(process.argv.slice(2), config, process.env);
 
-if (!realCodex) {
-  console.error("[local-router] Codex CLI ('codex') was not found on your system PATH.");
-  console.error('[local-router] Install Codex CLI via one of:');
-  console.error('    npm install -g @openai/codex');
-  console.error('    irm https://chatgpt.com/codex/install.ps1 | iex   (Windows)');
-  process.exit(1);
+  const realCodex = findRealCodex();
+
+  if (!realCodex) {
+    console.error("[local-router] Codex CLI ('codex') was not found on your system PATH.");
+    console.error('[local-router] Install Codex CLI via one of:');
+    console.error('    npm install -g @openai/codex');
+    console.error('    irm https://chatgpt.com/codex/install.ps1 | iex   (Windows)');
+    process.exit(1);
+  }
+
+  const result = spawnCli(realCodex, prepared.args, { env: prepared.env });
+
+  if (result.error) {
+    console.error('[local-router] Error executing Codex CLI:', result.error.message);
+    process.exit(1);
+  }
+
+  process.exit(result.status !== null ? result.status : 0);
 }
 
-const result = spawnCli(realCodex, args);
-
-if (result.error) {
-  console.error('[local-router] Error executing Codex CLI:', result.error.message);
-  process.exit(1);
-}
-
-process.exit(result.status !== null ? result.status : 0);
+module.exports = {
+  prepareCodexExecution,
+  withManagedProvider,
+  isLoopbackRouterUrl,
+  isPlaceholderKey
+};

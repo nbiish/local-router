@@ -31,6 +31,13 @@ export const CODEX_PROVIDER_ID = 'local-router';
 export type CodexProviderBlockState = 'present' | 'missing' | 'conflict';
 export type CodexProfileState = 'present' | 'missing' | 'stale';
 
+export type CodexUnmanagedOverride = {
+  modelProvider: string | null;
+  model: string | null;
+  placeholderApiKey: boolean;
+  warnings: string[];
+};
+
 export type CodexHarnessState = {
   home: string;
   configPath: string;
@@ -38,6 +45,7 @@ export type CodexHarnessState = {
   providerBlock: CodexProviderBlockState;
   profile: CodexProfileState;
   profileModel: string | null;
+  unmanagedOverride: CodexUnmanagedOverride;
 };
 
 export type CodexSyncResult = {
@@ -150,6 +158,55 @@ function parseProfileModel(text: string): string | null {
   return match[1].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
 }
 
+function detectUnmanagedLocalOverride(configText: string): CodexUnmanagedOverride {
+  const outside = (() => {
+    try {
+      return stripManagedBlock(configText);
+    } catch {
+      return configText;
+    }
+  })();
+
+  let modelProvider: string | null = null;
+  let model: string | null = null;
+  let placeholderApiKey = false;
+  let currentSection = '';
+
+  for (const rawLine of outside.replace(/\r\n/g, '\n').split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const sectionMatch = /^\[([^\]]+)\]/.exec(line);
+    if (sectionMatch) {
+      currentSection = sectionMatch[1].trim();
+      continue;
+    }
+    if (currentSection === '') {
+      const mp = /^model_provider\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(line);
+      if (mp) modelProvider = mp[1];
+      const m = /^model\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(line);
+      if (m) model = m[1];
+    } else if (currentSection === 'shell_environment_policy.set') {
+      const k = /^OPENAI_API_KEY\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(line);
+      if (k && /^local-router(?:-localhost-no-auth)?$/i.test(k[1].trim())) {
+        placeholderApiKey = true;
+      }
+    }
+  }
+
+  const warnings: string[] = [];
+  if (modelProvider && /^(ollama|local-router)$/i.test(modelProvider)) {
+    warnings.push(`~/.codex/config.toml sets top-level model_provider = "${modelProvider}" outside Local Router's managed block — remove or change it to "openai" to use your ChatGPT / OpenAI subscription directly.`);
+  }
+  if (model && model.startsWith('local-router/')) {
+    warnings.push(`~/.codex/config.toml sets top-level model = "${model}" outside Local Router's managed block — remove or switch to an OpenAI model (e.g. gpt-5.5) when using Codex natively.`);
+  }
+  if (placeholderApiKey) {
+    warnings.push(`~/.codex/config.toml [shell_environment_policy.set] sets a local-router placeholder OPENAI_API_KEY.`);
+  }
+
+  return { modelProvider, model, placeholderApiKey, warnings };
+}
+
 export function readCodexHarnessState(opts?: { codexHome?: string }): CodexHarnessState {
   const home = codexHomeDir(opts?.codexHome);
   const configPath = path.join(home, 'config.toml');
@@ -184,7 +241,8 @@ export function readCodexHarnessState(opts?: { codexHome?: string }): CodexHarne
     profilePath,
     providerBlock,
     profile: profileState,
-    profileModel
+    profileModel,
+    unmanagedOverride: detectUnmanagedLocalOverride(configText)
   };
 }
 

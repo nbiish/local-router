@@ -127,9 +127,10 @@ test("detectLocalAntigravitySession auto-detects host installation if present", 
   }
 });
 
-test("listOAuthProviders includes antigravity, github-copilot, and cursor", () => {
+test("listOAuthProviders includes antigravity, cursor, github-copilot, and openai in alphabetical order", () => {
   const list = listOAuthProviders();
-  assert.deepEqual(list, ["antigravity", "github-copilot", "cursor"]);
+  assert.deepEqual(list, ["antigravity", "cursor", "github-copilot", "openai"]);
+  assert.equal(isOAuthProvider("openai"), true);
   assert.equal(isOAuthProvider("cursor"), true);
   assert.equal(isOAuthProvider("antigravity"), true);
   assert.equal(isOAuthProvider("github-copilot"), true);
@@ -240,7 +241,10 @@ test("fetchOAuthProviderModels returns non-empty models for all 3 OAuth provider
   const anti = await fetchOAuthProviderModels("antigravity");
   assert.ok(Array.isArray(anti));
   assert.ok(anti.length >= 10);
-  assert.ok(anti.some((m) => m.id.includes("gemini-3.5-flash") || m.id.includes("gemini-2.5-flash")));
+  assert.ok(
+    anti.some((m) => m.id.includes("gemini-4-") || m.id.includes("claude-sonnet-5-5") || m.id.includes("gemini-3.5-flash") || m.id.includes("gemini-2.5-flash")),
+    "Antigravity models should include live CLI subscription models or curated Gemini registry models"
+  );
 
   const copilot = await fetchOAuthProviderModels("github-copilot");
   assert.ok(Array.isArray(copilot));

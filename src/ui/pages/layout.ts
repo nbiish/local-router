@@ -950,6 +950,10 @@ export function renderLayout(
             return;
           }
 
+          providerConfigs = [...providerConfigs].sort((a, b) =>
+            String((a && a.name) || '').localeCompare(String((b && b.name) || ''), 'en', { sensitivity: 'base' })
+          );
+
           const optionHtml = providerConfigs.map((provider) => {
             const label = provider.isCustom && provider.displayName
               ? provider.displayName + ' (' + provider.name + ')'
@@ -2050,67 +2054,98 @@ export function renderLayout(
           const cli = s.cli || {};
           const env = s.env || {};
           const interception = s.interception || {};
+          const quickEl = document.getElementById('claudeQuickShimToggle');
+          if (quickEl) quickEl.checked = Boolean(interception.enabled);
           setHarnessBadge('claudeCliState', cli.found ? 'found' : 'not installed', cli.found ? 'good' : 'bad');
           const cliEl = document.getElementById('claudeCliState');
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'claudeInterceptState',
-            interception.enabled ? 'remapping slots' : 'off (passthrough)',
+            interception.enabled ? 'remapping slots' : 'off (native passthrough)',
             interception.enabled ? 'good' : 'plain'
           );
-          setHarnessBadge('claudeEnvState', env.applied ? 'applied' : 'stale', env.applied ? 'good' : 'bad');
+          const envText = interception.enabled
+            ? (env.applied ? 'shimmed' : 'stale')
+            : (env.applied ? 'clean (native)' : 'stale loopback env');
+          setHarnessBadge('claudeEnvState', envText, env.applied ? 'good' : 'bad');
           const envEl = document.getElementById('claudeEnvState');
           if (envEl && env.envScriptPath) envEl.title = env.envScriptPath;
         }
 
         function renderCodexHarness(s) {
           const cli = s.cli || {};
+          const env = s.env || {};
           const interception = s.interception || {};
           const config = s.config || {};
+          const quickEl = document.getElementById('codexQuickShimToggle');
+          if (quickEl) quickEl.checked = Boolean(interception.enabled);
           setHarnessBadge('codexCliState', cli.found ? 'found' : 'not installed', cli.found ? 'good' : 'bad');
           const cliEl = document.getElementById('codexCliState');
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'codexInterceptState',
-            interception.enabled ? 'profile ' + (interception.model || 'local-router/fallback-models') : 'off',
+            interception.enabled ? 'profile ' + (interception.model || 'local-router/fallback-models') : 'off (native passthrough)',
             interception.enabled ? 'good' : 'plain'
           );
-          let text = 'missing';
-          let tone = 'bad';
+          const envText = interception.enabled
+            ? (env.applied ? 'shimmed' : 'stale')
+            : (env.applied ? 'clean (native)' : 'stale loopback env');
+          setHarnessBadge('codexEnvState', envText, env.applied ? 'good' : 'bad');
+          const envEl = document.getElementById('codexEnvState');
+          if (envEl && env.envScriptPath) envEl.title = env.envScriptPath;
+          let text = interception.enabled ? 'missing' : 'clean (native)';
+          let tone = interception.enabled ? 'bad' : 'good';
           if (config.providerBlock === 'conflict') {
             text = 'provider conflict';
+            tone = 'bad';
           } else if (config.providerBlock === 'present' && config.profile === 'present') {
             text = 'provider + profile';
-            tone = 'good';
+            tone = interception.enabled ? 'good' : 'plain';
           } else if (config.providerBlock === 'present') {
             text = 'profile ' + (config.profile || 'missing');
+            tone = 'bad';
           } else if (config.profile === 'present') {
             text = 'provider missing';
+            tone = 'bad';
           }
           setHarnessBadge('codexConfigState', text, tone);
           const cfgEl = document.getElementById('codexConfigState');
           if (cfgEl) cfgEl.title = config.configPath || '';
+          const warnEl = document.getElementById('codexUnmanagedWarning');
+          const unmanaged = config.unmanagedOverride || {};
+          const warnings = Array.isArray(unmanaged.warnings) ? unmanaged.warnings : [];
+          if (warnEl) {
+            if (!interception.enabled && warnings.length > 0) {
+              warnEl.style.display = 'block';
+              warnEl.innerHTML = '<strong>Note for native Codex subscription:</strong> ' + warnings.map(function(w) { return escapeHtml(w); }).join(' ');
+            } else {
+              warnEl.style.display = 'none';
+              warnEl.innerHTML = '';
+            }
+          }
         }
 
         function renderHermesHarness(s) {
           const cli = s.cli || {};
           const interception = s.interception || {};
           const config = s.config || {};
+          const quickEl = document.getElementById('hermesQuickShimToggle');
+          if (quickEl) quickEl.checked = Boolean(interception.enabled);
           setHarnessBadge('hermesCliState', cli.found ? 'found' : 'not installed', cli.found ? 'good' : 'bad');
           const cliEl = document.getElementById('hermesCliState');
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'hermesInterceptState',
-            interception.enabled ? 'provider ' + (interception.model || 'local-router/fallback-models') : 'off',
+            interception.enabled ? 'provider ' + (interception.model || 'local-router/fallback-models') : 'off (native)',
             interception.enabled ? 'good' : 'plain'
           );
           const ctxProfiles = Array.isArray(config.profiles) ? config.profiles.filter(function(p) { return p && p.isContextProfile; }) : [];
           const wiredProfiles = ctxProfiles.filter(function(p) { return p.providerPresent; }).length;
-          let text = config.providerPresent ? 'provider wired' : 'missing';
-          if (ctxProfiles.length > 0) {
+          let text = config.providerPresent ? 'provider wired' : (interception.enabled ? 'missing' : 'clean (native)');
+          if (ctxProfiles.length > 0 && (interception.enabled || wiredProfiles > 0)) {
             text += ' (' + wiredProfiles + '/' + ctxProfiles.length + ' ctx)';
           }
-          const tone = config.providerPresent ? 'good' : 'bad';
+          const tone = interception.enabled ? (config.providerPresent ? 'good' : 'bad') : (config.providerPresent ? 'plain' : 'good');
           setHarnessBadge('hermesConfigState', text, tone);
           const cfgEl = document.getElementById('hermesConfigState');
           if (cfgEl) cfgEl.title = config.configPath || '';
@@ -2120,20 +2155,42 @@ export function renderLayout(
           const cli = s.cli || {};
           const interception = s.interception || {};
           const config = s.config || {};
+          const quickEl = document.getElementById('piQuickShimToggle');
+          if (quickEl) quickEl.checked = Boolean(interception.enabled);
           setHarnessBadge('piCliState', cli.found ? 'found' : 'not installed', cli.found ? 'good' : 'bad');
           const cliEl = document.getElementById('piCliState');
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'piInterceptState',
-            interception.enabled ? 'model ' + (interception.model || 'local-router/fallback-models') : 'off',
+            interception.enabled ? 'model ' + (interception.model || 'local-router/fallback-models') : 'off (native)',
             interception.enabled ? 'good' : 'plain'
           );
           const state = config.providerState || 'missing';
-          const text = state === 'present' ? 'models.json wired' : state;
-          const tone = state === 'present' ? 'good' : 'bad';
+          const text = state === 'present' ? 'models.json wired' : (interception.enabled ? state : 'clean (native)');
+          const tone = interception.enabled ? (state === 'present' ? 'good' : 'bad') : (state === 'present' ? 'plain' : 'good');
           setHarnessBadge('piConfigState', text, tone);
           const cfgEl = document.getElementById('piConfigState');
           if (cfgEl) cfgEl.title = config.modelsPath || '';
+        }
+
+        function quickToggleHarnessShim(harness, enabled) {
+          if (harness === 'claude') {
+            const el = document.getElementById('claudeProxyToggle');
+            if (el) el.checked = Boolean(enabled);
+            toggleClaudeProxy();
+          } else if (harness === 'codex') {
+            const el = document.getElementById('codexProxyToggle');
+            if (el) el.checked = Boolean(enabled);
+            toggleCodexProxy();
+          } else if (harness === 'hermes') {
+            const el = document.getElementById('hermesProxyToggle');
+            if (el) el.checked = Boolean(enabled);
+            toggleHermesProxy();
+          } else if (harness === 'pi') {
+            const el = document.getElementById('piProxyToggle');
+            if (el) el.checked = Boolean(enabled);
+            togglePiProxy();
+          }
         }
 
         async function loadAgentHarnessStatus() {
@@ -2150,12 +2207,14 @@ export function renderLayout(
             renderPiHarness(status.pi || {});
             if (stamp) stamp.textContent = 'Checked ' + new Date(status.generatedAt || Date.now()).toLocaleTimeString();
             const envEl = document.getElementById('envSyncStatus');
-            const env = (status.claude && status.claude.env) || (status.codex && status.codex.env) || {};
+            const claudeEnv = (status.claude && status.claude.env) || {};
+            const codexEnv = (status.codex && status.codex.env) || {};
+            const bothApplied = Boolean(claudeEnv.applied && codexEnv.applied);
             if (envEl) {
-              envEl.textContent = env.applied
-                ? 'Applied to env.sh and the User environment'
-                : 'Missing or stale — press Re-sync Environment';
-              envEl.style.color = env.applied ? 'var(--success-text)' : 'var(--danger-text)';
+              envEl.textContent = bothApplied
+                ? 'Synchronized with harness toggles (env.sh & User env)'
+                : 'Out of sync with harness toggles — press Re-sync Environment';
+              envEl.style.color = bothApplied ? 'var(--success-text)' : 'var(--danger-text)';
             }
           } catch (err) {
             if (stamp) stamp.textContent = 'Status unavailable';
@@ -3027,20 +3086,49 @@ export function renderLayout(
           }
           const cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
           if (!cfg) return '';
-          const pill = cfg.configured
-            ? '<span class="pill status-pill configured">Key configured</span>'
-            : '<span class="pill status-pill pending">No key</span>';
+          let pill;
+          if (cfg.configuredSource === 'oauth') {
+            pill = '<span class="pill status-pill configured">OAuth signed in</span>';
+          } else if (cfg.configuredSource === 'cli') {
+            pill = '<span class="pill status-pill configured">CLI signed in</span>';
+          } else if (cfg.configuredSource === 'default') {
+            pill = '<span class="pill status-pill configured">Local backend</span>';
+          } else if (cfg.configured) {
+            pill = '<span class="pill status-pill configured">Key configured</span>';
+          } else if (cfg.isOAuth) {
+            pill = '<span class="pill status-pill pending">Not signed in</span>';
+          } else {
+            pill = '<span class="pill status-pill pending">No key</span>';
+          }
           const envVar = cfg.keyEnvVar ? ' <span class="muted">' + escapeHtml(cfg.keyEnvVar) + '</span>' : '';
+          const oauthAction = cfg.isOAuth
+            ? ' <button type="button" class="button-secondary" data-open-oauth="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;" title="Jump to OAuth / CLI login controls for this subscription provider">OAuth / CLI</button>'
+            : '';
           const customActions = cfg.isCustom
             ? ' <button type="button" class="button-secondary" data-edit-custom="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;">Edit</button>'
             + ' <button type="button" class="button-secondary" data-delete-custom="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;">Delete</button>'
             : '';
           return '<span class="provider-key-status" style="font-size: 12px;">' + pill + envVar
+            + oauthAction
             + ' <button type="button" class="button-secondary" data-configure-provider="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;">' + (cfg.configured ? 'Update key' : 'Configure key') + '</button>'
             + ' <button type="button" class="button-secondary" data-fetch-provider="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;" title="Fetch live /models for this provider (merged into this group, toggled off)">🔄 Fetch live</button>'
             + ' <button type="button" class="button-secondary" data-reset-provider="' + escapeHtml(cfg.name) + '" style="padding: 1px 8px; font-size: 11px;" title="Clear the in-memory key for this provider">Reset key</button>'
             + customActions
             + '</span>';
+        }
+
+        function providerSubscriptionNoteHtml(providerName) {
+          if (!Array.isArray(providerConfigs)) return '';
+          const cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
+          if (!cfg || !cfg.subscriptionNote) return '';
+          return '<div class="muted" data-provider-note="' + escapeHtml(providerName) + '" style="font-size: 12px; margin: 2px 0 8px;">' + escapeHtml(cfg.subscriptionNote) + '</div>';
+        }
+
+        function scrollToOAuthSection() {
+          const oauthEl = document.getElementById('oauthProviderList');
+          if (oauthEl && typeof oauthEl.scrollIntoView === 'function') {
+            oauthEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
         }
 
         function openProviderKeyConfig(providerName) {
@@ -3157,11 +3245,25 @@ export function renderLayout(
               row.style.display = visible ? 'flex' : 'none';
               if (visible) groupShown++;
             }
-            const sectionVisible = groupShown > 0 || Boolean(providerSearch && !searchActive);
+            const group = curationCatalogData[p];
+            const providerHay = String((group && group.provider) || '').toLowerCase() + ' ' + String(providerDisplayNameFor(group && group.provider) || '').toLowerCase();
+            const isEmptyGroup = rows.length === 0;
+            const emptyGroupMatchesGlobal = isEmptyGroup && searchActive && matchesSearchTokens(providerHay, globalTokens);
+            const sectionVisible = groupShown > 0
+              || (isEmptyGroup && !searchActive)
+              || emptyGroupMatchesGlobal
+              || Boolean(providerSearch && !searchActive);
             section.style.display = sectionVisible ? 'block' : 'none';
             section.setAttribute('data-shown', String(groupShown));
             const emptyEl = section.querySelector('[data-provider-empty]');
-            if (emptyEl) emptyEl.style.display = (sectionVisible && groupShown === 0) ? 'flex' : 'none';
+            if (emptyEl) {
+              if (isEmptyGroup && !providerSearch) {
+                emptyEl.innerText = 'No models cached yet — click 🔄 Fetch live to review current available models from this provider endpoint.';
+              } else {
+                emptyEl.innerText = 'No models match this provider search.';
+              }
+              emptyEl.style.display = (sectionVisible && groupShown === 0) ? 'flex' : 'none';
+            }
             if (groupShown > 0) matchingProviders++;
             shown += groupShown;
           }
@@ -3384,15 +3486,19 @@ export function renderLayout(
           });
           let html = '';
 
+          curationCatalogData = [...curationCatalogData].sort(function(a, b) {
+            return String((a && a.provider) || '').localeCompare(String((b && b.provider) || ''), 'en', { sensitivity: 'base' });
+          });
+
           for (let p = 0; p < curationCatalogData.length; p++) {
             const group = curationCatalogData[p];
             const models = (group && Array.isArray(group.models)) ? group.models : [];
-            if (models.length === 0) continue;
             html += '<section class="provider-group" data-provider="' + escapeHtml(group.provider) + '" data-g="' + p + '">'
               + '<h3>' + escapeHtml(group.provider) + ' <span class="muted" data-curation-count="' + p + '"></span> ' + providerKeyStatusHtml(group.provider)
               + ' <button type="button" class="button-secondary" data-catalog-select-all="' + escapeHtml(group.provider) + '" style="padding: 1px 8px; font-size: 11px;">Select all</button>'
               + ' <button type="button" class="button-secondary" data-catalog-clear="' + escapeHtml(group.provider) + '" style="padding: 1px 8px; font-size: 11px;">Deselect all</button>'
               + '</h3>'
+              + providerSubscriptionNoteHtml(group.provider)
               + '<input type="search" class="curation-provider-search" data-curation-provider="' + escapeHtml(group.provider) + '"'
               + ' placeholder="Search ' + escapeHtml(group.provider) + ' models…"'
               + ' value="' + escapeHtml(searchSnapshot.get(group.provider) || '') + '"'
@@ -3475,6 +3581,11 @@ export function renderLayout(
             if (list && saved) list.scrollTop = saved;
           });
 
+          catalogEl.querySelectorAll('button[data-open-oauth]').forEach(function(btn) {
+            btn.addEventListener('click', function() {
+              scrollToOAuthSection();
+            });
+          });
           catalogEl.querySelectorAll('button[data-configure-provider]').forEach(function(btn) {
             btn.addEventListener('click', function() {
               openProviderKeyConfig(btn.getAttribute('data-configure-provider') || '');
@@ -3813,7 +3924,7 @@ export function renderLayout(
 
           const descEl = document.getElementById('catalogDescription');
           if (descEl) {
-            descEl.innerHTML = 'Check models to serve them across OpenAI &amp; Ollama endpoints (saves automatically). Click <strong>+ Fallback</strong> to stage a model in <a href="/config/fallback">Fallback Routes</a>.';
+            descEl.innerHTML = 'Providers are listed alphabetically (A–Z), including Antigravity, Cursor, GitHub Copilot, and OpenAI so you can review live endpoint models even when a tier restricts execution. Check models to serve them across OpenAI &amp; Ollama endpoints (saves automatically), or click <strong>+ Fallback</strong> to stage a model in <a href="/config/fallback">Fallback Routes</a>.';
           }
 
           setCurationControlsVisible(true);
@@ -4411,11 +4522,15 @@ export function renderLayout(
           listEl.querySelectorAll('button[data-oauth-login]').forEach((button) => {
             button.addEventListener('click', async () => {
               const provider = button.getAttribute('data-oauth-login') || '';
+              const flow = button.getAttribute('data-oauth-login-flow') || '';
               const origText = button.textContent;
               button.disabled = true;
               button.textContent = 'Connecting...';
               try {
-                const res = await fetch('/api/oauth/login/' + encodeURIComponent(provider), { method: 'POST' });
+                const fetchInit = flow
+                  ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flow: flow }) }
+                  : { method: 'POST' };
+                const res = await fetch('/api/oauth/login/' + encodeURIComponent(provider), fetchInit);
                 const payload = await res.json();
                 if (!res.ok) throw new Error(payload?.error || 'Login failed');
 
@@ -4440,7 +4555,7 @@ export function renderLayout(
                   if (navigator.clipboard && navigator.clipboard.writeText) {
                     navigator.clipboard.writeText(payload.userCode).catch(() => {});
                   }
-                  const targetUri = payload.verificationUri || 'https://github.com/login/device';
+                  const targetUri = payload.verificationUri || (provider === 'openai' ? 'https://auth.openai.com/codex/device' : 'https://github.com/login/device');
                   if (!openExternalUrlInDesktopShell(targetUri)) {
                     window.open(targetUri, '_blank', 'noopener,noreferrer');
                   }
@@ -4456,6 +4571,7 @@ export function renderLayout(
                   setMessage(payload.message, payload.configured ? 'success' : 'info');
                   if (payload.configured) {
                     await loadOAuthProviders();
+                    if (typeof loadProviders === 'function') loadProviders();
                   }
                 }
 
@@ -4466,6 +4582,7 @@ export function renderLayout(
                     clearInterval(poll);
                     setMessage('Logged in to ' + (statusPayload.displayName || provider) + ' successfully.', 'success');
                     loadOAuthProviders();
+                    if (typeof loadProviders === 'function') loadProviders();
                   }
                 }, 2000);
                 setTimeout(() => clearInterval(poll), 5 * 60_000);
@@ -4511,7 +4628,7 @@ export function renderLayout(
           } catch {}
 
           if (!statuses.length) {
-            const oauthProviders = ['antigravity', 'github-copilot', 'cursor'];
+            const oauthProviders = ['antigravity', 'cursor', 'github-copilot', 'openai'];
             statuses = (await Promise.all(oauthProviders.map(async (name) => {
               try {
                 const res = await fetch('/api/oauth/status/' + encodeURIComponent(name));
@@ -4521,6 +4638,10 @@ export function renderLayout(
               }
             }))).filter(Boolean);
           }
+
+          statuses = [...statuses].sort((a, b) =>
+            String((a && a.provider) || '').localeCompare(String((b && b.provider) || ''), 'en', { sensitivity: 'base' })
+          );
 
           if (statuses.length > 0) {
             listEl.innerHTML = statuses.map((status) => {
@@ -4533,11 +4654,12 @@ export function renderLayout(
                 '<div class="muted">Account: ' + escapeHtml(accountLabel) + '</div>' +
                 '<div class="muted">Auth: ' + escapeHtml(status.authType || '') + '</div>';
               if (pending) {
+                const openLabel = name === 'openai' ? 'Open OpenAI ↗' : 'Open GitHub ↗';
                 html += '<div class="pill status-pill pending" style="font-size:13px;font-weight:bold;margin:4px 0;">Code: ' + escapeHtml(pending.userCode) + '</div>' +
                   '<div class="muted" style="margin:4px 0 8px;">Enter code at <a href="' + escapeHtml(pending.verificationUri) + '" target="_blank" rel="noopener noreferrer" style="color:var(--link);font-weight:bold;text-decoration:underline;">' + escapeHtml(pending.verificationUri) + '</a></div>' +
                   '<div class="row row-actions" style="gap:6px;">' +
                     '<button type="button" data-copy-code="' + escapeHtml(pending.userCode) + '">📋 Copy Code</button>' +
-                    '<a href="' + escapeHtml(pending.verificationUri) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary" style="display:inline-flex;align-items:center;padding:4px 8px;font-size:12px;text-decoration:none;">Open GitHub ↗</a>' +
+                    '<a href="' + escapeHtml(pending.verificationUri) + '" target="_blank" rel="noopener noreferrer" class="button button-secondary" style="display:inline-flex;align-items:center;padding:4px 8px;font-size:12px;text-decoration:none;">' + openLabel + '</a>' +
                   '</div>';
               }
               if (configured) {
@@ -4546,9 +4668,13 @@ export function renderLayout(
                     '<button data-oauth-logout="' + escapeHtml(name) + '">Log out</button>' +
                   '</div>';
               } else {
+                const extraBtn = name === 'openai'
+                  ? '<button type="button" class="button-secondary" data-oauth-login="openai" data-oauth-login-flow="device">Device code</button>'
+                  : '';
                 html += '<div class="pill status-pill pending">Not logged in</div>' +
-                  '<div class="row row-actions">' +
+                  '<div class="row row-actions" style="gap:6px;flex-wrap:wrap;">' +
                     '<button data-oauth-login="' + escapeHtml(name) + '">Log in with ' + escapeHtml(status.displayName || name) + '</button>' +
+                    extraBtn +
                   '</div>';
               }
               html += '</section>';
@@ -4556,6 +4682,106 @@ export function renderLayout(
             }).join('');
           }
           bindOAuthProviderButtons(listEl);
+          void loadSubscriptionUsage(false);
+        }
+
+        async function loadSubscriptionUsage(forceRefresh) {
+          const panel = document.getElementById('cliSubscriptionUsagePanel');
+          if (!panel) return;
+          if (forceRefresh) {
+            panel.textContent = 'Refreshing first-party CLI subscription bridges and quota buckets…';
+          }
+          try {
+            const url = forceRefresh ? '/api/subscription-usage?refresh=1' : '/api/subscription-usage';
+            const res = await fetch(url);
+            if (!res.ok) {
+              panel.textContent = 'Subscription CLI usage status unavailable (HTTP ' + res.status + ').';
+              return;
+            }
+            const data = await res.json();
+            const providers = data && data.providers ? data.providers : {};
+            const rows = [];
+
+            const agy = providers.antigravity;
+            if (agy) {
+              const badge = agy.installed && agy.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : (agy.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
+              let quotaHtml = '';
+              if (agy.quota && Array.isArray(agy.quota.groups) && agy.quota.groups.length > 0) {
+                quotaHtml = '<div style="margin:4px 0 0 12px;">' + agy.quota.groups.map((g) => {
+                  const buckets = (g.buckets || []).map((b) => {
+                    const pct = Math.round((Number(b.remainingFraction) || 0) * 100);
+                    const reset = b.resetTime ? ' (resets ' + escapeHtml(b.resetTime) + ')' : '';
+                    return '<code>' + escapeHtml(b.window) + ': ' + pct + '%</code>' + reset;
+                  }).join(' · ');
+                  return '<div><strong>' + escapeHtml(g.name) + '</strong>: ' + buckets + '</div>';
+                }).join('') + '</div>';
+              }
+              rows.push(
+                '<div style="margin-bottom:6px;">' + badge +
+                ' <strong>Antigravity</strong> (<code>agy</code> CLI): ' +
+                (agy.authenticated
+                  ? escapeHtml(agy.accountLabel || 'authenticated') + (agy.discoveredModelCount ? ' · ' + agy.discoveredModelCount + ' live models discovered' : '')
+                  : 'run <code>agy login</code> to enable Antigravity models in fallback chains') +
+                quotaHtml +
+                '</div>'
+              );
+            }
+
+            const cur = providers.cursor;
+            if (cur) {
+              const badge = cur.installed && cur.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : (cur.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
+              rows.push(
+                '<div style="margin-bottom:6px;">' + badge +
+                ' <strong>Cursor</strong> (<code>cursor-agent</code> CLI): ' +
+                (cur.authenticated ? 'signed in · supports <code>cursor-auto</code> (review AvailableModels in Providers above)' : 'not signed in') +
+                '</div>'
+              );
+            }
+
+            const cop = providers['github-copilot'];
+            if (cop) {
+              const badge = cop.installed && cop.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : (cop.installed ? '<span class="pill status-pill pending">CLI not signed in</span>' : '<span class="pill">CLI not installed</span>');
+              const tierNote = cop.tierRestrictionNote
+                ? '<div class="muted" style="margin:2px 0 0 12px;">' + escapeHtml(cop.tierRestrictionNote) + '</div>'
+                : '';
+              rows.push(
+                '<div style="margin-bottom:6px;">' + badge +
+                ' <strong>GitHub Copilot</strong> (<code>copilot</code> CLI): ' +
+                (cop.authenticated ? escapeHtml(cop.accountLabel || 'authenticated') + ' · defaults <code>github-copilot-auto</code> to balanced mode (<code>--auto-tier ' + escapeHtml(cop.defaultAutoTier || 'balance') + '</code>)' : 'run <code>copilot login</code> to enable auto-model fallback') +
+                tierNote +
+                '</div>'
+              );
+            }
+
+            const oai = providers.openai;
+            if (oai) {
+              const badge = oai.authenticated
+                ? '<span class="pill status-pill configured">Ready</span>'
+                : '<span class="pill status-pill pending">Not signed in</span>';
+              const modeDesc = oai.authMode === 'oauth'
+                ? escapeHtml(oai.accountLabel || 'ChatGPT / Codex OAuth') + ' · <code>' + escapeHtml(oai.endpoint || 'https://chatgpt.com/backend-api/codex') + '</code>'
+                : (oai.authMode === 'api-key'
+                  ? 'API key configured · <code>' + escapeHtml(oai.endpoint || 'https://api.openai.com/v1') + '</code>'
+                  : 'sign in with ChatGPT / Codex OAuth below or save <code>OPENAI_API_KEY</code>');
+              rows.push(
+                '<div>' + badge +
+                ' <strong>OpenAI</strong>: ' + modeDesc +
+                '</div>'
+              );
+            }
+
+            panel.innerHTML = rows.length > 0
+              ? rows.join('')
+              : 'No first-party CLI subscription bridges detected on PATH.';
+          } catch (err) {
+            panel.textContent = 'Failed to load CLI subscription usage: ' + (err && err.message ? err.message : String(err));
+          }
         }
 
         // -- Check for updates -------------------------------------------------

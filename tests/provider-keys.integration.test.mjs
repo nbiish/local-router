@@ -379,7 +379,8 @@ test('provider key save/reset lifecycle exposes configured source', async (t) =>
   assert.ok(Array.isArray(initial.body?.data), 'Expected provider list');
   assert.ok(initial.body.data.length > 0, 'Expected at least one provider from the registry');
 
-  const provider = initial.body.data[0];
+  const provider = initial.body.data.find((item) => item.name === selectedProvider.name);
+  assert.ok(provider, `Expected configured test provider "${selectedProvider.name}" in /api/provider-configs`);
   assert.equal(typeof provider.name, 'string');
   assert.equal(typeof provider.keyEnvVar, 'string');
   assert.equal(typeof provider.configured, 'boolean');

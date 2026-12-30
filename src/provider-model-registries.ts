@@ -59,6 +59,31 @@ export const PROVIDERS_WITHOUT_LIVE_MODEL_LIST: readonly string[] = ['cline'];
 export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
 
   'antigravity': [
+    // Live first-party Antigravity CLI (`agy models`) subscription lineup
+    { id: 'gemini-4-neon-xhigh', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Neon (XHigh); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-neon-high', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Neon (High); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-neon-medium', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Neon (Medium); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-neon-low', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Neon (Low); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-carbon-high', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Carbon (High); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-carbon-medium', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Carbon (Medium); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-carbon-low', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Carbon (Low); Gemini 5h/weekly quota group' },
+    { id: 'gemini-helium-xhigh', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Helium (XHigh); Gemini 5h/weekly quota group' },
+    { id: 'gemini-helium-high', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Helium (High); Gemini 5h/weekly quota group' },
+    { id: 'gemini-helium-medium', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Helium (Medium); Gemini 5h/weekly quota group' },
+    { id: 'gemini-helium-low', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Helium (Low); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-hydrogen-xhigh', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Hydrogen (XHigh); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-hydrogen-high', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Hydrogen (High); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-hydrogen-medium', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Hydrogen (Medium); Gemini 5h/weekly quota group' },
+    { id: 'gemini-4-hydrogen-low', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Gemini Hydrogen (Low); Gemini 5h/weekly quota group' },
+    { id: 'gemini-pro-orchestrator-neon', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Orchestrator (Neon); Gemini 5h/weekly quota group' },
+    { id: 'gemini-pro-orchestrator', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Orchestrator (Carbon); Gemini 5h/weekly quota group' },
+    { id: 'claude-opus-5-5-high', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Claude Opus 5.5 (High); Claude/GPT 5h/weekly quota group' },
+    { id: 'claude-opus-5-5-medium', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Claude Opus 5.5 (Medium); Claude/GPT 5h/weekly quota group' },
+    { id: 'claude-opus-5-5-low', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Claude Opus 5.5 (Low); Claude/GPT 5h/weekly quota group' },
+    { id: 'claude-sonnet-5-5-high', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Claude Sonnet 5.5 (High); Claude/GPT 5h/weekly quota group' },
+    { id: 'claude-sonnet-5-5-medium', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Claude Sonnet 5.5 (Medium); Claude/GPT 5h/weekly quota group' },
+    { id: 'claude-sonnet-5-5-low', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'Antigravity CLI — Claude Sonnet 5.5 (Low); Claude/GPT 5h/weekly quota group' },
+    // Legacy Gemini API / AI Studio compatibility entries
     { id: 'gemini-3.7-flash', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, tier: 'paid', note: 'Free tier available' },
     { id: 'gemini-3.6-flash', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, tier: 'paid', note: 'Free tier available' },
     { id: 'gemini-3.5-flash', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, tier: 'paid', note: 'Free tier available; $1.50/$9' },
@@ -168,7 +193,9 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     { id: 'cursor-small', contextLength: 128000, outputTokens: 8192, supportsTools: true, tier: 'subscription' },
   ],
   'github-copilot': [
-    { id: 'auto', supportsTools: true, tier: 'subscription', note: 'VS Code auto model — the only chat model on Free/Student plans; GitHub routes to an entitled backend' },
+    { id: 'auto', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (balanced default via --auto-tier balance) — Copilot subscription tier allows auto mode on balanced only; served via first-party copilot CLI bridge' },
+    { id: 'auto:balance', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (balanced tier, --auto-tier balance) — supported auto mode on Copilot subscription tier via first-party copilot CLI bridge' },
+    { id: 'auto:intelligence', contextLength: 200000, outputTokens: 64000, supportsTools: true, supportsReasoning: true, tier: 'subscription', note: 'Copilot Fusion Auto (intelligence tier, --auto-tier intelligence) — plan-gated; standard Copilot subscription tier restricts auto mode to balanced' },
     { id: 'gpt-5-mini', contextLength: 264000, outputTokens: 64000, supportsTools: true, supportsImages: true, tier: 'subscription', note: '0x multiplier' },
     { id: 'gpt-5.3-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, tier: 'subscription', note: '1M ctx option' },
     { id: 'gpt-5.4', contextLength: 1050000, outputTokens: 128000, supportsTools: true, tier: 'subscription', note: '1M ctx option' },
@@ -1252,6 +1279,26 @@ export const PROVIDER_MODEL_REGISTRY: Record<string, RegistryModelEntry[]> = {
     { id: 'hy4-flash-free', contextLength: 1048576, outputTokens: 65536, supportsTools: true, supportsImages: true, supportsReasoning: true, tier: 'free', note: 'Tencent Hy4 Flash Free 1M context / 64K output; opencode-zen omits limits on /v1/models' },
     { id: 'laguna-s-2.1-free', contextLength: 256000, outputTokens: 32000, tier: 'free', note: 'Live-only; -free suffix' },
     { id: 'minimax-m3-free', contextLength: 1000000, outputTokens: 512000, supportsTools: true, supportsImages: true, tier: 'free', note: 'Chat-proven; renamed upstream' },
+  ],
+  'openai': [
+    // OpenAI / ChatGPT Codex subscription & direct Platform API models.
+    // Live discovery queries `chatgpt.com/backend-api/codex/models` (OAuth) or
+    // `api.openai.com/v1/models` (API key) and merges any newer models automatically.
+    { id: 'gpt-5.5', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.5 flagship (Codex subscription / Platform API)' },
+    { id: 'gpt-5.4', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.4 (Codex subscription / Platform API)' },
+    { id: 'gpt-5.4-mini', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.4 Mini (fast Codex / Platform model)' },
+    { id: 'gpt-5.4-nano', contextLength: 272000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.4 Nano (low-latency Codex / Platform model)' },
+    { id: 'gpt-5.3-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.3 Codex coding specialist' },
+    { id: 'gpt-5.2-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.2 Codex coding specialist' },
+    { id: 'gpt-5.1-codex', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5.1 Codex coding specialist' },
+    { id: 'gpt-5', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5' },
+    { id: 'gpt-5-mini', contextLength: 400000, outputTokens: 128000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'subscription', note: 'OpenAI GPT-5 Mini' },
+    { id: 'o4-mini', contextLength: 200000, outputTokens: 100000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'paid', note: 'OpenAI o4-mini reasoning model' },
+    { id: 'o3', contextLength: 200000, outputTokens: 100000, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: true, tier: 'paid', note: 'OpenAI o3 reasoning model' },
+    { id: 'gpt-4.1', contextLength: 1047576, outputTokens: 32768, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: false, tier: 'paid', note: 'OpenAI GPT-4.1 (1M context)' },
+    { id: 'gpt-4o', contextLength: 128000, outputTokens: 16384, supportsTools: true, supportsImages: true, supportsCache: true, supportsReasoning: false, tier: 'paid', note: 'OpenAI GPT-4o multimodal' },
+    { id: 'text-embedding-3-small', contextLength: 8192, outputTokens: 0, tier: 'paid', note: 'OpenAI embeddings (API key mode)' },
+    { id: 'text-embedding-3-large', contextLength: 8192, outputTokens: 0, tier: 'paid', note: 'OpenAI embeddings (API key mode)' },
   ],
   'openrouter': [
     // Embedding models. OpenRouter's public /models catalog advertises no embedding models

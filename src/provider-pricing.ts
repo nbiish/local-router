@@ -63,6 +63,34 @@ export const BASELINE_PROVIDER_PRICING: Record<string, ProviderPricingEntry> = {
     sourceUrl: 'https://api-docs.deepseek.com',
     updatedAt: '2026-12-22'
   },
+  'openai-gpt-5.5': {
+    inputPricePerM: 0,
+    outputPricePerM: 0,
+    label: 'OpenAI GPT-5.5 (ChatGPT / Codex subscription OAuth; Platform API metered separately)',
+    sourceUrl: 'https://openai.com/api/pricing/',
+    updatedAt: '2026-12-29'
+  },
+  'openai-gpt-5.4': {
+    inputPricePerM: 0,
+    outputPricePerM: 0,
+    label: 'OpenAI GPT-5.4 (ChatGPT / Codex subscription OAuth; Platform API metered separately)',
+    sourceUrl: 'https://openai.com/api/pricing/',
+    updatedAt: '2026-12-29'
+  },
+  'openai-gpt-5.4-mini': {
+    inputPricePerM: 0,
+    outputPricePerM: 0,
+    label: 'OpenAI GPT-5.4 Mini (ChatGPT / Codex subscription OAuth; Platform API metered separately)',
+    sourceUrl: 'https://openai.com/api/pricing/',
+    updatedAt: '2026-12-29'
+  },
+  'openai-gpt-5.3-codex': {
+    inputPricePerM: 0,
+    outputPricePerM: 0,
+    label: 'OpenAI GPT-5.3 Codex (ChatGPT / Codex subscription OAuth; Platform API metered separately)',
+    sourceUrl: 'https://openai.com/api/pricing/',
+    updatedAt: '2026-12-29'
+  },
   'zenmux-minimax-m3': {
     inputPricePerM: 0.3,
     outputPricePerM: 1.2,

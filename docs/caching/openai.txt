@@ -1,0 +1,55 @@
+OpenAI (api.openai.com/v1 & chatgpt.com/backend-api/codex) — Prompt Caching
+Last verified: 2026-12-29
+
+Overview
+  OpenAI serves GPT-5.x, Codex, o-series, and GPT-4.1/4o models over two
+  authenticated surfaces supported by Local Router:
+  1. ChatGPT / Codex subscription OAuth (`https://chatgpt.com/backend-api/codex/responses`),
+     using the Responses API SSE wire with `ChatGPT-Account-Id`.
+  2. Direct OpenAI Platform API key (`https://api.openai.com/v1/chat/completions`),
+     using standard OpenAI Chat Completions with `OPENAI_API_KEY`.
+
+Mechanism
+  Automatic prefix-based prompt caching. OpenAI caches matching prompt prefixes
+  of 1,024+ tokens automatically in 128-token increments with no explicit
+  `cache_control` breakpoints (OpenAI rejects Anthropic-style `cache_control`
+  markers). Routing locality is improved by sending a deterministic
+  `prompt_cache_key` (honoured by both `/v1/chat/completions` and
+  `/backend-api/codex/responses`) and, on direct Platform API models that
+  support extended retention, `prompt_cache_retention: "24h"`.
+
+Max configuration
+  - Strip any `cache_control` fields before dispatch.
+  - Send `prompt_cache_key` derived from the stable session/system prefix.
+  - On direct API key mode (`/v1/chat/completions`), send `prompt_cache_retention: "24h"`
+    where supported and `stream_options.include_usage: true`.
+  - On ChatGPT / Codex OAuth mode (`/backend-api/codex/responses`), strictly
+    allowlist Responses parameters (`model`, `instructions`, `input`, `store: false`,
+    `stream: true`, `tools`, `tool_choice`, `reasoning`, `prompt_cache_key`, `text`)
+    because the Codex backend rejects legacy Chat Completions sampling/token fields.
+
+Limits & thresholds
+  - Minimum cacheable prefix: 1,024 tokens, advancing in 128-token blocks.
+  - Standard in-memory cache TTL: ~5-10 minutes of inactivity (up to ~1 hour
+    off-peak); extended `24h` retention supported on GPT-5.x / GPT-4.1 Platform API.
+  - Reasoning dial: `reasoning_effort` (`minimal`, `low`, `medium`, `high`, `xhigh`
+    / Responses `reasoning: { effort, summary: "auto" }`).
+
+Pricing
+  - ChatGPT Plus / Pro / Business / Enterprise OAuth: included in subscription
+    rolling usage windows (no per-token billing).
+  - Direct Platform API: cached input reads are discounted 75%-90% vs uncached
+    input tokens depending on model family; cache writes carry no surcharge.
+
+Local-router integration
+  `PROVIDER_POLICIES.openai` declares `openai-prompt-cache` (strips `cache_control`,
+  emits sticky `prompt_cache_key`, `retention: '24h'`, `includeStreamUsage: true`)
+  and `openai-effort` (`EFFORT_FIVE`, accepting `xhigh`). When `openai` runs in
+  ChatGPT / Codex OAuth mode, `chatBodyToCodexResponsesBody()` projects the body
+  onto the strict Codex Responses allowlist while preserving `prompt_cache_key`
+  and `reasoning.effort`.
+
+Sources
+  https://platform.openai.com/docs/guides/prompt-caching
+  https://platform.openai.com/docs/api-reference/responses
+  https://developers.openai.com/codex/cli/

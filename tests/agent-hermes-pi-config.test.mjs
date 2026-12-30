@@ -221,5 +221,21 @@ test('syncHermesHarnessConfig wires root config + context/consolidate profiles w
   assert.equal(otherState?.defaultProvider, 'xiaomi-mimo-code-plan', 'non-context profile must remain untouched');
   assert.equal(otherState?.providerPresent, false);
 
+  // Disabling Hermes removes managed providers.local-router from root AND context/consolidate profiles.
+  const disabled = syncHermesHarnessConfig({
+    enabled: false,
+    model: 'local-router/fallback-models',
+    baseUrl: 'http://127.0.0.1:11434',
+    syncProfiles: true,
+    hermesHome: home
+  });
+  assert.ok(disabled.ok, disabled.error);
+  const stateAfterDisable = readHermesHarnessState({ hermesHome: home, baseUrl: 'http://127.0.0.1:11434' });
+  assert.equal(stateAfterDisable.providerPresent, false);
+  for (const pName of ['context-elephant', 'consolidate-goldfish']) {
+    const pState = stateAfterDisable.profiles.find((p) => p.name === pName);
+    assert.equal(pState?.providerPresent, false, `${pName} managed local-router block must be cleaned on disable`);
+  }
+
   fs.rmSync(home, { recursive: true, force: true });
 });

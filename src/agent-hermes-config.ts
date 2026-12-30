@@ -348,6 +348,27 @@ export function syncHermesHarnessConfig(opts: {
           result.changed = true;
         }
       }
+      // Also clean up managed `providers.local-router` entries from synced
+      // context-* / consolidate-* profiles so disabling shimming leaves zero
+      // stale Local Router provider blocks behind.
+      const profilesDir = path.join(home, 'profiles');
+      if (fs.existsSync(profilesDir)) {
+        const entries = fs.readdirSync(profilesDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory() || entry.name.startsWith('.') || !isContextAgentProfile(entry.name)) {
+            continue;
+          }
+          const profileConfig = path.join(profilesDir, entry.name, 'config.yaml');
+          if (!fs.existsSync(profileConfig)) continue;
+          const existingProfile = fs.readFileSync(profileConfig, 'utf8');
+          const nextProfile = removeManagedHermesProvider(existingProfile);
+          if (nextProfile !== existingProfile) {
+            writeTextAtomic(profileConfig, nextProfile);
+            result.changed = true;
+            result.profilesUpdated.push(entry.name);
+          }
+        }
+      }
       return result;
     }
 

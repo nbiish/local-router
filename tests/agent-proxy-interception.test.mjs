@@ -327,3 +327,118 @@ test('resolveCommandShim returns null for an unknown wrapper format', () => {
   assert.equal(resolveCommandShim(shim), null);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('syncSystemAgentEnv scopes env.sh per harness toggle and preserves personal keys', () => {
+  const home = makeHome('lr-env-scoped-');
+  const envPath = path.join(home, '.config', 'local-router', 'env.sh');
+  fs.mkdirSync(path.dirname(envPath), { recursive: true });
+  fs.writeFileSync(
+    envPath,
+    [
+      'export OLLAMA_API_BASE="http://127.0.0.1:11434"',
+      'export ANTHROPIC_BASE_URL="http://127.0.0.1:11434"',
+      'export ANTHROPIC_AUTH_TOKEN="local-router"',
+      'export OPENAI_BASE_URL="http://127.0.0.1:11434/v1"',
+      'export OPENAI_API_BASE="http://127.0.0.1:11434/v1"',
+      'export OPENAI_API_KEY="local-router"',
+      ''
+    ].join('\n'),
+    'utf8'
+  );
+
+  // Disable Codex while keeping Claude enabled: OPENAI_* loopback/placeholder removed, ANTHROPIC_* kept.
+  const codexOff = syncSystemAgentEnv({
+    homeDir: home,
+    baseUrl: 'http://127.0.0.1:11434',
+    claudeEnabled: true,
+    codexEnabled: false,
+    skipOsEnvironment: true
+  });
+  assert.ok(codexOff.ok, codexOff.error);
+  const contentAfterCodexOff = fs.readFileSync(envPath, 'utf8');
+  assert.match(contentAfterCodexOff, /export ANTHROPIC_BASE_URL="http:\/\/127\.0\.0\.1:11434"/);
+  assert.doesNotMatch(contentAfterCodexOff, /OPENAI_BASE_URL=/);
+  assert.doesNotMatch(contentAfterCodexOff, /OPENAI_API_BASE=/);
+  assert.doesNotMatch(contentAfterCodexOff, /OPENAI_API_KEY=/);
+  assert.match(contentAfterCodexOff, /OLLAMA_API_BASE=/);
+
+  // An operator's real personal OPENAI_API_KEY and non-loopback endpoint must NEVER be deleted.
+  fs.appendFileSync(envPath, 'export OPENAI_API_KEY="sk-personal-key"\nexport OPENAI_BASE_URL="https://custom.openai.test/v1"\n', 'utf8');
+  syncSystemAgentEnv({
+    homeDir: home,
+    baseUrl: 'http://127.0.0.1:11434',
+    claudeEnabled: false,
+    codexEnabled: false,
+    skipOsEnvironment: true
+  });
+  const contentAllOff = fs.readFileSync(envPath, 'utf8');
+  assert.doesNotMatch(contentAllOff, /ANTHROPIC_BASE_URL=/);
+  assert.doesNotMatch(contentAllOff, /ANTHROPIC_AUTH_TOKEN=/);
+  assert.match(contentAllOff, /export OPENAI_API_KEY="sk-personal-key"/);
+  assert.match(contentAllOff, /export OPENAI_BASE_URL="https:\/\/custom\.openai\.test\/v1"/);
+
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('codex-runner and claude-runner scrub stale loopback env when shimming is off or bypassed', async () => {
+  const { prepareCodexExecution } = await import('../bin/lib/codex-runner.js');
+  const { prepareClaudeExecution } = await import('../bin/lib/claude-runner.js');
+
+  const staleEnv = {
+    OPENAI_BASE_URL: 'http://127.0.0.1:11434/v1',
+    OPENAI_API_BASE: 'http://127.0.0.1:11434/v1',
+    OPENAI_API_KEY: 'local-router',
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:11434',
+    ANTHROPIC_API_URL: 'http://127.0.0.1:11434',
+    ANTHROPIC_API_KEY: 'local-router',
+    ANTHROPIC_AUTH_TOKEN: 'local-router',
+    CLAUDE_CODE_AUTO_MODE_SERVER: '0'
+  };
+
+  // Codex OFF -> scrubs loopback OPENAI_* and passes args unmodified
+  const codexOff = prepareCodexExecution(['exec', 'hello'], { codex: { enabled: false, model: 'local-router/fallback-models' } }, staleEnv);
+  assert.equal(codexOff.interceptionEnabled, false);
+  assert.deepEqual(codexOff.args, ['exec', 'hello']);
+  assert.equal(codexOff.env.OPENAI_BASE_URL, undefined);
+  assert.equal(codexOff.env.OPENAI_API_BASE, undefined);
+  assert.equal(codexOff.env.OPENAI_API_KEY, undefined);
+
+  // Codex ON + LOCAL_ROUTER_BYPASS_CODEX=1 -> one-shot bypass scrubs loopback env
+  const codexBypass = prepareCodexExecution(
+    ['exec', 'hello'],
+    { codex: { enabled: true, model: 'local-router/fallback-models' } },
+    { ...staleEnv, LOCAL_ROUTER_BYPASS_CODEX: '1', OPENAI_API_KEY: 'sk-real-key' }
+  );
+  assert.equal(codexBypass.interceptionEnabled, false);
+  assert.equal(codexBypass.env.OPENAI_BASE_URL, undefined);
+  assert.equal(codexBypass.env.OPENAI_API_KEY, 'sk-real-key', 'real personal key must survive bypass scrub');
+
+  // Claude OFF -> scrubs loopback ANTHROPIC_* while preserving real personal Anthropic key
+  const claudeOff = prepareClaudeExecution(
+    ['-p', 'hi'],
+    { claudeCode: { enabled: false } },
+    { ...staleEnv, ANTHROPIC_API_KEY: 'sk-ant-real' }
+  );
+  assert.equal(claudeOff.interceptionEnabled, false);
+  assert.deepEqual(claudeOff.args, ['-p', 'hi']);
+  assert.equal(claudeOff.env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(claudeOff.env.ANTHROPIC_API_URL, undefined);
+  assert.equal(claudeOff.env.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(claudeOff.env.CLAUDE_CODE_AUTO_MODE_SERVER, undefined);
+  assert.equal(claudeOff.env.ANTHROPIC_API_KEY, 'sk-ant-real');
+});
+
+test('readCodexHarnessState detects unmanaged top-level local-router/ollama overrides', () => {
+  const codexHome = makeHome('lr-codex-unmanaged-');
+  fs.writeFileSync(
+    path.join(codexHome, 'config.toml'),
+    'model_provider = "ollama"\nmodel = "local-router/fallback-models"\n\n[shell_environment_policy.set]\nOPENAI_API_KEY = "local-router-localhost-no-auth"\n',
+    'utf8'
+  );
+  const state = readCodexHarnessState({ codexHome });
+  assert.equal(state.unmanagedOverride.modelProvider, 'ollama');
+  assert.equal(state.unmanagedOverride.model, 'local-router/fallback-models');
+  assert.equal(state.unmanagedOverride.placeholderApiKey, true);
+  assert.equal(state.unmanagedOverride.warnings.length, 3);
+  fs.rmSync(codexHome, { recursive: true, force: true });
+});

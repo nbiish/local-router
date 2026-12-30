@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { scrubbedEnv } from './test-env.mjs';
 import { defaultChildPathEnv, getPqcBinPath } from '../build/pqc-bin-path.js';
+import { isOllamaCloudPresentedIdBlocked } from '../build/ollama-cloud-catalog.js';
 const port = String(28000 + Math.floor(Math.random() * 500));
 const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -169,9 +170,13 @@ test('fallback candidate modifications (add, toggle, remove, empty) persist acro
 test('router settings export/import/reset persists fallback routes and settings', async () => {
   const catalog = await requestJson('/api/provider-models?catalog=active');
   const catalogIds = (catalog.body?.data || [])
-    .flatMap((entry) => entry.models || [])
-    .map((model) => model.id)
-    .filter((id) => typeof id === 'string' && id);
+    .flatMap((entry) => (entry.models || []).map((model) => ({ provider: entry.provider, model })))
+    .filter(({ provider, model }) => (
+      typeof model?.id === 'string'
+      && model.id
+      && (provider !== 'ollama' || !isOllamaCloudPresentedIdBlocked(model.id, model.model || '', false))
+    ))
+    .map(({ model }) => model.id);
   const [modelA, modelB] = catalogIds;
 
   // Import router settings via PUT /api/router-settings

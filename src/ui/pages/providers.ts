@@ -2,7 +2,7 @@ import { renderLayout, escapeHtml } from './layout';
 import { listOAuthProviders, getOAuthStatus } from '../../oauth-providers';
 
 function renderOAuthProviderCards(): string {
-  const providers = listOAuthProviders();
+  const providers = [...listOAuthProviders()].sort((a, b) => a.localeCompare(b, 'en', { sensitivity: 'base' }));
   return providers.map((id) => {
     const status = getOAuthStatus(id);
     const configured = status.configured;
@@ -13,11 +13,12 @@ function renderOAuthProviderCards(): string {
       `<div class="muted">Account: ${escapeHtml(accountLabel)}</div>` +
       `<div class="muted">Auth: ${escapeHtml(status.authType || "")}</div>`;
     if (pending) {
+      const openLabel = id === 'openai' ? 'Open OpenAI ↗' : 'Open GitHub ↗';
       html += `<div class="pill status-pill pending" style="font-size:13px;font-weight:bold;margin:4px 0;">Code: ${escapeHtml(pending.userCode)}</div>` +
         `<div class="muted" style="margin:4px 0 8px;">Enter code at <a href="${escapeHtml(pending.verificationUri)}" target="_blank" rel="noopener noreferrer" style="color:var(--link);font-weight:bold;text-decoration:underline;">${escapeHtml(pending.verificationUri)}</a></div>` +
         `<div class="row row-actions" style="gap:6px;">` +
           `<button type="button" data-copy-code="${escapeHtml(pending.userCode)}">📋 Copy Code</button>` +
-          `<a href="${escapeHtml(pending.verificationUri)}" target="_blank" rel="noopener noreferrer" class="button button-secondary" style="display:inline-flex;align-items:center;padding:4px 8px;font-size:12px;text-decoration:none;">Open GitHub ↗</a>` +
+          `<a href="${escapeHtml(pending.verificationUri)}" target="_blank" rel="noopener noreferrer" class="button button-secondary" style="display:inline-flex;align-items:center;padding:4px 8px;font-size:12px;text-decoration:none;">${openLabel}</a>` +
         `</div>`;
     }
     if (configured) {
@@ -26,9 +27,13 @@ function renderOAuthProviderCards(): string {
           `<button data-oauth-logout="${escapeHtml(id)}">Log out</button>` +
         `</div>`;
     } else {
+      const extraBtn = id === 'openai'
+        ? `<button type="button" class="button-secondary" data-oauth-login="openai" data-oauth-login-flow="device">Device code</button>`
+        : '';
       html += `<div class="pill status-pill pending">Not logged in</div>` +
-        `<div class="row row-actions">` +
+        `<div class="row row-actions" style="gap:6px;flex-wrap:wrap;">` +
           `<button data-oauth-login="${escapeHtml(id)}">Log in with ${escapeHtml(status.displayName || id)}</button>` +
+          extraBtn +
         `</div>`;
     }
     html += `</section>`;
@@ -175,7 +180,7 @@ export function renderProvidersPage(params: {
         <div class="catalog-meta">
           <div>
             <h2>Providers, Keys &amp; Models</h2>
-            <p class="muted" id="catalogDescription">Check models to serve them across OpenAI and Ollama endpoints (saves automatically). Click <strong>+ Fallback</strong> to add a model to your <a href="/config/fallback">Fallback Routes</a> chain without leaving this page.</p>
+            <p class="muted" id="catalogDescription">Providers are organized alphabetically (A–Z), including Antigravity, Cursor, GitHub Copilot, and OpenAI so you can review live endpoint models even when a subscription tier restricts runtime execution. Check models to serve them across OpenAI and Ollama endpoints (saves automatically).</p>
           </div>
           <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0;">
             <div class="muted" id="providerCount">Loading providers...</div>
@@ -246,8 +251,14 @@ export function renderProvidersPage(params: {
       </div>
 
       <div class="card">
-        <h2>OAuth Provider Logins</h2>
-        <p class="muted">Sign in to OAuth-based providers below. Tokens stay locally in <code>~/.config/local-router/oauth-credentials.json</code> and refresh automatically.</p>
+        <div class="catalog-meta">
+          <div>
+            <h2>OAuth Provider Logins &amp; CLI Subscription Bridges</h2>
+            <p class="muted">Sign in to OAuth providers (Antigravity, Cursor, GitHub Copilot, OpenAI) or use your signed-in first-party CLIs (<code>agy</code>, <code>cursor-agent</code>, <code>copilot</code>) so usage stays inside each tool while remaining selectable in <code>local-router/fallback-models</code>.</p>
+          </div>
+          <button type="button" class="button-secondary" onclick="loadSubscriptionUsage(true)" style="padding: 5px 10px; font-size: 12px;">🔄 Refresh CLI Usage</button>
+        </div>
+        <div id="cliSubscriptionUsagePanel" class="muted" style="margin: 10px 0 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px;">Checking first-party CLI subscription bridges (<code>copilot</code>, <code>agy</code>, <code>cursor-agent</code>)…</div>
         <div id="oauthProviderList" class="provider-grid">${renderOAuthProviderCards()}</div>
       </div>
 `;
