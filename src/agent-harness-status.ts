@@ -9,7 +9,12 @@ import {
   OPENAI_ENV_KEYS,
   readShellExport
 } from './agent-env-sync';
-import { readCodexHarnessState, type CodexHarnessState } from './agent-codex-config';
+import {
+  isLegacyCodexWrapperFile,
+  readCodexHarnessState,
+  type CodexHarnessState
+} from './agent-codex-config';
+import { readClaudeHarnessState, type ClaudeHarnessConfigState } from './agent-claude-config';
 import { readHermesHarnessState, type HermesHarnessState } from './agent-hermes-config';
 import { readPiHarnessState, type PiHarnessState } from './agent-pi-config';
 
@@ -46,26 +51,27 @@ export type AgentHarnessStatus = {
   baseUrl: string;
   claude: {
     cli: HarnessCliInfo;
-    interception: { enabled: boolean };
+    interception: { enabled: boolean; routingMode: 'shim' | 'settings' };
     env: HarnessEnvInfo;
+    config: ClaudeHarnessConfigState;
     configPath: string;
   };
   codex: {
     cli: HarnessCliInfo;
-    interception: { enabled: boolean; model: string };
+    interception: { enabled: boolean; model: string; routingMode: 'profile' | 'global' };
     env: HarnessEnvInfo;
     config: CodexHarnessState;
     launchCommand: string;
   };
   hermes: {
     cli: HarnessCliInfo;
-    interception: { enabled: boolean; model: string; syncProfiles: boolean };
+    interception: { enabled: boolean; model: string; syncProfiles: boolean; setDefaultModel: boolean };
     config: HermesHarnessState;
     launchCommand: string;
   };
   pi: {
     cli: HarnessCliInfo;
-    interception: { enabled: boolean; model: string };
+    interception: { enabled: boolean; model: string; setDefaultModel: boolean };
     config: PiHarnessState;
     launchCommand: string;
   };
@@ -146,13 +152,17 @@ export function harnessSearchDirs(opts?: { command?: string; extraDirs?: string[
   return dirs;
 }
 
-/** Our wrapper scripts carry the runner name; never report one as the harness. */
+/** Our wrapper scripts (and legacy local-router codex wrappers) carry sentinel markers; never report one as the real harness. */
 function isLocalRouterShim(candidate: string): boolean {
   try {
     const stat = fs.statSync(candidate);
-    if (!stat.isFile() || stat.size > 4096) return false;
+    if (!stat.isFile() || stat.size > 8192) return false;
     const text = fs.readFileSync(candidate, 'utf8');
-    return text.includes('claude-runner.js') || text.includes('codex-runner.js');
+    return (
+      text.includes('claude-runner.js') ||
+      text.includes('codex-runner.js') ||
+      isLegacyCodexWrapperFile(candidate)
+    );
   } catch {
     return false;
   }
@@ -221,6 +231,7 @@ export function collectAgentHarnessStatus(
   config: AgentProxyConfig,
   opts?: {
     homeDir?: string;
+    claudeConfigDir?: string;
     hermesHome?: string;
     piAgentDir?: string;
     baseUrl?: string;
@@ -230,9 +241,14 @@ export function collectAgentHarnessStatus(
   const homeDir = opts?.homeDir || os.homedir();
   const baseUrl = (opts?.baseUrl || `http://127.0.0.1:${process.env.PORT || '11434'}`).replace(/\/+$/, '');
   const claudeEnabled = Boolean(config.claudeCode?.enabled);
+  const claudeRoutingMode = config.claudeCode?.routingMode === 'settings' ? 'settings' : 'shim';
   const codexEnabled = Boolean(config.codex?.enabled);
+  const codexRoutingMode = config.codex?.routingMode === 'global' ? 'global' : 'profile';
   const claudeEnv = harnessEnvInfo(homeDir, baseUrl, 'claude', claudeEnabled);
   const codexEnv = harnessEnvInfo(homeDir, baseUrl, 'codex', codexEnabled);
+  const claudeDir = opts?.claudeConfigDir || (opts?.homeDir && !process.env.CLAUDE_CONFIG_DIR
+    ? path.join(opts.homeDir, '.claude')
+    : undefined);
   const codexHome = opts?.homeDir && !process.env.CODEX_HOME
     ? path.join(opts.homeDir, '.codex')
     : undefined;
@@ -244,46 +260,50 @@ export function collectAgentHarnessStatus(
   const piDir = opts?.piAgentDir || (opts?.homeDir && !process.env.PI_CODING_AGENT_DIR
     ? path.join(opts.homeDir, '.pi', 'agent')
     : undefined);
-  const hermesCfg = config.hermes || { enabled: false, model: 'local-router/fallback-models', syncProfiles: true };
-  const piCfg = config.pi || { enabled: false, model: 'local-router/fallback-models' };
+  const hermesCfg = config.hermes || { enabled: false, model: 'local-router/fallback-models', syncProfiles: true, setDefaultModel: false };
+  const piCfg = config.pi || { enabled: false, model: 'local-router/fallback-models', setDefaultModel: false };
 
   return {
     generatedAt: new Date().toISOString(),
     baseUrl,
     claude: {
       cli: opts?.cli?.claude || findHarnessCli('claude'),
-      interception: { enabled: claudeEnabled },
+      interception: { enabled: claudeEnabled, routingMode: claudeRoutingMode },
       env: claudeEnv,
+      config: readClaudeHarnessState({ claudeConfigDir: claudeDir, homeDir, baseUrl }),
       configPath: path.join(homeDir, '.config', 'local-router', 'agent-proxy-config.json')
     },
     codex: {
       cli: opts?.cli?.codex || findHarnessCli('codex'),
       interception: {
         enabled: codexEnabled,
-        model: String(config.codex?.model || '')
+        model: String(config.codex?.model || ''),
+        routingMode: codexRoutingMode
       },
       env: codexEnv,
-      config: readCodexHarnessState({ codexHome }),
-      launchCommand: 'codex --profile local-router'
+      config: readCodexHarnessState({ codexHome, homeDir }),
+      launchCommand: codexRoutingMode === 'global' ? 'codex' : 'codex --profile local-router'
     },
     hermes: {
       cli: opts?.cli?.hermes || findHarnessCli('hermes'),
       interception: {
         enabled: Boolean(hermesCfg.enabled),
         model: String(hermesCfg.model || 'local-router/fallback-models'),
-        syncProfiles: hermesCfg.syncProfiles !== false
+        syncProfiles: hermesCfg.syncProfiles !== false,
+        setDefaultModel: Boolean(hermesCfg.setDefaultModel)
       },
-      config: readHermesHarnessState({ hermesHome, baseUrl }),
-      launchCommand: 'hermes --provider local-router -m local-router/fallback-models'
+      config: readHermesHarnessState({ hermesHome, homeDir, baseUrl }),
+      launchCommand: hermesCfg.setDefaultModel ? 'hermes' : 'hermes --provider local-router -m local-router/fallback-models'
     },
     pi: {
       cli: opts?.cli?.pi || findHarnessCli('pi'),
       interception: {
         enabled: Boolean(piCfg.enabled),
-        model: String(piCfg.model || 'local-router/fallback-models')
+        model: String(piCfg.model || 'local-router/fallback-models'),
+        setDefaultModel: Boolean(piCfg.setDefaultModel)
       },
-      config: readPiHarnessState({ piAgentDir: piDir, baseUrl }),
-      launchCommand: `pi --model ${String(piCfg.model || 'local-router/fallback-models')}`
+      config: readPiHarnessState({ piAgentDir: piDir, homeDir, baseUrl }),
+      launchCommand: piCfg.setDefaultModel ? 'pi' : `pi --model ${String(piCfg.model || 'local-router/fallback-models')}`
     }
   };
 }

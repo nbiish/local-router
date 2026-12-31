@@ -77,20 +77,27 @@ async function main() {
     fatal: Boolean(config.claudeCode?.enabled)
   }));
   checks.push(check('claude.cli', 'Claude Code CLI', status.claude.cli.found, status.claude.cli.path || 'not on PATH'));
-  checks.push(check('claude.proxy', 'Claude interception', Boolean(config.claudeCode?.enabled), config.claudeCode?.enabled ? 'remapping slots' : 'off (native passthrough)'));
+  checks.push(check('claude.proxy', 'Claude interception', Boolean(config.claudeCode?.enabled), config.claudeCode?.enabled ? `mode=${config.claudeCode.routingMode || 'shim'} (5 slots)` : 'off (native passthrough)'));
+  const claudeWarnings = status.claude.config?.unmanagedOverride?.warnings || [];
+  if (!config.claudeCode?.enabled && claudeWarnings.length > 0) {
+    checks.push(check('claude.native', 'Claude native settings', false, claudeWarnings[0]));
+  }
 
   const codexConfig = status.codex.config;
   const codexWired = codexConfig.providerBlock === 'present' && codexConfig.profile === 'present';
+  const codexWarnings = codexConfig.unmanagedOverride?.warnings || [];
   checks.push(check('codex.env', 'Codex env (env.sh)', status.codex.env.applied, `${status.codex.env.mode || 'shimmed'} (${status.codex.env.envScriptPath})`, {
     fatal: Boolean(config.codex?.enabled)
   }));
   checks.push(check('codex.cli', 'Codex CLI', status.codex.cli.found, status.codex.cli.path || 'not on PATH'));
-  checks.push(check('codex.proxy', 'Codex interception', Boolean(config.codex?.enabled), config.codex?.enabled ? `profile → ${config.codex.model}` : 'off (native passthrough)'));
+  checks.push(check('codex.proxy', 'Codex interception', Boolean(config.codex?.enabled), config.codex?.enabled ? `${config.codex.routingMode || 'profile'} → ${config.codex.model}` : 'off (native passthrough)'));
   checks.push(check(
     'codex.config',
     'Codex provider + profile',
-    config.codex?.enabled ? codexWired : true,
-    `${codexConfig.providerBlock} / ${codexConfig.profile}`,
+    config.codex?.enabled ? codexWired : codexWarnings.length === 0,
+    config.codex?.enabled
+      ? `${codexConfig.providerBlock} / ${codexConfig.profile}`
+      : (codexWarnings.length === 0 ? 'clean (native)' : codexWarnings[0]),
     { fatal: Boolean(config.codex?.enabled) }
   ));
 
@@ -99,22 +106,28 @@ async function main() {
     ? hermesConfig.profiles.filter((p) => p.isContextProfile)
     : [];
   const wiredCtx = ctxProfiles.filter((p) => p.providerPresent).length;
+  const hermesWarnings = hermesConfig.unmanagedOverride?.warnings || [];
   checks.push(check('hermes.cli', 'Hermes CLI', status.hermes.cli.found, status.hermes.cli.path || 'not on PATH'));
   checks.push(check(
     'hermes.config',
     'Hermes provider + ctx',
-    config.hermes?.enabled ? hermesConfig.providerPresent : true,
-    `${hermesConfig.providerPresent ? 'present' : 'missing'}${ctxProfiles.length ? ` (${wiredCtx}/${ctxProfiles.length} ctx profiles)` : ' (0 ctx profiles)'}`,
+    config.hermes?.enabled ? hermesConfig.providerPresent : hermesWarnings.length === 0,
+    config.hermes?.enabled
+      ? `${hermesConfig.providerPresent ? 'present' : 'missing'}${ctxProfiles.length ? ` (${wiredCtx}/${ctxProfiles.length} ctx profiles)` : ' (0 ctx profiles)'}`
+      : (hermesWarnings.length === 0 ? 'clean (native)' : hermesWarnings[0]),
     { fatal: Boolean(config.hermes?.enabled) }
   ));
 
   const piConfig = status.pi.config;
+  const piWarnings = piConfig.unmanagedOverride?.warnings || [];
   checks.push(check('pi.cli', 'pi CLI', status.pi.cli.found, status.pi.cli.path || 'not on PATH'));
   checks.push(check(
     'pi.config',
     'pi models.json provider',
-    config.pi?.enabled ? piConfig.providerState === 'present' : true,
-    `${piConfig.providerState}${piConfig.models.length ? ` (${piConfig.models.join(', ')})` : ''}`,
+    config.pi?.enabled ? piConfig.providerState === 'present' : piWarnings.length === 0,
+    config.pi?.enabled
+      ? `${piConfig.providerState}${piConfig.models.length ? ` (${piConfig.models.join(', ')})` : ''}`
+      : (piWarnings.length === 0 ? 'clean (native)' : piWarnings[0]),
     { fatal: Boolean(config.pi?.enabled) }
   ));
 

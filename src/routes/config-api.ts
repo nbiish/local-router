@@ -66,6 +66,7 @@ import {
   saveAgentProxyConfig
 } from '../config-persistence';
 import { syncSystemAgentEnv, agentHarnessEnv } from '../agent-env-sync';
+import { syncClaudeHarnessConfig } from '../agent-claude-config';
 import { syncCodexHarnessConfig } from '../agent-codex-config';
 import { syncHermesHarnessConfig } from '../agent-hermes-config';
 import { syncPiHarnessConfig } from '../agent-pi-config';
@@ -2601,7 +2602,10 @@ function validateHarnessModelUpdate(
   return null;
 }
 
-function applyAgentHarnessState(config: AgentProxyConfig) {
+function applyAgentHarnessState(
+  config: AgentProxyConfig,
+  opts?: { cleanLegacyCodexOverrides?: boolean }
+) {
   const baseUrl = agentHarnessBaseUrl();
   const env = syncSystemAgentEnv({
     baseUrl,
@@ -2609,15 +2613,23 @@ function applyAgentHarnessState(config: AgentProxyConfig) {
     codexEnabled: Boolean(config.codex?.enabled),
     skipOsEnvironment: process.env.LOCAL_ROUTER_SKIP_OS_ENV === '1'
   });
+  const claude = syncClaudeHarnessConfig({
+    enabled: Boolean(config.claudeCode?.enabled),
+    routingMode: config.claudeCode?.routingMode === 'settings' ? 'settings' : 'shim',
+    baseUrl
+  });
   const codex = syncCodexHarnessConfig({
     enabled: Boolean(config.codex?.enabled),
     model: String(config.codex?.model || ''),
+    routingMode: config.codex?.routingMode === 'global' ? 'global' : 'profile',
+    cleanLegacyOverrides: Boolean(opts?.cleanLegacyCodexOverrides),
     baseUrl
   });
   const hermes = syncHermesHarnessConfig({
     enabled: Boolean(config.hermes?.enabled),
     model: String(config.hermes?.model || 'local-router/fallback-models'),
     syncProfiles: config.hermes?.syncProfiles !== false,
+    setDefaultModel: Boolean(config.hermes?.setDefaultModel),
     baseUrl
   });
   const piModelId = String(config.pi?.model || 'local-router/fallback-models');
@@ -2636,13 +2648,14 @@ function applyAgentHarnessState(config: AgentProxyConfig) {
   const pi = syncPiHarnessConfig({
     enabled: Boolean(config.pi?.enabled),
     model: piModelId,
+    setDefaultModel: Boolean(config.pi?.setDefaultModel),
     baseUrl,
     modelSpecsById: {
       [piModelId]: resolveLivePiSpec(piModelId),
       'local-router/fallback-models': resolveLivePiSpec('local-router/fallback-models')
     }
   });
-  return { env, codex, hermes, pi };
+  return { env, claude, codex, hermes, pi };
 }
 
 app.get('/api/agents-proxy', (req: Request, res: Response) => {
@@ -2680,8 +2693,20 @@ app.put('/api/agents-proxy', (req: Request, res: Response) => {
   const incoming = req.body ?? {};
 
   if (incoming.claudeCode) {
+    if (typeof incoming.claudeCode !== 'object' || Array.isArray(incoming.claudeCode)) {
+      return res.status(400).json({ error: 'claudeCode must be an object.' });
+    }
+    if (incoming.claudeCode.enabled !== undefined && typeof incoming.claudeCode.enabled !== 'boolean') {
+      return res.status(400).json({ error: 'claudeCode.enabled must be a boolean.' });
+    }
     if (typeof incoming.claudeCode.enabled === 'boolean') {
       current.claudeCode.enabled = incoming.claudeCode.enabled;
+    }
+    if (incoming.claudeCode.routingMode !== undefined) {
+      if (incoming.claudeCode.routingMode !== 'shim' && incoming.claudeCode.routingMode !== 'settings') {
+        return res.status(400).json({ error: 'claudeCode.routingMode must be "shim" or "settings".' });
+      }
+      current.claudeCode.routingMode = incoming.claudeCode.routingMode;
     }
     if (incoming.claudeCode.models && typeof incoming.claudeCode.models === 'object') {
       for (const slot of ['default', 'opus1m', 'sonnet', 'sonnet5_1m', 'haiku'] as const) {
@@ -2695,10 +2720,16 @@ app.put('/api/agents-proxy', (req: Request, res: Response) => {
   if (incoming.codex !== undefined) {
     const err = validateHarnessModelUpdate('codex', incoming.codex, current.codex);
     if (err) return res.status(400).json({ error: err });
+    if (incoming.codex.routingMode !== undefined) {
+      if (incoming.codex.routingMode !== 'profile' && incoming.codex.routingMode !== 'global') {
+        return res.status(400).json({ error: 'codex.routingMode must be "profile" or "global".' });
+      }
+      current.codex.routingMode = incoming.codex.routingMode;
+    }
   }
 
   if (incoming.hermes !== undefined) {
-    const hermesTarget = current.hermes || { enabled: false, model: 'local-router/fallback-models', syncProfiles: true };
+    const hermesTarget = current.hermes || { enabled: false, model: 'local-router/fallback-models', syncProfiles: true, setDefaultModel: false };
     const err = validateHarnessModelUpdate('hermes', incoming.hermes, hermesTarget);
     if (err) return res.status(400).json({ error: err });
     if (incoming.hermes.syncProfiles !== undefined) {
@@ -2707,13 +2738,25 @@ app.put('/api/agents-proxy', (req: Request, res: Response) => {
       }
       hermesTarget.syncProfiles = incoming.hermes.syncProfiles;
     }
+    if (incoming.hermes.setDefaultModel !== undefined) {
+      if (typeof incoming.hermes.setDefaultModel !== 'boolean') {
+        return res.status(400).json({ error: 'hermes.setDefaultModel must be a boolean.' });
+      }
+      hermesTarget.setDefaultModel = incoming.hermes.setDefaultModel;
+    }
     current.hermes = hermesTarget;
   }
 
   if (incoming.pi !== undefined) {
-    const piTarget = current.pi || { enabled: false, model: 'local-router/fallback-models' };
+    const piTarget = current.pi || { enabled: false, model: 'local-router/fallback-models', setDefaultModel: false };
     const err = validateHarnessModelUpdate('pi', incoming.pi, piTarget);
     if (err) return res.status(400).json({ error: err });
+    if (incoming.pi.setDefaultModel !== undefined) {
+      if (typeof incoming.pi.setDefaultModel !== 'boolean') {
+        return res.status(400).json({ error: 'pi.setDefaultModel must be a boolean.' });
+      }
+      piTarget.setDefaultModel = incoming.pi.setDefaultModel;
+    }
     current.pi = piTarget;
   }
 
@@ -2728,6 +2771,7 @@ app.put('/api/agents-proxy', (req: Request, res: Response) => {
   const applied = applyAgentHarnessState(current);
   const errors = [
     applied.env.ok ? null : applied.env.error,
+    applied.claude.ok ? null : applied.claude.error,
     applied.codex.ok ? null : applied.codex.error,
     applied.hermes.ok ? null : applied.hermes.error,
     applied.pi.ok ? null : applied.pi.error
@@ -2738,6 +2782,60 @@ app.put('/api/agents-proxy', (req: Request, res: Response) => {
     config: current,
     applied,
     warnings: errors
+  });
+});
+
+app.post('/api/agents-proxy/clean-native', (req: Request, res: Response) => {
+  const rawHarness = String(req.body?.harness || 'all').toLowerCase().trim();
+  const validTargets = ['claude', 'codex', 'hermes', 'pi', 'all'] as const;
+  if (!(validTargets as readonly string[]).includes(rawHarness)) {
+    return res.status(400).json({ error: 'harness must be claude, codex, hermes, pi, or all.' });
+  }
+  const disableRequested = req.body?.disable === true;
+  const targets = rawHarness === 'all' ? ['claude', 'codex', 'hermes', 'pi'] : [rawHarness];
+  const current = loadAgentProxyConfig();
+
+  for (const target of targets) {
+    if (target === 'claude' && (disableRequested || current.claudeCode.routingMode === 'settings')) {
+      current.claudeCode.enabled = false;
+    }
+    if (target === 'codex' && (disableRequested || current.codex.routingMode === 'global')) {
+      current.codex.enabled = false;
+    }
+    if (target === 'hermes' && current.hermes && (disableRequested || current.hermes.setDefaultModel)) {
+      current.hermes.enabled = false;
+    }
+    if (target === 'pi' && current.pi && (disableRequested || current.pi.setDefaultModel)) {
+      current.pi.enabled = false;
+    }
+  }
+
+  saveAgentProxyConfig(current);
+  if (deps.agentProxyConfig) {
+    deps.agentProxyConfig.claudeCode = current.claudeCode;
+    deps.agentProxyConfig.codex = current.codex;
+    deps.agentProxyConfig.hermes = current.hermes;
+    deps.agentProxyConfig.pi = current.pi;
+  }
+
+  const applied = applyAgentHarnessState(current, {
+    cleanLegacyCodexOverrides: targets.includes('codex')
+  });
+  const errors = [
+    applied.env.ok ? null : applied.env.error,
+    applied.claude.ok ? null : applied.claude.error,
+    applied.codex.ok ? null : applied.codex.error,
+    applied.hermes.ok ? null : applied.hermes.error,
+    applied.pi.ok ? null : applied.pi.error
+  ].filter(Boolean);
+
+  return res.json({
+    ok: errors.length === 0,
+    cleanedAt: new Date().toISOString(),
+    config: current,
+    applied,
+    warnings: errors,
+    status: collectAgentHarnessStatus(current, { baseUrl: agentHarnessBaseUrl() })
   });
 });
 
@@ -2754,9 +2852,9 @@ app.post('/api/agents-proxy/verify', async (req: Request, res: Response) => {
 app.post('/api/agents-proxy/sync-env', (req: Request, res: Response) => {
   const config = loadAgentProxyConfig();
   const applied = applyAgentHarnessState(config);
-  if (!applied.env.ok && !applied.codex.ok && !applied.hermes.ok && !applied.pi.ok) {
+  if (!applied.env.ok && !applied.claude.ok && !applied.codex.ok && !applied.hermes.ok && !applied.pi.ok) {
     return res.status(500).json({
-      error: applied.env.error || applied.codex.error || applied.hermes.error || applied.pi.error || 'Failed to synchronize agent environment'
+      error: applied.env.error || applied.claude.error || applied.codex.error || applied.hermes.error || applied.pi.error || 'Failed to synchronize agent environment'
     });
   }
   return res.json({

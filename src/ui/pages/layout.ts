@@ -2050,10 +2050,46 @@ export function renderLayout(
           selectEl.value = currentVal;
         }
 
+        function renderUnmanagedBanner(elId, title, warnings, harness, buttonLabel) {
+          const warnEl = document.getElementById(elId);
+          if (!warnEl) return;
+          warnEl.textContent = '';
+          if (Array.isArray(warnings) && warnings.length > 0) {
+            warnEl.style.display = 'flex';
+            warnEl.style.alignItems = 'center';
+            warnEl.style.justifyContent = 'space-between';
+            warnEl.style.gap = '10px';
+            warnEl.style.flexWrap = 'wrap';
+            const msgDiv = document.createElement('div');
+            msgDiv.style.flex = '1';
+            msgDiv.style.minWidth = '220px';
+            const strong = document.createElement('strong');
+            strong.textContent = String(title) + ': ';
+            msgDiv.appendChild(strong);
+            msgDiv.appendChild(document.createTextNode(warnings.map(function(w) { return String(w); }).join(' ')));
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'button-secondary';
+            btn.style.padding = '4px 10px';
+            btn.style.fontSize = '12px';
+            btn.style.whiteSpace = 'nowrap';
+            btn.textContent = String(buttonLabel);
+            btn.addEventListener('click', function() {
+              cleanHarnessNative(harness, false);
+            });
+            warnEl.appendChild(msgDiv);
+            warnEl.appendChild(btn);
+          } else {
+            warnEl.style.display = 'none';
+          }
+        }
+
         function renderClaudeHarness(s) {
           const cli = s.cli || {};
           const env = s.env || {};
           const interception = s.interception || {};
+          const config = s.config || {};
+          const mode = interception.routingMode === 'settings' ? 'settings' : 'shim';
           const quickEl = document.getElementById('claudeQuickShimToggle');
           if (quickEl) quickEl.checked = Boolean(interception.enabled);
           setHarnessBadge('claudeCliState', cli.found ? 'found' : 'not installed', cli.found ? 'good' : 'bad');
@@ -2061,7 +2097,7 @@ export function renderLayout(
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'claudeInterceptState',
-            interception.enabled ? 'remapping slots' : 'off (native passthrough)',
+            interception.enabled ? (mode === 'settings' ? 'global settings + 5 slots' : 'shim + 5 slots') : 'off (native passthrough)',
             interception.enabled ? 'good' : 'plain'
           );
           const envText = interception.enabled
@@ -2070,6 +2106,28 @@ export function renderLayout(
           setHarnessBadge('claudeEnvState', envText, env.applied ? 'good' : 'bad');
           const envEl = document.getElementById('claudeEnvState');
           if (envEl && env.envScriptPath) envEl.title = env.envScriptPath;
+          const settingsState = config.settingsState || 'missing';
+          let cfgText = 'clean (native)';
+          let cfgTone = 'good';
+          if (interception.enabled && mode === 'settings') {
+            cfgText = settingsState === 'present' ? 'settings.json wired' : settingsState;
+            cfgTone = settingsState === 'present' ? 'good' : 'bad';
+          } else if (settingsState === 'present' || settingsState === 'stale') {
+            cfgText = 'loopback override';
+            cfgTone = 'bad';
+          }
+          setHarnessBadge('claudeConfigState', cfgText, cfgTone);
+          const cfgEl = document.getElementById('claudeConfigState');
+          if (cfgEl && config.settingsPath) cfgEl.title = config.settingsPath;
+          const unmanaged = config.unmanagedOverride || {};
+          const showWarn = (!interception.enabled || mode === 'shim') && Array.isArray(unmanaged.warnings) && unmanaged.warnings.length > 0;
+          renderUnmanagedBanner(
+            'claudeUnmanagedWarning',
+            'Note for native Claude subscription',
+            showWarn ? unmanaged.warnings : [],
+            'claude',
+            'Clean settings.json'
+          );
         }
 
         function renderCodexHarness(s) {
@@ -2077,6 +2135,7 @@ export function renderLayout(
           const env = s.env || {};
           const interception = s.interception || {};
           const config = s.config || {};
+          const mode = interception.routingMode === 'global' ? 'global' : 'profile';
           const quickEl = document.getElementById('codexQuickShimToggle');
           if (quickEl) quickEl.checked = Boolean(interception.enabled);
           setHarnessBadge('codexCliState', cli.found ? 'found' : 'not installed', cli.found ? 'good' : 'bad');
@@ -2084,7 +2143,7 @@ export function renderLayout(
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'codexInterceptState',
-            interception.enabled ? 'profile ' + (interception.model || 'local-router/fallback-models') : 'off (native passthrough)',
+            interception.enabled ? (mode + ' → ' + (interception.model || 'local-router/fallback-models')) : 'off (native passthrough)',
             interception.enabled ? 'good' : 'plain'
           );
           const envText = interception.enabled
@@ -2099,7 +2158,7 @@ export function renderLayout(
             text = 'provider conflict';
             tone = 'bad';
           } else if (config.providerBlock === 'present' && config.profile === 'present') {
-            text = 'provider + profile';
+            text = mode === 'global' ? 'global + profile' : 'provider + profile';
             tone = interception.enabled ? 'good' : 'plain';
           } else if (config.providerBlock === 'present') {
             text = 'profile ' + (config.profile || 'missing');
@@ -2108,21 +2167,26 @@ export function renderLayout(
             text = 'provider missing';
             tone = 'bad';
           }
+          const unmanaged = config.unmanagedOverride || {};
+          const warnings = Array.isArray(unmanaged.warnings) ? unmanaged.warnings : [];
+          if (!interception.enabled && warnings.length > 0 && tone === 'good') {
+            text = 'unmanaged override';
+            tone = 'bad';
+          }
           setHarnessBadge('codexConfigState', text, tone);
           const cfgEl = document.getElementById('codexConfigState');
           if (cfgEl) cfgEl.title = config.configPath || '';
-          const warnEl = document.getElementById('codexUnmanagedWarning');
-          const unmanaged = config.unmanagedOverride || {};
-          const warnings = Array.isArray(unmanaged.warnings) ? unmanaged.warnings : [];
-          if (warnEl) {
-            if (!interception.enabled && warnings.length > 0) {
-              warnEl.style.display = 'block';
-              warnEl.innerHTML = '<strong>Note for native Codex subscription:</strong> ' + warnings.map(function(w) { return escapeHtml(w); }).join(' ');
-            } else {
-              warnEl.style.display = 'none';
-              warnEl.innerHTML = '';
-            }
-          }
+          // Surface warnings whenever Codex is OFF, or when Codex is in profile
+          // mode while top-level config.toml still pins ollama/local-router
+          // (which blocks Orca Codex OAuth).
+          const showWarn = (!interception.enabled || mode === 'profile') && warnings.length > 0;
+          renderUnmanagedBanner(
+            'codexUnmanagedWarning',
+            'Note for native Codex subscription',
+            showWarn ? warnings : [],
+            'codex',
+            'Clean for Native Codex'
+          );
         }
 
         function renderHermesHarness(s) {
@@ -2136,7 +2200,7 @@ export function renderLayout(
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'hermesInterceptState',
-            interception.enabled ? 'provider ' + (interception.model || 'local-router/fallback-models') : 'off (native)',
+            interception.enabled ? ((interception.setDefaultModel ? 'default ' : 'provider ') + (interception.model || 'local-router/fallback-models')) : 'off (native)',
             interception.enabled ? 'good' : 'plain'
           );
           const ctxProfiles = Array.isArray(config.profiles) ? config.profiles.filter(function(p) { return p && p.isContextProfile; }) : [];
@@ -2145,10 +2209,23 @@ export function renderLayout(
           if (ctxProfiles.length > 0 && (interception.enabled || wiredProfiles > 0)) {
             text += ' (' + wiredProfiles + '/' + ctxProfiles.length + ' ctx)';
           }
-          const tone = interception.enabled ? (config.providerPresent ? 'good' : 'bad') : (config.providerPresent ? 'plain' : 'good');
+          const unmanaged = config.unmanagedOverride || {};
+          const warnings = Array.isArray(unmanaged.warnings) ? unmanaged.warnings : [];
+          let tone = interception.enabled ? (config.providerPresent ? 'good' : 'bad') : (config.providerPresent ? 'plain' : 'good');
+          if (!interception.enabled && warnings.length > 0) {
+            text = 'dangling local-router';
+            tone = 'bad';
+          }
           setHarnessBadge('hermesConfigState', text, tone);
           const cfgEl = document.getElementById('hermesConfigState');
           if (cfgEl) cfgEl.title = config.configPath || '';
+          renderUnmanagedBanner(
+            'hermesUnmanagedWarning',
+            'Note for native Hermes config',
+            !interception.enabled ? warnings : [],
+            'hermes',
+            'Clean Hermes Config'
+          );
         }
 
         function renderPiHarness(s) {
@@ -2162,15 +2239,60 @@ export function renderLayout(
           if (cliEl) cliEl.title = cli.path || 'Not on PATH';
           setHarnessBadge(
             'piInterceptState',
-            interception.enabled ? 'model ' + (interception.model || 'local-router/fallback-models') : 'off (native)',
+            interception.enabled ? ((interception.setDefaultModel ? 'default ' : 'model ') + (interception.model || 'local-router/fallback-models')) : 'off (native)',
             interception.enabled ? 'good' : 'plain'
           );
           const state = config.providerState || 'missing';
-          const text = state === 'present' ? 'models.json wired' : (interception.enabled ? state : 'clean (native)');
-          const tone = interception.enabled ? (state === 'present' ? 'good' : 'bad') : (state === 'present' ? 'plain' : 'good');
+          const unmanaged = config.unmanagedOverride || {};
+          const warnings = Array.isArray(unmanaged.warnings) ? unmanaged.warnings : [];
+          let text = state === 'present' ? 'models.json wired' : (interception.enabled ? state : 'clean (native)');
+          let tone = interception.enabled ? (state === 'present' ? 'good' : 'bad') : (state === 'present' ? 'plain' : 'good');
+          if (!interception.enabled && warnings.length > 0) {
+            text = 'settings override';
+            tone = 'bad';
+          }
           setHarnessBadge('piConfigState', text, tone);
           const cfgEl = document.getElementById('piConfigState');
           if (cfgEl) cfgEl.title = config.modelsPath || '';
+          renderUnmanagedBanner(
+            'piUnmanagedWarning',
+            'Note for native pi config',
+            !interception.enabled ? warnings : [],
+            'pi',
+            'Clean pi Settings'
+          );
+        }
+
+        async function cleanHarnessNative(harness, disableAll) {
+          try {
+            const res = await fetch('/api/agents-proxy/clean-native', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ harness: harness || 'all', disable: Boolean(disableAll) })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data && data.error ? data.error : 'Native cleanup failed');
+            agentProxyConfig = data.config || agentProxyConfig;
+            await loadAgentProxyConfig();
+            await loadAgentHarnessStatus();
+            const warnings = Array.isArray(data.warnings) ? data.warnings.filter(Boolean) : [];
+            if (warnings.length > 0) {
+              setMessage(warnings.join(' '), 'error');
+            } else {
+              setMessage(
+                disableAll
+                  ? 'All CLI shims disabled and native configs restored.'
+                  : ('Cleaned Local Router overrides for ' + escapeHtml(String(harness || 'all')) + '.'),
+                'success'
+              );
+            }
+          } catch (err) {
+            setMessage(err.message || String(err), 'error');
+          }
+        }
+
+        function disableAllHarnessShims() {
+          cleanHarnessNative('all', true);
         }
 
         function quickToggleHarnessShim(harness, enabled) {
@@ -2268,7 +2390,9 @@ export function renderLayout(
         async function saveCodexAgentConfig() {
           const toggleEl = document.getElementById('codexProxyToggle');
           const modelEl = document.getElementById('codexModelSelect');
+          const modeEl = document.getElementById('codexRoutingModeSelect');
           const enabled = Boolean(toggleEl && toggleEl.checked);
+          const routingMode = (modeEl && modeEl.value === 'global') ? 'global' : 'profile';
           try {
             const res = await fetch('/api/agents-proxy', {
               method: 'PUT',
@@ -2276,7 +2400,8 @@ export function renderLayout(
               body: JSON.stringify({
                 codex: {
                   enabled: enabled,
-                  model: (modelEl && modelEl.value) || 'local-router/fallback-models'
+                  model: (modelEl && modelEl.value) || 'local-router/fallback-models',
+                  routingMode: routingMode
                 }
               })
             });
@@ -2289,7 +2414,7 @@ export function renderLayout(
               setMessage(warnings.join(' '), 'error');
               return false;
             }
-            setMessage('Codex configuration saved.', 'success');
+            setMessage(enabled ? ('Codex shimming enabled (' + routingMode + ' mode).') : 'Codex shimming disabled — native config restored.', 'success');
             loadAgentProxyConfig();
             return true;
           } catch (err) {
@@ -2320,8 +2445,10 @@ export function renderLayout(
           const toggleEl = document.getElementById('hermesProxyToggle');
           const modelEl = document.getElementById('hermesModelSelect');
           const syncEl = document.getElementById('hermesSyncProfilesToggle');
+          const defaultEl = document.getElementById('hermesSetDefaultToggle');
           const enabled = Boolean(toggleEl && toggleEl.checked);
           const syncProfiles = syncEl ? Boolean(syncEl.checked) : true;
+          const setDefaultModel = defaultEl ? Boolean(defaultEl.checked) : false;
           try {
             const res = await fetch('/api/agents-proxy', {
               method: 'PUT',
@@ -2330,7 +2457,8 @@ export function renderLayout(
                 hermes: {
                   enabled: enabled,
                   model: (modelEl && modelEl.value) || 'local-router/fallback-models',
-                  syncProfiles: syncProfiles
+                  syncProfiles: syncProfiles,
+                  setDefaultModel: setDefaultModel
                 }
               })
             });
@@ -2343,7 +2471,7 @@ export function renderLayout(
               setMessage(warnings.join(' '), 'error');
               return false;
             }
-            setMessage('Hermes configuration saved.', 'success');
+            setMessage(enabled ? 'Hermes configuration saved.' : 'Hermes Local Router wiring disabled — native config restored.', 'success');
             loadAgentProxyConfig();
             return true;
           } catch (err) {
@@ -2373,7 +2501,9 @@ export function renderLayout(
         async function savePiAgentConfig() {
           const toggleEl = document.getElementById('piProxyToggle');
           const modelEl = document.getElementById('piModelSelect');
+          const defaultEl = document.getElementById('piSetDefaultToggle');
           const enabled = Boolean(toggleEl && toggleEl.checked);
+          const setDefaultModel = defaultEl ? Boolean(defaultEl.checked) : false;
           try {
             const res = await fetch('/api/agents-proxy', {
               method: 'PUT',
@@ -2381,7 +2511,8 @@ export function renderLayout(
               body: JSON.stringify({
                 pi: {
                   enabled: enabled,
-                  model: (modelEl && modelEl.value) || 'local-router/fallback-models'
+                  model: (modelEl && modelEl.value) || 'local-router/fallback-models',
+                  setDefaultModel: setDefaultModel
                 }
               })
             });
@@ -2394,7 +2525,7 @@ export function renderLayout(
               setMessage(warnings.join(' '), 'error');
               return false;
             }
-            setMessage('pi configuration saved.', 'success');
+            setMessage(enabled ? 'pi configuration saved.' : 'pi Local Router wiring disabled — native settings restored.', 'success');
             loadAgentProxyConfig();
             return true;
           } catch (err) {
@@ -2447,8 +2578,11 @@ export function renderLayout(
             const statusEl = document.getElementById('claudeProxyStatus');
 
             const isEnabled = Boolean(agentProxyConfig && agentProxyConfig.claudeCode && agentProxyConfig.claudeCode.enabled);
+            const claudeMode = (agentProxyConfig && agentProxyConfig.claudeCode && agentProxyConfig.claudeCode.routingMode === 'settings') ? 'settings' : 'shim';
             if (toggleEl) toggleEl.checked = isEnabled;
             if (fieldsEl) fieldsEl.style.display = isEnabled ? 'block' : 'none';
+            const claudeModeEl = document.getElementById('claudeRoutingModeSelect');
+            if (claudeModeEl) claudeModeEl.value = claudeMode;
 
             const slots = [
               { id: 'claudeModelDefault', key: 'default' },
@@ -2465,20 +2599,25 @@ export function renderLayout(
             });
 
             if (statusEl) {
-              statusEl.textContent = isEnabled ? 'Proxy Active — remapping 5 slots' : 'Disabled (client passthrough)';
+              statusEl.textContent = isEnabled
+                ? ('Proxy Active (' + (claudeMode === 'settings' ? 'settings.json + shim' : 'shim + env.sh') + ') — remapping 5 slots')
+                : 'Disabled (native passthrough)';
             }
 
             const codex = (agentProxyConfig && agentProxyConfig.codex) || {};
             const codexEnabled = Boolean(codex.enabled);
+            const codexMode = codex.routingMode === 'global' ? 'global' : 'profile';
             const codexToggle = document.getElementById('codexProxyToggle');
             const codexFields = document.getElementById('codexConfigFields');
             const codexStatus = document.getElementById('codexProxyStatus');
+            const codexModeEl = document.getElementById('codexRoutingModeSelect');
             if (codexToggle) codexToggle.checked = codexEnabled;
             if (codexFields) codexFields.style.display = codexEnabled ? 'block' : 'none';
+            if (codexModeEl) codexModeEl.value = codexMode;
             if (codexStatus) {
               codexStatus.textContent = codexEnabled
-                ? 'Profile active — ' + (codex.model || 'local-router/fallback-models')
-                : 'Disabled (plain codex config)';
+                ? ((codexMode === 'global' ? 'Global config.toml' : 'Profile & shim') + ' — ' + (codex.model || 'local-router/fallback-models'))
+                : 'Disabled (native Codex subscription)';
             }
             fillAgentModelSelect(
               document.getElementById('codexModelSelect'),
@@ -2493,12 +2632,14 @@ export function renderLayout(
             const hermesFields = document.getElementById('hermesConfigFields');
             const hermesStatus = document.getElementById('hermesProxyStatus');
             const hermesSync = document.getElementById('hermesSyncProfilesToggle');
+            const hermesDefault = document.getElementById('hermesSetDefaultToggle');
             if (hermesToggle) hermesToggle.checked = hermesEnabled;
             if (hermesFields) hermesFields.style.display = hermesEnabled ? 'block' : 'none';
             if (hermesSync) hermesSync.checked = hermes.syncProfiles !== false;
+            if (hermesDefault) hermesDefault.checked = Boolean(hermes.setDefaultModel);
             if (hermesStatus) {
               hermesStatus.textContent = hermesEnabled
-                ? 'Provider active — ' + (hermes.model || 'local-router/fallback-models')
+                ? ((hermes.setDefaultModel ? 'Default + provider active — ' : 'Provider active — ') + (hermes.model || 'local-router/fallback-models'))
                 : 'Disabled';
             }
             fillAgentModelSelect(
@@ -2513,11 +2654,13 @@ export function renderLayout(
             const piToggle = document.getElementById('piProxyToggle');
             const piFields = document.getElementById('piConfigFields');
             const piStatus = document.getElementById('piProxyStatus');
+            const piDefault = document.getElementById('piSetDefaultToggle');
             if (piToggle) piToggle.checked = piEnabled;
             if (piFields) piFields.style.display = piEnabled ? 'block' : 'none';
+            if (piDefault) piDefault.checked = Boolean(piCfg.setDefaultModel);
             if (piStatus) {
               piStatus.textContent = piEnabled
-                ? 'Provider active — ' + (piCfg.model || 'local-router/fallback-models')
+                ? ((piCfg.setDefaultModel ? 'Default + provider active — ' : 'Provider active — ') + (piCfg.model || 'local-router/fallback-models'))
                 : 'Disabled';
             }
             fillAgentModelSelect(
@@ -2541,6 +2684,8 @@ export function renderLayout(
           if (fieldsEl) fieldsEl.style.display = enabled ? 'block' : 'none';
 
           try {
+            const modeEl = document.getElementById('claudeRoutingModeSelect');
+            const routingMode = (modeEl && modeEl.value === 'settings') ? 'settings' : 'shim';
             const defEl = document.getElementById('claudeModelDefault');
             const opusEl = document.getElementById('claudeModelOpus1m');
             const sonnetEl = document.getElementById('claudeModelSonnet');
@@ -2550,6 +2695,7 @@ export function renderLayout(
             const payload = {
               claudeCode: {
                 enabled: enabled,
+                routingMode: routingMode,
                 models: {
                   default: (defEl && defEl.value) || 'local-router/fallback-models',
                   opus1m: (opusEl && opusEl.value) || 'local-router/fallback-models',
@@ -2567,9 +2713,13 @@ export function renderLayout(
             const resData = await res.json();
             if (!res.ok) throw new Error(resData && resData.error ? resData.error : 'Failed to update Claude Code proxy');
             agentProxyConfig = resData.config;
-            if (statusEl) statusEl.textContent = enabled ? 'Proxy Active — remapping 5 slots' : 'Disabled (client passthrough)';
+            if (statusEl) {
+              statusEl.textContent = enabled
+                ? ('Proxy Active (' + (routingMode === 'settings' ? 'settings.json + shim' : 'shim + env.sh') + ') — remapping 5 slots')
+                : 'Disabled (native passthrough)';
+            }
             loadAgentHarnessStatus();
-            setMessage('Claude Code proxy ' + (enabled ? 'enabled' : 'disabled') + '.', 'success');
+            setMessage('Claude Code proxy ' + (enabled ? ('enabled (' + routingMode + ').') : 'disabled — native config restored.'), 'success');
           } catch (err) {
             setMessage(err.message || String(err), 'error');
             if (toggleEl) toggleEl.checked = !enabled;
@@ -2580,6 +2730,8 @@ export function renderLayout(
           try {
             const toggleEl = document.getElementById('claudeProxyToggle');
             const enabled = Boolean(toggleEl && toggleEl.checked);
+            const modeEl = document.getElementById('claudeRoutingModeSelect');
+            const routingMode = (modeEl && modeEl.value === 'settings') ? 'settings' : 'shim';
             const defEl = document.getElementById('claudeModelDefault');
             const opusEl = document.getElementById('claudeModelOpus1m');
             const sonnetEl = document.getElementById('claudeModelSonnet');
@@ -2589,6 +2741,7 @@ export function renderLayout(
             const payload = {
               claudeCode: {
                 enabled: enabled,
+                routingMode: routingMode,
                 models: {
                   default: (defEl && defEl.value) || 'local-router/fallback-models',
                   opus1m: (opusEl && opusEl.value) || 'local-router/fallback-models',

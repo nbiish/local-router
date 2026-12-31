@@ -1,9 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import {
+  loadNativeSnapshots,
+  resolveNativeSnapshotPath,
+  saveNativeSnapshots
+} from './agent-native-snapshots';
 
 /**
- * Managed `pi` CLI wiring (`~/.pi/agent/models.json`).
+ * Managed `pi` CLI wiring (`~/.pi/agent/models.json` + optional
+ * `~/.pi/agent/settings.json` defaultProvider/defaultModel management).
  *
  * `pi` resolves custom OpenAI-compatible endpoints from `providers.<name>` in
  * `models.json`. Adding a `local-router` provider entry pointing at loopback
@@ -11,6 +17,12 @@ import os from 'node:os';
  * lets `pi --model local-router/fallback-models` (and any configured route/model)
  * resolve cleanly on Windows, macOS, and Linux without touching other providers
  * or overwriting existing keys.
+ *
+ * When `setDefaultModel` is enabled, Local Router also snapshots prior native
+ * `defaultProvider` / `defaultModel` in `~/.pi/agent/settings.json` and points
+ * pi's default at `local-router`. Toggling pi OFF removes `providers["local-router"]`
+ * from `models.json`, restores the snapshotted native defaults, and cleans any
+ * stale `local-router` / `ollama`+`local-router/*` overrides in `settings.json`.
  */
 
 export const PI_PROVIDER_ID = 'local-router';
@@ -18,30 +30,47 @@ export const PI_DEFAULT_MODEL = 'local-router/fallback-models';
 
 export type PiProviderState = 'present' | 'missing' | 'stale' | 'invalid';
 
+export type PiUnmanagedOverride = {
+  defaultProvider: string | null;
+  defaultModel: string | null;
+  warnings: string[];
+};
+
 export type PiHarnessState = {
   dir: string;
   modelsPath: string;
+  settingsPath: string;
   providerState: PiProviderState;
   baseUrl: string | null;
   models: string[];
   hasFallbackRoute: boolean;
+  settingsDefaultProvider: string | null;
+  settingsDefaultModel: string | null;
+  unmanagedOverride: PiUnmanagedOverride;
 };
 
 export type PiSyncResult = {
   ok: boolean;
   enabled: boolean;
   modelsPath: string;
+  settingsPath: string;
   changed: boolean;
+  cleanedOverrides: string[];
   error?: string;
 };
 
-export function piAgentDir(override?: string): string {
+export function piAgentDir(override?: string, homeDir?: string): string {
   const explicit = (override || process.env.PI_CODING_AGENT_DIR || '').trim();
-  return explicit ? path.resolve(explicit) : path.join(os.homedir(), '.pi', 'agent');
+  if (explicit) return path.resolve(explicit);
+  return path.join(homeDir ? path.resolve(homeDir) : os.homedir(), '.pi', 'agent');
 }
 
 export function piModelsPath(override?: string): string {
   return path.join(piAgentDir(override), 'models.json');
+}
+
+export function piSettingsPath(override?: string): string {
+  return path.join(piAgentDir(override), 'settings.json');
 }
 
 export function isLoopbackUrl(rawUrl: string): boolean {
@@ -69,6 +98,12 @@ function validateModelId(model: string): string {
     throw new Error('pi model must be a single non-empty model id (200 chars max).');
   }
   return clean;
+}
+
+function isLocalRouterPiDefaults(provider: string | null, model: string | null): boolean {
+  if (provider === PI_PROVIDER_ID) return true;
+  if (model && model.startsWith('local-router/')) return true;
+  return false;
 }
 
 export type PiModelSpecOverride = {
@@ -106,19 +141,86 @@ function buildPiModelSpec(id: string, override?: PiModelSpecOverride) {
   };
 }
 
-export function readPiHarnessState(opts?: { piAgentDir?: string; baseUrl?: string }): PiHarnessState {
-  const dir = piAgentDir(opts?.piAgentDir);
+function readPiSettingsDefaults(settingsPath: string): {
+  defaultProvider: string | null;
+  defaultModel: string | null;
+  unmanagedOverride: PiUnmanagedOverride;
+} {
+  if (!fs.existsSync(settingsPath)) {
+    return {
+      defaultProvider: null,
+      defaultModel: null,
+      unmanagedOverride: { defaultProvider: null, defaultModel: null, warnings: [] }
+    };
+  }
+  try {
+    const raw = fs.readFileSync(settingsPath, 'utf8');
+    const parsed = raw.trim() ? JSON.parse(raw) : {};
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        defaultProvider: null,
+        defaultModel: null,
+        unmanagedOverride: { defaultProvider: null, defaultModel: null, warnings: [] }
+      };
+    }
+    const defaultProvider = typeof parsed.defaultProvider === 'string' && parsed.defaultProvider.trim()
+      ? parsed.defaultProvider.trim()
+      : null;
+    const defaultModel = typeof parsed.defaultModel === 'string' && parsed.defaultModel.trim()
+      ? parsed.defaultModel.trim()
+      : null;
+
+    const warnings: string[] = [];
+    const providerIsLocal = defaultProvider === PI_PROVIDER_ID || (defaultProvider === 'ollama' && Boolean(defaultModel && defaultModel.startsWith('local-router/')));
+    const modelIsLocal = Boolean(defaultModel && defaultModel.startsWith('local-router/'));
+    if (providerIsLocal) {
+      warnings.push(`~/.pi/agent/settings.json sets defaultProvider = "${defaultProvider}" pointing at Local Router — clean or choose a native provider when pi Local Router wiring is OFF.`);
+    }
+    if (modelIsLocal) {
+      warnings.push(`~/.pi/agent/settings.json sets defaultModel = "${defaultModel}".`);
+    }
+
+    return {
+      defaultProvider,
+      defaultModel,
+      unmanagedOverride: {
+        defaultProvider: providerIsLocal ? defaultProvider : null,
+        defaultModel: modelIsLocal ? defaultModel : null,
+        warnings
+      }
+    };
+  } catch {
+    return {
+      defaultProvider: null,
+      defaultModel: null,
+      unmanagedOverride: { defaultProvider: null, defaultModel: null, warnings: [] }
+    };
+  }
+}
+
+export function readPiHarnessState(opts?: {
+  piAgentDir?: string;
+  homeDir?: string;
+  baseUrl?: string;
+}): PiHarnessState {
+  const dir = piAgentDir(opts?.piAgentDir, opts?.homeDir);
   const modelsPath = path.join(dir, 'models.json');
+  const settingsPath = path.join(dir, 'settings.json');
   const expectedV1 = opts?.baseUrl ? `${opts.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1` : null;
+  const settingsInfo = readPiSettingsDefaults(settingsPath);
 
   if (!fs.existsSync(modelsPath)) {
     return {
       dir,
       modelsPath,
+      settingsPath,
       providerState: 'missing',
       baseUrl: null,
       models: [],
-      hasFallbackRoute: false
+      hasFallbackRoute: false,
+      settingsDefaultProvider: settingsInfo.defaultProvider,
+      settingsDefaultModel: settingsInfo.defaultModel,
+      unmanagedOverride: settingsInfo.unmanagedOverride
     };
   }
 
@@ -126,12 +228,34 @@ export function readPiHarnessState(opts?: { piAgentDir?: string; baseUrl?: strin
     const raw = fs.readFileSync(modelsPath, 'utf8');
     const parsed = raw.trim() ? JSON.parse(raw) : {};
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { dir, modelsPath, providerState: 'invalid', baseUrl: null, models: [], hasFallbackRoute: false };
+      return {
+        dir,
+        modelsPath,
+        settingsPath,
+        providerState: 'invalid',
+        baseUrl: null,
+        models: [],
+        hasFallbackRoute: false,
+        settingsDefaultProvider: settingsInfo.defaultProvider,
+        settingsDefaultModel: settingsInfo.defaultModel,
+        unmanagedOverride: settingsInfo.unmanagedOverride
+      };
     }
     const providers = (parsed as Record<string, any>).providers;
     const entry = providers && typeof providers === 'object' ? providers[PI_PROVIDER_ID] : null;
     if (!entry || typeof entry !== 'object') {
-      return { dir, modelsPath, providerState: 'missing', baseUrl: null, models: [], hasFallbackRoute: false };
+      return {
+        dir,
+        modelsPath,
+        settingsPath,
+        providerState: 'missing',
+        baseUrl: null,
+        models: [],
+        hasFallbackRoute: false,
+        settingsDefaultProvider: settingsInfo.defaultProvider,
+        settingsDefaultModel: settingsInfo.defaultModel,
+        unmanagedOverride: settingsInfo.unmanagedOverride
+      };
     }
     const entryBaseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : null;
     const models = Array.isArray(entry.models)
@@ -146,19 +270,27 @@ export function readPiHarnessState(opts?: { piAgentDir?: string; baseUrl?: strin
     return {
       dir,
       modelsPath,
+      settingsPath,
       providerState,
       baseUrl: entryBaseUrl,
       models,
-      hasFallbackRoute
+      hasFallbackRoute,
+      settingsDefaultProvider: settingsInfo.defaultProvider,
+      settingsDefaultModel: settingsInfo.defaultModel,
+      unmanagedOverride: settingsInfo.unmanagedOverride
     };
   } catch {
     return {
       dir,
       modelsPath,
+      settingsPath,
       providerState: 'invalid',
       baseUrl: null,
       models: [],
-      hasFallbackRoute: false
+      hasFallbackRoute: false,
+      settingsDefaultProvider: settingsInfo.defaultProvider,
+      settingsDefaultModel: settingsInfo.defaultModel,
+      unmanagedOverride: settingsInfo.unmanagedOverride
     };
   }
 }
@@ -176,41 +308,103 @@ function writeJsonAtomic(filePath: string, payload: unknown): void {
   }
 }
 
+function loadJsonObject(filePath: string): Record<string, any> | null {
+  if (!fs.existsSync(filePath)) return null;
+  const raw = fs.readFileSync(filePath, 'utf8');
+  if (!raw.trim()) return {};
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${filePath} is not a JSON object.`);
+  }
+  return parsed as Record<string, any>;
+}
+
 /**
- * Reconcile `~/.pi/agent/models.json` with Local Router's `pi` harness toggle.
- * Preserves every non-`local-router` provider in `models.json`.
+ * Reconcile `~/.pi/agent/models.json` (and optionally `settings.json`) with
+ * Local Router's `pi` harness toggle. Preserves every non-`local-router`
+ * provider in `models.json` and every unrelated key in `settings.json`.
  */
 export function syncPiHarnessConfig(opts: {
   enabled: boolean;
   model: string;
   baseUrl: string;
+  setDefaultModel?: boolean;
   piAgentDir?: string;
+  homeDir?: string;
+  snapshotPath?: string;
   modelSpecsById?: Record<string, PiModelSpecOverride | undefined>;
 }): PiSyncResult {
-  const dir = piAgentDir(opts.piAgentDir);
+  const dir = piAgentDir(opts.piAgentDir, opts.homeDir);
   const modelsPath = path.join(dir, 'models.json');
+  const settingsPath = path.join(dir, 'settings.json');
+  const snapshotFilePath = resolveNativeSnapshotPath({
+    snapshotPath: opts.snapshotPath,
+    homeDir: opts.homeDir,
+    isolatedDir: opts.piAgentDir
+  });
+
   const result: PiSyncResult = {
     ok: true,
     enabled: Boolean(opts.enabled),
     modelsPath,
-    changed: false
+    settingsPath,
+    changed: false,
+    cleanedOverrides: []
   };
 
   try {
+    const snapshots = loadNativeSnapshots(snapshotFilePath);
+
     if (!opts.enabled) {
-      if (!fs.existsSync(modelsPath)) return result;
-      const raw = fs.readFileSync(modelsPath, 'utf8');
-      const parsed = raw.trim() ? JSON.parse(raw) : {};
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return result;
+      if (fs.existsSync(modelsPath)) {
+        const doc = loadJsonObject(modelsPath);
+        if (doc && doc.providers && typeof doc.providers === 'object' && Object.prototype.hasOwnProperty.call(doc.providers, PI_PROVIDER_ID)) {
+          delete doc.providers[PI_PROVIDER_ID];
+          writeJsonAtomic(modelsPath, doc);
+          result.changed = true;
+        }
       }
-      const doc = parsed as Record<string, any>;
-      if (!doc.providers || typeof doc.providers !== 'object' || !Object.prototype.hasOwnProperty.call(doc.providers, PI_PROVIDER_ID)) {
-        return result;
+
+      if (fs.existsSync(settingsPath)) {
+        const settingsDoc = loadJsonObject(settingsPath);
+        if (settingsDoc) {
+          const before = JSON.stringify(settingsDoc);
+          const snap = snapshots.pi || null;
+          if (snap) {
+            if (snap.hadDefaultProvider && snap.defaultProvider) {
+              settingsDoc.defaultProvider = snap.defaultProvider;
+            } else {
+              delete settingsDoc.defaultProvider;
+            }
+            if (snap.hadDefaultModel && snap.defaultModel) {
+              settingsDoc.defaultModel = snap.defaultModel;
+            } else {
+              delete settingsDoc.defaultModel;
+            }
+            result.cleanedOverrides.push('settings.restored');
+          } else {
+            const curProv = typeof settingsDoc.defaultProvider === 'string' ? settingsDoc.defaultProvider.trim() : null;
+            const curModel = typeof settingsDoc.defaultModel === 'string' ? settingsDoc.defaultModel.trim() : null;
+            if (curProv === PI_PROVIDER_ID || (curProv === 'ollama' && Boolean(curModel && curModel.startsWith('local-router/')))) {
+              delete settingsDoc.defaultProvider;
+              result.cleanedOverrides.push('defaultProvider');
+            }
+            if (curModel && curModel.startsWith('local-router/')) {
+              delete settingsDoc.defaultModel;
+              result.cleanedOverrides.push('defaultModel');
+            }
+          }
+          if (JSON.stringify(settingsDoc) !== before) {
+            writeJsonAtomic(settingsPath, settingsDoc);
+            result.changed = true;
+          }
+        }
       }
-      delete doc.providers[PI_PROVIDER_ID];
-      writeJsonAtomic(modelsPath, doc);
-      result.changed = true;
+
+      if (snapshots.pi) {
+        delete snapshots.pi;
+        saveNativeSnapshots(snapshotFilePath, snapshots);
+      }
       return result;
     }
 
@@ -219,14 +413,8 @@ export function syncPiHarnessConfig(opts: {
 
     let doc: Record<string, any> = {};
     if (fs.existsSync(modelsPath)) {
-      const raw = fs.readFileSync(modelsPath, 'utf8');
-      if (raw.trim()) {
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return { ...result, ok: false, error: `${modelsPath} is not a JSON object.` };
-        }
-        doc = parsed as Record<string, any>;
-      }
+      const loaded = loadJsonObject(modelsPath);
+      if (loaded) doc = loaded;
     }
 
     if (!doc.providers || typeof doc.providers !== 'object' || Array.isArray(doc.providers)) {
@@ -247,6 +435,58 @@ export function syncPiHarnessConfig(opts: {
       doc.providers[PI_PROVIDER_ID] = nextProvider;
       writeJsonAtomic(modelsPath, doc);
       result.changed = true;
+    }
+
+    const setDefaultModel = Boolean(opts.setDefaultModel);
+    if (setDefaultModel) {
+      const settingsDoc = (fs.existsSync(settingsPath) ? loadJsonObject(settingsPath) : null) || {};
+      const before = JSON.stringify(settingsDoc);
+      if (!snapshots.pi) {
+        const curProv = typeof settingsDoc.defaultProvider === 'string' && settingsDoc.defaultProvider.trim()
+          ? settingsDoc.defaultProvider.trim()
+          : null;
+        const curModel = typeof settingsDoc.defaultModel === 'string' && settingsDoc.defaultModel.trim()
+          ? settingsDoc.defaultModel.trim()
+          : null;
+        const provIsNative = Boolean(curProv && !isLocalRouterPiDefaults(curProv, curModel) && !(curProv === 'ollama' && curModel?.startsWith('local-router/')));
+        const modelIsNative = Boolean(curModel && !curModel.startsWith('local-router/'));
+        snapshots.pi = {
+          hadDefaultProvider: provIsNative,
+          defaultProvider: provIsNative ? curProv : null,
+          hadDefaultModel: modelIsNative,
+          defaultModel: modelIsNative ? curModel : null,
+          capturedAt: new Date().toISOString()
+        };
+        saveNativeSnapshots(snapshotFilePath, snapshots);
+      }
+      settingsDoc.defaultProvider = PI_PROVIDER_ID;
+      settingsDoc.defaultModel = model;
+      if (JSON.stringify(settingsDoc) !== before) {
+        writeJsonAtomic(settingsPath, settingsDoc);
+        result.changed = true;
+      }
+    } else if (snapshots.pi && fs.existsSync(settingsPath)) {
+      // Transitioning from setDefaultModel=true -> false: restore prior native defaults.
+      const settingsDoc = loadJsonObject(settingsPath);
+      if (settingsDoc) {
+        const before = JSON.stringify(settingsDoc);
+        if (snapshots.pi.hadDefaultProvider && snapshots.pi.defaultProvider) {
+          settingsDoc.defaultProvider = snapshots.pi.defaultProvider;
+        } else {
+          delete settingsDoc.defaultProvider;
+        }
+        if (snapshots.pi.hadDefaultModel && snapshots.pi.defaultModel) {
+          settingsDoc.defaultModel = snapshots.pi.defaultModel;
+        } else {
+          delete settingsDoc.defaultModel;
+        }
+        if (JSON.stringify(settingsDoc) !== before) {
+          writeJsonAtomic(settingsPath, settingsDoc);
+          result.changed = true;
+        }
+      }
+      delete snapshots.pi;
+      saveNativeSnapshots(snapshotFilePath, snapshots);
     }
 
     return result;
