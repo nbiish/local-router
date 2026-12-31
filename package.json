@@ -69,7 +69,7 @@
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.1.0",
     "selfsigned": "^5.5.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0",
