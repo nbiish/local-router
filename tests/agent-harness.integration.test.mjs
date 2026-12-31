@@ -480,3 +480,70 @@ test('localrouter agents CLI toggles codex and claude shimming via the live API'
   assert.equal(enabledCodex.config.codex.model, agentModel());
   assert.equal(enabledCodex.config.claudeCode.enabled, false);
 });
+
+test('POST /api/agents-proxy/clean-native and specialized global/settings modes toggle cleanly on/off', async () => {
+  // Seed legacy ollama + local-router overrides in ~/.codex/config.toml
+  writeFileSync(
+    join(codexHome(), 'config.toml'),
+    'model_provider = "ollama"\nmodel = "local-router/fallback-models"\n\n[shell_environment_policy.set]\nOPENAI_API_KEY = "local-router-localhost-no-auth"\n\n[projects."/tmp/p"]\ntrust_level = "trusted"\n',
+    'utf8'
+  );
+
+  // Clean native overrides via endpoint
+  const cleanRes = await fetch(`${baseUrl}/api/agents-proxy/clean-native`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ harness: 'codex', disable: true })
+  });
+  assert.equal(cleanRes.status, 200);
+  const cleanJson = await cleanRes.json();
+  assert.equal(cleanJson.ok, true);
+  assert.equal(cleanJson.config.codex.enabled, false);
+  assert.equal(cleanJson.status.codex.config.unmanagedOverride.warnings.length, 0);
+
+  const afterClean = readFileSync(join(codexHome(), 'config.toml'), 'utf8');
+  assert.doesNotMatch(afterClean, /model_provider\s*=\s*"ollama"/);
+  assert.doesNotMatch(afterClean, /local-router-localhost-no-auth/);
+  assert.match(afterClean, /\[projects\."\/tmp\/p"\]/);
+
+  // Enable Codex in global mode + Claude in settings mode, then toggle both OFF
+  const enableGlobal = await fetch(`${baseUrl}/api/agents-proxy`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      codex: { enabled: true, model: agentModel(), routingMode: 'global' },
+      claudeCode: { enabled: true, routingMode: 'settings' }
+    })
+  });
+  assert.equal(enableGlobal.status, 200);
+  const globalCodexCfg = readFileSync(join(codexHome(), 'config.toml'), 'utf8');
+  assert.match(globalCodexCfg, /^model_provider = "local-router"$/m);
+  assert.match(globalCodexCfg, /requires_openai_auth = false/);
+  const claudeSettings = JSON.parse(readFileSync(join(testHome, '.claude', 'settings.json'), 'utf8'));
+  assert.equal(claudeSettings.env.ANTHROPIC_BASE_URL, `http://127.0.0.1:${port}`);
+
+  // Invalid routingMode must fail closed with HTTP 400
+  const badMode = await fetch(`${baseUrl}/api/agents-proxy`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ codex: { routingMode: 'invalid-mode' } })
+  });
+  assert.equal(badMode.status, 400);
+
+  // Disabling both restores clean native configs
+  const disableBoth = await fetch(`${baseUrl}/api/agents-proxy`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      codex: { enabled: false },
+      claudeCode: { enabled: false }
+    })
+  });
+  assert.equal(disableBoth.status, 200);
+  const codexFinal = readFileSync(join(codexHome(), 'config.toml'), 'utf8');
+  assert.doesNotMatch(codexFinal, /model_provider\s*=/);
+  assert.doesNotMatch(codexFinal, /model_providers\.local-router/);
+  const claudeFinal = JSON.parse(readFileSync(join(testHome, '.claude', 'settings.json'), 'utf8'));
+  assert.equal(claudeFinal.env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(claudeFinal.env.ANTHROPIC_AUTH_TOKEN, undefined);
+});

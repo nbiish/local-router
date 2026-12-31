@@ -163,6 +163,9 @@ export function saveCurationConfigs(configs: CurationConfig[]): void {
 // ── Agent Proxy Config ──────────────────────────────────────────────────────
 export const AGENT_PROXY_CONFIG_PATH = path.join(LOCAL_ROUTER_CONFIG_DIR, 'agent-proxy-config.json');
 
+export type ClaudeRoutingMode = 'shim' | 'settings';
+export type CodexRoutingMode = 'profile' | 'global';
+
 export type ClaudeModelSlotMappings = {
   default?: string;
   opus1m?: string;
@@ -176,9 +179,19 @@ export type CodexHarnessConfig = {
   /**
    * Model the managed Codex profile asks Local Router for. Codex CLI has one
    * selectable model (no Anthropic-style role slots), so the Agents page
-   * writes this value straight into ~/.codex/local-router.config.toml.
+   * writes this value straight into ~/.codex/local-router.config.toml (and
+   * top-level ~/.codex/config.toml when routingMode === 'global').
    */
   model: string;
+  /**
+   * 'profile' (default): CLI shim & `--profile local-router` route to Local
+   * Router while keeping top-level ~/.codex/config.toml native for Orca and
+   * ChatGPT/Codex OAuth.
+   * 'global': also switches top-level `model_provider = "local-router"` and
+   * `model` in ~/.codex/config.toml (snapshotting & auto-restoring native on
+   * toggle OFF).
+   */
+  routingMode?: CodexRoutingMode;
 };
 
 export type HermesHarnessConfig = {
@@ -186,16 +199,22 @@ export type HermesHarnessConfig = {
   model: string;
   /** Keep context-* and consolidate-* profiles pointed at Local Router. */
   syncProfiles: boolean;
+  /** Also switch root `~/.hermes/config.yaml` default model/provider (auto-restored on toggle OFF). */
+  setDefaultModel?: boolean;
 };
 
 export type PiHarnessConfig = {
   enabled: boolean;
   model: string;
+  /** Also set `defaultProvider`/`defaultModel` in `~/.pi/agent/settings.json` (auto-restored on toggle OFF). */
+  setDefaultModel?: boolean;
 };
 
 export type AgentProxyConfig = {
   claudeCode: {
     enabled: boolean;
+    /** 'shim' (default: env.sh + bin/claude) or 'settings' (also sync ~/.claude/settings.json env). */
+    routingMode?: ClaudeRoutingMode;
     models: ClaudeModelSlotMappings;
   };
   codex: CodexHarnessConfig;
@@ -206,6 +225,7 @@ export type AgentProxyConfig = {
 export const DEFAULT_AGENT_PROXY_CONFIG: AgentProxyConfig = {
   claudeCode: {
     enabled: false,
+    routingMode: 'shim',
     models: {
       default: 'local-router/fallback-models',
       opus1m: 'local-router/fallback-models',
@@ -216,16 +236,19 @@ export const DEFAULT_AGENT_PROXY_CONFIG: AgentProxyConfig = {
   },
   codex: {
     enabled: false,
-    model: 'local-router/fallback-models'
+    model: 'local-router/fallback-models',
+    routingMode: 'profile'
   },
   hermes: {
     enabled: false,
     model: 'local-router/fallback-models',
-    syncProfiles: true
+    syncProfiles: true,
+    setDefaultModel: false
   },
   pi: {
     enabled: false,
-    model: 'local-router/fallback-models'
+    model: 'local-router/fallback-models',
+    setDefaultModel: false
   }
 };
 
@@ -243,6 +266,7 @@ export function loadAgentProxyConfig(): AgentProxyConfig {
     return {
       claudeCode: {
         enabled: Boolean(claude?.enabled),
+        routingMode: claude?.routingMode === 'settings' ? 'settings' : 'shim',
         models: {
           default: typeof claude?.models?.default === 'string' ? claude.models.default : DEFAULT_AGENT_PROXY_CONFIG.claudeCode.models.default,
           opus1m: typeof claude?.models?.opus1m === 'string' ? claude.models.opus1m : DEFAULT_AGENT_PROXY_CONFIG.claudeCode.models.opus1m,
@@ -255,20 +279,23 @@ export function loadAgentProxyConfig(): AgentProxyConfig {
         enabled: Boolean(codex?.enabled),
         model: typeof codex?.model === 'string' && codex.model.trim()
           ? codex.model.trim()
-          : DEFAULT_AGENT_PROXY_CONFIG.codex.model
+          : DEFAULT_AGENT_PROXY_CONFIG.codex.model,
+        routingMode: codex?.routingMode === 'global' ? 'global' : 'profile'
       },
       hermes: {
         enabled: Boolean(hermes?.enabled),
         model: typeof hermes?.model === 'string' && hermes.model.trim()
           ? hermes.model.trim()
           : (DEFAULT_AGENT_PROXY_CONFIG.hermes?.model || 'local-router/fallback-models'),
-        syncProfiles: hermes?.syncProfiles !== undefined ? Boolean(hermes.syncProfiles) : true
+        syncProfiles: hermes?.syncProfiles !== undefined ? Boolean(hermes.syncProfiles) : true,
+        setDefaultModel: Boolean(hermes?.setDefaultModel)
       },
       pi: {
         enabled: Boolean(piCfg?.enabled),
         model: typeof piCfg?.model === 'string' && piCfg.model.trim()
           ? piCfg.model.trim()
-          : (DEFAULT_AGENT_PROXY_CONFIG.pi?.model || 'local-router/fallback-models')
+          : (DEFAULT_AGENT_PROXY_CONFIG.pi?.model || 'local-router/fallback-models'),
+        setDefaultModel: Boolean(piCfg?.setDefaultModel)
       }
     };
   } catch (error) {

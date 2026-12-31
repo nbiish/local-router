@@ -151,66 +151,62 @@ try {
   console.log("ℹ Note: route set can be run later via local-router route set: " + err.message);
 }
 
-// 6. Auto-export environment variables for external AI tools
-console.log("[6/6] Configuring client API environment (OpenAI and Anthropic base URLs)...");
+// 6. Auto-export environment variables for external AI tools (respecting per-harness toggles!)
+console.log("[6/6] Configuring client API environment (scoped to enabled CLI agent shims)...");
 
 // OLLAMA_HOST is not a client URL. The desktop app reads it and binds there.
 // route set pins that value to 127.0.0.1:11435 on every OS so the app is the
 // backend. Non-serve `ollama` commands reach the router through the shim.
-const envVars = {
-  OLLAMA_API_BASE: "http://127.0.0.1:11434",
-  OPENAI_BASE_URL: "http://127.0.0.1:11434/v1",
-  OPENAI_API_BASE: "http://127.0.0.1:11434/v1",
-  OPENAI_API_KEY: "local-router",
-  ANTHROPIC_BASE_URL: "http://127.0.0.1:11434",
-  ANTHROPIC_API_URL: "http://127.0.0.1:11434",
-  ANTHROPIC_API_KEY: "local-router",
-  ANTHROPIC_AUTH_TOKEN: "local-router"
-};
+//
+// Only export OPENAI_* / ANTHROPIC_* when the corresponding CLI harness shim
+// is enabled in agent-proxy-config.json so disabled harnesses never hijack
+// native ChatGPT/Codex or Claude Pro/Max subscriptions.
+let savedAgentConfig = { claudeCode: { enabled: false }, codex: { enabled: false } };
+try {
+  const agentCfgPath = path.join(localRouterConfigDir, "agent-proxy-config.json");
+  if (fs.existsSync(agentCfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(agentCfgPath, "utf8"));
+    if (parsed && typeof parsed === "object") savedAgentConfig = parsed;
+  }
+} catch {}
 
-const envScriptContent = Object.entries(envVars).map(([k, v]) => `export ${k}="${v}"`).join("\n") + "\n";
 const envScriptPath = path.join(localRouterConfigDir, "env.sh");
-fs.writeFileSync(envScriptPath, envScriptContent, "utf8");
+const existingEnvText = fs.existsSync(envScriptPath) ? fs.readFileSync(envScriptPath, "utf8") : "";
+if (!existingEnvText.includes("OLLAMA_API_BASE=")) {
+  const seed = existingEnvText
+    ? `${existingEnvText.replace(/\s+$/, "")}\nexport OLLAMA_API_BASE="http://127.0.0.1:11434"\n`
+    : 'export OLLAMA_API_BASE="http://127.0.0.1:11434"\n';
+  fs.writeFileSync(envScriptPath, seed, { encoding: "utf8", mode: 0o600 });
+}
+
+try {
+  const { createRequire } = await import("node:module");
+  const requireCjs = createRequire(import.meta.url);
+  const { syncSystemAgentEnv } = requireCjs(path.join(root, "build", "agent-env-sync.js"));
+  const syncRes = syncSystemAgentEnv({
+    homeDir,
+    baseUrl: "http://127.0.0.1:11434",
+    claudeEnabled: Boolean(savedAgentConfig?.claudeCode?.enabled),
+    codexEnabled: Boolean(savedAgentConfig?.codex?.enabled)
+  });
+  if (syncRes.ok) {
+    console.log(
+      "✓ Environment file synchronized at " +
+      syncRes.envScriptPath +
+      ` (claude=${Boolean(savedAgentConfig?.claudeCode?.enabled) ? "on" : "off"}, codex=${Boolean(savedAgentConfig?.codex?.enabled) ? "on" : "off"})\n`
+    );
+  } else {
+    console.log("ℹ Environment sync warning: " + (syncRes.error || "unknown error") + "\n");
+  }
+} catch (err) {
+  console.log("ℹ Could not run harness-aware env sync: " + (err?.message || String(err)) + "\n");
+}
 
 if (isWin) {
-  for (const [k, v] of Object.entries(envVars)) {
-    try {
-      execFileSync("powershell", ["-NoProfile", "-Command", `[Environment]::SetEnvironmentVariable("${k}", "${v}", "User")`], { stdio: "ignore" });
-    } catch {}
-  }
-  console.log("✓ Windows User environment variables registered (OPENAI_BASE_URL, ANTHROPIC_BASE_URL).\n");
-  console.log("  OLLAMA_HOST stays 127.0.0.1:11435 so the Ollama app does not take port 11434.\n");
-
-  // Auto-sync into WSL if WSL is present
   try {
-    const wslCheck = execFileSync("wsl", ["-e", "sh", "-c", "echo wsl_ok"], { encoding: "utf8" }).trim();
-    if (wslCheck === "wsl_ok") {
-      const b64Env = Buffer.from(envScriptContent).toString("base64");
-      execFileSync("wsl", ["-e", "sh", "-c", `
-        mkdir -p ~/.config/local-router
-        echo "${b64Env}" | base64 -d > ~/.config/local-router/env.sh
-        for rc in ~/.bashrc ~/.zshrc; do
-          if [ -f "$rc" ] && ! grep -q "local-router/env.sh" "$rc"; then
-            echo '[ -f "$HOME/.config/local-router/env.sh" ] && source "$HOME/.config/local-router/env.sh"' >> "$rc"
-          fi
-        done
-      `], { stdio: "ignore" });
-      console.log("✓ WSL environment synchronized (~/.config/local-router/env.sh and ~/.bashrc).\n");
-    }
+    execFileSync("powershell", ["-NoProfile", "-Command", `[Environment]::SetEnvironmentVariable("OLLAMA_API_BASE", "http://127.0.0.1:11434", "User")`], { stdio: "ignore" });
   } catch {}
-} else {
-  // On macOS / Linux / WSL: Auto-source in ~/.bashrc and ~/.zshrc if present
-  for (const rcName of [".bashrc", ".zshrc", ".profile"]) {
-    const rcPath = path.join(homeDir, rcName);
-    if (fs.existsSync(rcPath)) {
-      const existing = fs.readFileSync(rcPath, "utf8");
-      if (!existing.includes("local-router/env.sh")) {
-        fs.appendFileSync(rcPath, '\n# Local Router environment variables\n[ -f "$HOME/.config/local-router/env.sh" ] && source "$HOME/.config/local-router/env.sh"\n');
-        console.log("✓ Injected auto-source into ~/" + rcName);
-      }
-    }
-  }
-  console.log("✓ Environment file created at " + envScriptPath + "\n");
+  console.log("  OLLAMA_HOST stays 127.0.0.1:11435 so the Ollama app does not take port 11434.\n");
 }
 
 console.log("==================================================");

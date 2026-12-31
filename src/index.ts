@@ -195,6 +195,7 @@ import {
   AgentProxyConfig,
   FallbackSyncMeta
 } from './config-persistence';
+import { syncSystemAgentEnv } from './agent-env-sync';
 import {
   FALLBACK_SYNC_BLOB_NAME,
   loadSyncSettings,
@@ -13330,6 +13331,22 @@ const server = shouldServe ? app.listen(PORT, bindHost, () => {
     );
   }
   console.log(`Point your VS Code extension to: http://localhost:${PORT}/v1`);
+  // Self-heal an already-existing env.sh if it holds stale loopback/placeholder
+  // exports for a harness whose interception toggle is OFF (e.g. after upgrading
+  // from an older install). Never creates env.sh in fresh/test homes.
+  try {
+    const existingEnvPath = path.join(os.homedir(), '.config', 'local-router', 'env.sh');
+    if (fs.existsSync(existingEnvPath)) {
+      syncSystemAgentEnv({
+        baseUrl: `http://127.0.0.1:${PORT}`,
+        claudeEnabled: Boolean(agentProxyConfig.claudeCode?.enabled),
+        codexEnabled: Boolean(agentProxyConfig.codex?.enabled),
+        skipOsEnvironment: process.env.LOCAL_ROUTER_SKIP_OS_ENV === '1'
+      });
+    }
+  } catch {
+    // Non-fatal: manual re-sync remains available on /config/agents.
+  }
   bootCompleted = true;
   installShutdown([server, serverV6], {
     graceMs: Number(process.env.LOCAL_ROUTER_SHUTDOWN_GRACE_MS) > 0

@@ -442,3 +442,198 @@ test('readCodexHarnessState detects unmanaged top-level local-router/ollama over
   assert.equal(state.unmanagedOverride.warnings.length, 3);
   fs.rmSync(codexHome, { recursive: true, force: true });
 });
+
+test('Codex global mode snapshots native config, uses requires_openai_auth=false, and restores native on toggle OFF', () => {
+  const codexHome = makeHome('lr-codex-global-');
+  const configPath = path.join(codexHome, 'config.toml');
+  const original = [
+    'model_context_window = 1000000',
+    'model = "gpt-5.5"',
+    'personality = "pragmatic"',
+    '',
+    '[projects."/tmp/demo"]',
+    'trust_level = "trusted"',
+    ''
+  ].join('\n');
+  fs.writeFileSync(configPath, original, 'utf8');
+
+  const on = syncCodexHarnessConfig({
+    enabled: true,
+    model: 'local-router/fallback-models',
+    routingMode: 'global',
+    baseUrl: 'http://127.0.0.1:11434',
+    codexHome
+  });
+  assert.ok(on.ok, on.error);
+  const activeText = fs.readFileSync(configPath, 'utf8');
+  assert.match(activeText, /^model_provider = "local-router"$/m);
+  assert.match(activeText, /^model = "local-router\/fallback-models"$/m);
+  assert.match(activeText, /requires_openai_auth = false/);
+  assert.doesNotMatch(activeText, /env_key = "OPENAI_API_KEY"/);
+  assert.match(activeText, /model_context_window = 1000000/);
+  assert.match(activeText, /\[projects\."\/tmp\/demo"\]/);
+
+  // Toggling OFF must restore the snapshotted native model and remove model_provider
+  const off = syncCodexHarnessConfig({
+    enabled: false,
+    model: 'local-router/fallback-models',
+    routingMode: 'global',
+    baseUrl: 'http://127.0.0.1:11434',
+    codexHome
+  });
+  assert.ok(off.ok, off.error);
+  const restoredText = fs.readFileSync(configPath, 'utf8');
+  assert.doesNotMatch(restoredText, /model_provider\s*=/);
+  assert.doesNotMatch(restoredText, /model_providers\.local-router/);
+  assert.match(restoredText, /^model = "gpt-5\.5"$/m);
+  assert.match(restoredText, /\[projects\."\/tmp\/demo"\]/);
+
+  fs.rmSync(codexHome, { recursive: true, force: true });
+});
+
+test('disabling Codex cleans legacy ollama/local-router overrides and placeholder OPENAI_API_KEY while preserving real entries', () => {
+  const codexHome = makeHome('lr-codex-legacy-');
+  const configPath = path.join(codexHome, 'config.toml');
+  fs.writeFileSync(
+    configPath,
+    [
+      'model_context_window = 1000000',
+      'model_provider = "ollama"',
+      'model = "local-router/fallback-models"',
+      'personality = "pragmatic"',
+      '',
+      '[mcp_servers.context7]',
+      'command = "npx"',
+      '',
+      '[shell_environment_policy.set]',
+      'OPENAI_API_KEY = "local-router-localhost-no-auth"',
+      '',
+      '[agents]',
+      'max_depth = 2',
+      ''
+    ].join('\n'),
+    'utf8'
+  );
+
+  const res = syncCodexHarnessConfig({
+    enabled: false,
+    model: 'local-router/fallback-models',
+    baseUrl: 'http://127.0.0.1:11434',
+    codexHome
+  });
+  assert.ok(res.ok, res.error);
+  assert.equal(res.changed, true);
+
+  const cleaned = fs.readFileSync(configPath, 'utf8');
+  assert.doesNotMatch(cleaned, /model_provider\s*=\s*"ollama"/);
+  assert.doesNotMatch(cleaned, /model\s*=\s*"local-router\/fallback-models"/);
+  assert.doesNotMatch(cleaned, /local-router-localhost-no-auth/);
+  assert.doesNotMatch(cleaned, /\[shell_environment_policy\.set\]/, 'empty policy section must be removed');
+  assert.match(cleaned, /model_context_window = 1000000/);
+  assert.match(cleaned, /personality = "pragmatic"/);
+  assert.match(cleaned, /\[mcp_servers\.context7\]/);
+  assert.match(cleaned, /\[agents\]\nmax_depth = 2/);
+
+  const state = readCodexHarnessState({ codexHome });
+  assert.equal(state.unmanagedOverride.warnings.length, 0);
+
+  // Non-placeholder keys in [shell_environment_policy.set] must survive untouched.
+  fs.writeFileSync(
+    configPath,
+    '[shell_environment_policy.set]\nOPENAI_API_KEY = "local-router"\nCUSTOM_FLAG = "keep"\n',
+    'utf8'
+  );
+  syncCodexHarnessConfig({ enabled: false, model: 'local-router/fallback-models', baseUrl: 'http://127.0.0.1:11434', codexHome });
+  const partial = fs.readFileSync(configPath, 'utf8');
+  assert.doesNotMatch(partial, /OPENAI_API_KEY/);
+  assert.match(partial, /\[shell_environment_policy\.set\]\nCUSTOM_FLAG = "keep"/);
+
+  fs.rmSync(codexHome, { recursive: true, force: true });
+});
+
+test('codex-runner uses requires_openai_auth=false, passes through auth/info commands, and detects legacy wrapper scripts', async () => {
+  const {
+    prepareCodexExecution,
+    shouldPassThroughArgs,
+    isCodexWrapperScript
+  } = await import('../bin/lib/codex-runner.js');
+
+  const active = prepareCodexExecution(
+    ['exec', 'hello'],
+    { codex: { enabled: true, model: 'local-router/fallback-models' } },
+    {}
+  );
+  assert.equal(active.interceptionEnabled, true);
+  assert.ok(active.args.includes('model_providers.local-router.requires_openai_auth=false'));
+  assert.equal(active.env.OPENAI_API_KEY, undefined, 'must not inject placeholder OPENAI_API_KEY');
+
+  assert.equal(shouldPassThroughArgs(['login']), true);
+  assert.equal(shouldPassThroughArgs(['logout']), true);
+  assert.equal(shouldPassThroughArgs(['--version']), true);
+  assert.equal(shouldPassThroughArgs(['--profile', 'personal', 'exec', 'hi']), true);
+  assert.equal(shouldPassThroughArgs(['exec', 'hi']), false);
+
+  const loginRun = prepareCodexExecution(
+    ['login'],
+    { codex: { enabled: true, model: 'local-router/fallback-models' } },
+    { OPENAI_BASE_URL: 'http://127.0.0.1:11434/v1', OPENAI_API_KEY: 'local-router' }
+  );
+  assert.equal(loginRun.interceptionEnabled, false);
+  assert.deepEqual(loginRun.args, ['login']);
+  assert.equal(loginRun.env.OPENAI_BASE_URL, undefined);
+  assert.equal(loginRun.env.OPENAI_API_KEY, undefined);
+
+  const tmpDir = makeHome('lr-legacy-wrapper-');
+  const legacyWrapper = path.join(tmpDir, 'codex');
+  fs.writeFileSync(legacyWrapper, '#!/usr/bin/env bash\n# enforces local-router/fallback-models\nexport CODEX_WRAPPER_GUARD=1\n', 'utf8');
+  assert.equal(isCodexWrapperScript(legacyWrapper), true);
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('syncClaudeHarnessConfig manages ~/.claude/settings.json in settings mode and cleans loopback overrides on disable', async () => {
+  const { syncClaudeHarnessConfig, readClaudeHarnessState } = await import('../build/agent-claude-config.js');
+  const claudeDir = makeHome('lr-claude-cfg-');
+  const settingsPath = path.join(claudeDir, 'settings.json');
+  fs.writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      model: 'claude-opus-5-6',
+      env: { API_TIMEOUT_MS: '30000000' },
+      permissions: { allow: ['Bash(git *)'] }
+    }, null, 2),
+    'utf8'
+  );
+
+  const on = syncClaudeHarnessConfig({
+    enabled: true,
+    routingMode: 'settings',
+    baseUrl: 'http://127.0.0.1:11434',
+    claudeConfigDir: claudeDir
+  });
+  assert.ok(on.ok, on.error);
+  const activeDoc = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.equal(activeDoc.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:11434');
+  assert.equal(activeDoc.env.ANTHROPIC_AUTH_TOKEN, 'local-router');
+  assert.equal(activeDoc.env.CLAUDE_CODE_AUTO_MODE_SERVER, '0');
+  assert.equal(activeDoc.env.API_TIMEOUT_MS, '30000000', 'operator env must survive');
+  assert.equal(activeDoc.model, 'claude-opus-5-6', 'operator model must survive');
+  assert.equal(readClaudeHarnessState({ claudeConfigDir: claudeDir, baseUrl: 'http://127.0.0.1:11434' }).settingsState, 'present');
+
+  // Turning OFF removes ONLY Local Router loopback/placeholder env entries.
+  const off = syncClaudeHarnessConfig({
+    enabled: false,
+    routingMode: 'settings',
+    baseUrl: 'http://127.0.0.1:11434',
+    claudeConfigDir: claudeDir
+  });
+  assert.ok(off.ok, off.error);
+  const cleanedDoc = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.equal(cleanedDoc.env.ANTHROPIC_BASE_URL, undefined);
+  assert.equal(cleanedDoc.env.ANTHROPIC_AUTH_TOKEN, undefined);
+  assert.equal(cleanedDoc.env.CLAUDE_CODE_AUTO_MODE_SERVER, undefined);
+  assert.equal(cleanedDoc.env.API_TIMEOUT_MS, '30000000');
+  assert.equal(cleanedDoc.model, 'claude-opus-5-6');
+  assert.equal(readClaudeHarnessState({ claudeConfigDir: claudeDir }).unmanagedOverride.warnings.length, 0);
+
+  fs.rmSync(claudeDir, { recursive: true, force: true });
+});

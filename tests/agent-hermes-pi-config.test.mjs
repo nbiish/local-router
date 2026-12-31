@@ -221,7 +221,8 @@ test('syncHermesHarnessConfig wires root config + context/consolidate profiles w
   assert.equal(otherState?.defaultProvider, 'xiaomi-mimo-code-plan', 'non-context profile must remain untouched');
   assert.equal(otherState?.providerPresent, false);
 
-  // Disabling Hermes removes managed providers.local-router from root AND context/consolidate profiles.
+  // Disabling Hermes removes managed providers.local-router from root AND context/consolidate profiles
+  // AND restores the snapshotted native model blocks in synced profiles.
   const disabled = syncHermesHarnessConfig({
     enabled: false,
     model: 'local-router/fallback-models',
@@ -232,10 +233,132 @@ test('syncHermesHarnessConfig wires root config + context/consolidate profiles w
   assert.ok(disabled.ok, disabled.error);
   const stateAfterDisable = readHermesHarnessState({ hermesHome: home, baseUrl: 'http://127.0.0.1:11434' });
   assert.equal(stateAfterDisable.providerPresent, false);
-  for (const pName of ['context-elephant', 'consolidate-goldfish']) {
+  for (const [pName, expectedProvider] of [['context-elephant', 'zai'], ['consolidate-goldfish', 'xiaomi']]) {
     const pState = stateAfterDisable.profiles.find((p) => p.name === pName);
     assert.equal(pState?.providerPresent, false, `${pName} managed local-router block must be cleaned on disable`);
+    assert.equal(pState?.defaultProvider, expectedProvider, `${pName} native provider must be restored on disable`);
+    assert.equal(pState?.defaultModel, 'old', `${pName} native default model must be restored on disable`);
   }
 
   fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('Hermes setDefaultModel snapshots native root model and restores on disable, plus cleans dangling local-router overrides', () => {
+  const home = makeTempDir('lr-hermes-default-');
+  const cfgPath = path.join(home, 'config.yaml');
+  fs.writeFileSync(
+    cfgPath,
+    'model:\n  default: deepseek-v4-pro\n  provider: opencode\nproviders:\n  opencode:\n    name: opencode\n',
+    'utf8'
+  );
+
+  const on = syncHermesHarnessConfig({
+    enabled: true,
+    model: 'local-router/fallback-models',
+    baseUrl: 'http://127.0.0.1:11434',
+    setDefaultModel: true,
+    syncProfiles: false,
+    hermesHome: home
+  });
+  assert.ok(on.ok, on.error);
+  const activeState = readHermesHarnessState({ hermesHome: home, baseUrl: 'http://127.0.0.1:11434' });
+  assert.equal(activeState.defaultProvider, 'local-router');
+  assert.equal(activeState.defaultModel, 'local-router/fallback-models');
+
+  const off = syncHermesHarnessConfig({
+    enabled: false,
+    model: 'local-router/fallback-models',
+    baseUrl: 'http://127.0.0.1:11434',
+    setDefaultModel: true,
+    syncProfiles: false,
+    hermesHome: home
+  });
+  assert.ok(off.ok, off.error);
+  const restored = readHermesHarnessState({ hermesHome: home, baseUrl: 'http://127.0.0.1:11434' });
+  assert.equal(restored.defaultProvider, 'opencode');
+  assert.equal(restored.defaultModel, 'deepseek-v4-pro');
+  assert.equal(restored.providerPresent, false);
+
+  // Dangling legacy root model pointing at local-router with no snapshot gets cleaned on disable.
+  fs.writeFileSync(
+    cfgPath,
+    'model:\n  default: local-router/fallback-models\n  provider: local-router\n  base_url: http://127.0.0.1:11434/v1\n  api_key: local-router\nproviders:\n  opencode:\n    name: opencode\n',
+    'utf8'
+  );
+  assert.ok(readHermesHarnessState({ hermesHome: home }).unmanagedOverride.warnings.length >= 3);
+  syncHermesHarnessConfig({
+    enabled: false,
+    model: 'local-router/fallback-models',
+    baseUrl: 'http://127.0.0.1:11434',
+    hermesHome: home
+  });
+  const cleaned = readHermesHarnessState({ hermesHome: home });
+  assert.equal(cleaned.unmanagedOverride.warnings.length, 0);
+  assert.match(fs.readFileSync(cfgPath, 'utf8'), /opencode:/);
+
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+test('pi setDefaultModel snapshots native settings.json defaults, restores on disable, and cleans legacy ollama/local-router defaults', () => {
+  const piDir = makeTempDir('lr-pi-settings-');
+  const settingsPath = path.join(piDir, 'settings.json');
+  fs.writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      defaultProvider: 'zenmux',
+      defaultModel: 'deepseek/deepseek-v4-pro',
+      defaultThinkingLevel: 'high'
+    }, null, 2),
+    'utf8'
+  );
+
+  const on = syncPiHarnessConfig({
+    enabled: true,
+    model: PI_DEFAULT_MODEL,
+    baseUrl: 'http://127.0.0.1:11434',
+    setDefaultModel: true,
+    piAgentDir: piDir
+  });
+  assert.ok(on.ok, on.error);
+  const activeSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.equal(activeSettings.defaultProvider, 'local-router');
+  assert.equal(activeSettings.defaultModel, PI_DEFAULT_MODEL);
+  assert.equal(activeSettings.defaultThinkingLevel, 'high');
+
+  const off = syncPiHarnessConfig({
+    enabled: false,
+    model: PI_DEFAULT_MODEL,
+    baseUrl: 'http://127.0.0.1:11434',
+    setDefaultModel: true,
+    piAgentDir: piDir
+  });
+  assert.ok(off.ok, off.error);
+  const restoredSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.equal(restoredSettings.defaultProvider, 'zenmux');
+  assert.equal(restoredSettings.defaultModel, 'deepseek/deepseek-v4-pro');
+  assert.equal(restoredSettings.defaultThinkingLevel, 'high');
+
+  // Legacy ollama + local-router/fallback-models in settings.json gets cleaned on disable.
+  fs.writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      defaultProvider: 'ollama',
+      defaultModel: 'local-router/fallback-models',
+      defaultThinkingLevel: 'high'
+    }, null, 2),
+    'utf8'
+  );
+  assert.equal(readPiHarnessState({ piAgentDir: piDir }).unmanagedOverride.warnings.length, 2);
+  syncPiHarnessConfig({
+    enabled: false,
+    model: PI_DEFAULT_MODEL,
+    baseUrl: 'http://127.0.0.1:11434',
+    piAgentDir: piDir
+  });
+  const cleanedSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  assert.equal(cleanedSettings.defaultProvider, undefined);
+  assert.equal(cleanedSettings.defaultModel, undefined);
+  assert.equal(cleanedSettings.defaultThinkingLevel, 'high');
+
+  fs.rmSync(piDir, { recursive: true, force: true });
 });
