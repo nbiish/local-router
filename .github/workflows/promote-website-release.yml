@@ -12,6 +12,9 @@ on:
         description: "Release tag to promote"
         type: string
         required: true
+    secrets:
+      WEBSITE_DISPATCH_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
