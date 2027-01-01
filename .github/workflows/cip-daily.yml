@@ -6,14 +6,18 @@ on:
   workflow_dispatch:       # manual trigger
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 jobs:
   research:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -30,9 +34,9 @@ jobs:
         run: |
           if [ -f ~/.config/local-router/cip-findings.jsonl ]; then
             COUNT=$(wc -l < ~/.config/local-router/cip-findings.jsonl)
-            echo "count=$COUNT" >> $GITHUB_OUTPUT
+            echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           else
-            echo "count=0" >> $GITHUB_OUTPUT
+            echo "count=0" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create Issue for Findings

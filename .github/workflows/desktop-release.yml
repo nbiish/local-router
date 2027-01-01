@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -17,6 +17,8 @@ jobs:
   build-desktop:
     name: Build Desktop (${{ matrix.platform.name }})
     runs-on: ${{ matrix.platform.os }}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -39,6 +41,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Update preinstalled Rust (macOS)
         if: runner.os == 'macOS'
@@ -95,11 +98,15 @@ jobs:
     # directly instead of waiting for `release: published`.
     needs: build-desktop
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.release.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Resolve release tag
         id: release
@@ -131,6 +138,8 @@ jobs:
   promote:
     name: Promote to production and the website
     needs: [build-desktop, verify-manifest]
+    permissions:
+      contents: write
     # A reusable workflow is called as a JOB (`uses` + `with` + `secrets`), never
     # as a step: a step-level `uses` pointing at a workflow file makes the whole
     # file invalid, and GitHub then fails every push at startup with no jobs —
