@@ -27,7 +27,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 \*\*Entry block:\*\*
 
 ~~~
-### [<ISO-8601 timestamp>] <EVENT> | agent:<name> | branch:<branch> | wt:<worktree-path>
+### [<ISO-8601 timestamp>] <EVENT>| branch:<branch> | wt:<worktree-path>
 - start:<ISO-8601>               # input received / work began
 - end:<ISO-8601>                 # output produced / work ended
 - parent:<orchestrator>          # subagents only
@@ -43,7 +43,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 
 ---
 
-### [2026-09-03T14:05:00Z] checkin | agent:antigravity-worker | branch:feat/responses-usage-token-details | wt:/Volumes/1tb-sandisk/code-external/local-router-responses
+### [2026-09-03T14:05:00Z] checkin| branch:feat/responses-usage-token-details | wt:<workspace>/local-router-responses
 - start:2026-09-03T14:04:00Z
 - end:2026-09-03T14:05:00Z
 - parent:operator
@@ -54,7 +54,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:in-progress
 - blockers:none
 
-### [2026-09-03T14:19:00Z] intent-merge | agent:antigravity-worker | branch:feat/responses-usage-token-details | wt:/Volumes/1tb-sandisk/code-external/local-router-responses
+### [2026-09-03T14:19:00Z] intent-merge| branch:feat/responses-usage-token-details | wt:<workspace>/local-router-responses
 - start:2026-09-03T14:05:00Z
 - end:2026-09-03T14:19:00Z
 - parent:operator
@@ -65,7 +65,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:verifying
 - blockers:none
 
-### [2026-09-03T14:22:00Z] checkout | agent:antigravity-worker | branch:feat/responses-usage-token-details | wt:/Volumes/1tb-sandisk/code-external/local-router-responses
+### [2026-09-03T14:22:00Z] checkout| branch:feat/responses-usage-token-details | wt:<workspace>/local-router-responses
 - start:2026-09-03T14:19:00Z
 - end:2026-09-03T14:22:00Z
 - parent:operator
@@ -76,7 +76,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:merged
 - blockers:none
 
-### [2026-09-03T15:55:00Z] checkin | agent:antigravity-worker | branch:feat/routing-context-multimodal-fallback | wt:/Volumes/1tb-sandisk/code-external/local-router-context-multimodal
+### [2026-09-03T15:55:00Z] checkin| branch:feat/routing-context-multimodal-fallback | wt:<workspace>/local-router-context-multimodal
 - start:2026-09-03T15:55:00Z
 - end:
 - parent:operator
@@ -87,7 +87,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:working
 - blockers:none
 
-### [2026-09-03T16:00:00Z] intent-merge | agent:antigravity-worker | branch:feat/routing-context-multimodal-fallback | wt:/Volumes/1tb-sandisk/code-external/local-router-context-multimodal
+### [2026-09-03T16:00:00Z] intent-merge| branch:feat/routing-context-multimodal-fallback | wt:<workspace>/local-router-context-multimodal
 - start:2026-09-03T16:00:00Z
 - end:2026-09-03T16:00:00Z
 - parent:operator
@@ -98,7 +98,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:working
 - blockers:awaiting operator merge confirmation
 
-### [2026-09-03T16:01:00Z] checkout | agent:antigravity-worker | branch:main | wt:main
+### [2026-09-03T16:01:00Z] checkout| branch:main | wt:main
 - start:2026-09-03T16:01:00Z
 - end:2026-09-03T16:01:00Z
 - parent:operator
@@ -109,7 +109,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:done
 - blockers:none
 
-### [2026-09-03T16:32:00Z] checkin | agent:antigravity-master | branch:docs/agents-fleet-tools | wt:/Volumes/1tb-sandisk/code-external/local-router-fleet-tools
+### [2026-09-03T16:32:00Z] checkin| branch:docs/agents-fleet-tools | wt:<workspace>/local-router-fleet-tools
 - start:2026-09-03T16:32:00Z
 - end:
 - parent:operator
@@ -120,7 +120,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:working
 - blockers:none
 
-### [2026-09-03T16:34:00Z] intent-merge | agent:antigravity-master | branch:docs/agents-fleet-tools | wt:/Volumes/1tb-sandisk/code-external/local-router-fleet-tools
+### [2026-09-03T16:34:00Z] intent-merge| branch:docs/agents-fleet-tools | wt:<workspace>/local-router-fleet-tools
 - start:2026-09-03T16:34:00Z
 - end:2026-09-03T16:34:00Z
 - parent:operator
@@ -131,7 +131,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:working
 - blockers:awaiting operator merge confirmation
 
-### [2026-09-03T16:45:00Z] checkout | agent:antigravity-master | branch:main | wt:main
+### [2026-09-03T16:45:00Z] checkout| branch:main | wt:main
 - start:2026-09-03T16:45:00Z
 - end:2026-09-03T16:45:00Z
 - parent:operator
@@ -142,7 +142,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:done
 - blockers:none
 
-### [2026-09-03T16:46:00Z] checkin | agent:antigravity-master | branch:feat/fleet-skill-masters | wt:/Volumes/1tb-sandisk/code-external/local-router-skill-masters
+### [2026-09-03T16:46:00Z] checkin| branch:feat/fleet-skill-masters | wt:<workspace>/local-router-skill-masters
 - start:2026-09-03T16:46:00Z
 - end:
 - parent:operator
@@ -153,7 +153,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:working
 - blockers:none
 
-### [2026-09-03T16:48:00Z] intent-merge | agent:antigravity-master | branch:feat/fleet-skill-masters | wt:/Volumes/1tb-sandisk/code-external/local-router-skill-masters
+### [2026-09-03T16:48:00Z] intent-merge| branch:feat/fleet-skill-masters | wt:<workspace>/local-router-skill-masters
 - start:2026-09-03T16:48:00Z
 - end:2026-09-03T16:48:00Z
 - parent:operator
@@ -164,7 +164,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:done
 - blockers:none
 
-### [2026-09-03T16:49:00Z] checkout | agent:antigravity-master | branch:main | wt:main
+### [2026-09-03T16:49:00Z] checkout| branch:main | wt:main
 - start:2026-09-03T16:49:00Z
 - end:2026-09-03T16:49:00Z
 - parent:operator

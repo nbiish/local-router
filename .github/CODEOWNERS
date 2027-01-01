@@ -1,0 +1,10 @@
+# Managed starter CODEOWNERS (seed-only via ainish-coder --rules; customize owners for your org).
+# Protects security, CI/CD, and agent-contract boundaries (OWASP CICD-SEC-1).
+
+/.github/workflows/       @nbiish
+/.github/scripts/         @nbiish
+/.github/dependabot.yml   @nbiish
+/AGENTS.md                @nbiish
+/.agents/skills/          @nbiish
+/config/opsec-rules.json  @nbiish
+/SECURITY.md              @nbiish

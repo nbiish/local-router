@@ -287,6 +287,8 @@ export function scanText(text, { filePath, rules, baselineFingerprints = new Set
           ruleId: rule.id,
           category: rule.category,
           severity: rule.severity,
+          owasp: rule.owasp || null,
+          cwe: rule.cwe || null,
           description: rule.description,
           filePath: rel,
           line: i + 1,
@@ -654,4 +656,70 @@ export function formatFindingsMarkdown(findings, { title = 'OpSec, Privacy & Cod
   }
   lines.push('', '> Run `npm run opsec:clean -- --dry-run` to preview deterministic redactions for privacy/opsec findings.');
   return lines.join('\n');
+}
+
+/**
+ * Emit strictly redacted SARIF 2.1.0 JSON for native GitHub Code Scanning / Security tab upload.
+ * Zero secondary disclosure: matched raw values are NEVER written to SARIF output.
+ */
+export function formatFindingsSarif(findings, { toolVersion = '2.0.0' } = {}) {
+  const active = findings.filter((f) => !f.baselined);
+  const sevMap = { critical: 'error', high: 'error', medium: 'warning', low: 'note' };
+  const rulesById = new Map();
+  const results = [];
+
+  for (const f of active) {
+    if (!rulesById.has(f.ruleId)) {
+      const tags = [f.category];
+      if (f.owasp) tags.push(`OWASP:${f.owasp}`);
+      if (f.cwe) tags.push(f.cwe);
+      rulesById.set(f.ruleId, {
+        id: f.ruleId,
+        name: f.ruleId,
+        shortDescription: { text: f.description || f.ruleId },
+        defaultConfiguration: { level: sevMap[f.severity] || 'warning' },
+        properties: {
+          tags,
+          'security-severity': f.severity === 'critical' ? '9.5' : (f.severity === 'high' ? '7.5' : (f.severity === 'medium' ? '5.0' : '3.0'))
+        }
+      });
+    }
+    const uri = normalizeRelPath(f.filePath === 'pr-metadata' ? 'README.md' : f.filePath);
+    results.push({
+      ruleId: f.ruleId,
+      level: sevMap[f.severity] || 'warning',
+      message: {
+        text: `[${f.severity.toUpperCase()}] ${f.description || f.ruleId} (redacted: ${f.redactedPreview})`
+      },
+      partialFingerprints: {
+        primaryLocationLineHash: f.fingerprint
+      },
+      locations: [
+        {
+          physicalLocation: {
+            artifactLocation: { uri },
+            region: { startLine: Math.max(1, Number(f.line) || 1) }
+          }
+        }
+      ]
+    });
+  }
+
+  return {
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+    version: '2.1.0',
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: 'ainish-opsec-gate',
+            version: toolVersion,
+            informationUri: 'https://github.com/nbiish/ainish-coder',
+            rules: Array.from(rulesById.values())
+          }
+        },
+        results
+      }
+    ]
+  };
 }

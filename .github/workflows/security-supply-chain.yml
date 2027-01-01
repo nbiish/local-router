@@ -1,0 +1,175 @@
+# Managed by ainish-coder (deploy_opsec_ci). Enterprise Supply Chain, SCA, SAST & IaC Security Suite.
+name: Supply Chain, SCA & SAST Security
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '29 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-supply-chain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-review:
+    name: Dependency Review (PR Supply Chain Gate)
+    if: github.event_name == 'pull_request' && (github.event.repository.visibility == 'public' || vars.AINISH_ENABLE_DEPENDENCY_REVIEW == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] orphan gitlinks make persist-credentials:false fail checkout
+      - name: Dependency Review (OWASP A03:2025 / CICD-SEC-3)
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  ecosystem-sca-and-iac:
+    name: Auto-Detected SCA & IaC Security
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] orphan gitlinks make persist-credentials:false fail checkout
+
+      - name: Detect ecosystems and IaC manifests
+        id: detect
+        run: |
+          has_npm="false"; [ -f package-lock.json ] && has_npm="true"
+          has_py="false"; { [ -f requirements.txt ] || [ -f pyproject.toml ]; } && has_py="true"
+          has_cargo="false"
+          if find . -maxdepth 4 -name Cargo.lock -not -path './.git/*' -not -path './target/*' | grep -q .; then
+            has_cargo="true"
+          fi
+          has_go="false"
+          if find . -maxdepth 4 -name go.mod -not -path './.git/*' | grep -q .; then
+            has_go="true"
+          fi
+          has_iac="false"
+          if find . -maxdepth 4 \( -name 'Dockerfile*' -o -name 'docker-compose*.yml' -o -name '*.tf' \) -not -path './.git/*' | grep -q .; then
+            has_iac="true"
+          fi
+          {
+            echo "npm=$has_npm"
+            echo "python=$has_py"
+            echo "cargo=$has_cargo"
+            echo "go=$has_go"
+            echo "iac=$has_iac"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Node.js locked dependency audit
+        if: steps.detect.outputs.npm == 'true'
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Python dependency audit (pip-audit)
+        if: steps.detect.outputs.python == 'true'
+        run: |
+          python3 -m pip install --quiet pip-audit
+          if [ -f requirements.txt ]; then
+            pip-audit -r requirements.txt
+          else
+            pip-audit
+          fi
+
+      - name: Rust locked dependency audit (cargo-audit)
+        if: steps.detect.outputs.cargo == 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v cargo >/dev/null 2>&1; then
+            echo "::error::Cargo.lock present but cargo is not installed on this runner"
+            exit 1
+          fi
+          cargo install cargo-audit --version 0.23.0 --locked
+          rm -rf ~/.cargo/advisory-db
+          if ! git clone --depth 1 https://github.com/RustSec/advisory-db ~/.cargo/advisory-db; then
+            echo "::error::could not clone the RustSec advisory database"
+            exit 1
+          fi
+          checker=""
+          if [ -f .github/scripts/opsec/check_cargo_audit.py ]; then
+            checker=.github/scripts/opsec/check_cargo_audit.py
+          elif [ -f .github/scripts/check_cargo_audit.py ]; then
+            checker=.github/scripts/check_cargo_audit.py
+          else
+            echo "::error::check_cargo_audit.py missing; refusing to treat cargo-audit as clean"
+            exit 1
+          fi
+          while IFS= read -r lock; do
+            dir=$(dirname "$lock")
+            echo "Auditing $dir"
+            set +e
+            ( cd "$dir" && cargo audit --json > audit-raw.json 2>audit-err.txt )
+            set -e
+            cat "$dir/audit-err.txt" >&2 || true
+            python3 "$checker" "$dir/audit-raw.json"
+          done < <(find . -maxdepth 4 -name Cargo.lock -not -path './.git/*' -not -path './target/*')
+
+      - name: Go vulnerability audit (govulncheck)
+        if: steps.detect.outputs.go == 'true'
+        run: |
+          set -euo pipefail
+          if ! command -v go >/dev/null 2>&1; then
+            echo "::error::go.mod present but go is not installed on this runner"
+            exit 1
+          fi
+          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          gopath=$(go env GOPATH)
+          export PATH="${gopath}/bin:$PATH"
+          while IFS= read -r mod; do
+            dir=$(dirname "$mod")
+            echo "govulncheck $dir"
+            ( cd "$dir" && govulncheck ./... )
+          done < <(find . -maxdepth 4 -name go.mod -not -path './.git/*')
+
+      - name: Trivy IaC & container misconfiguration scan
+        if: steps.detect.outputs.iac == 'true'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          exit-code: '1'
+
+  codeql-sast:
+    name: CodeQL SAST (Public / GHAS)
+    if: github.event.repository.visibility == 'public' || vars.AINISH_ENABLE_CODEQL == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] orphan gitlinks make persist-credentials:false fail checkout
+
+      - name: Detect CodeQL languages
+        id: langs
+        run: |
+          list="actions"
+          if find . -maxdepth 4 -name '*.py' -not -path './.git/*' -not -path './.venv/*' | grep -q .; then list="$list,python"; fi
+          if find . -maxdepth 4 \( -name '*.js' -o -name '*.mjs' -o -name '*.ts' -o -name '*.tsx' \) -not -path './.git/*' -not -path './node_modules/*' | grep -q .; then list="$list,javascript-typescript"; fi
+          echo "languages=$list" >> "$GITHUB_OUTPUT"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ steps.langs.outputs.languages }}
+          queries: security-extended
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:auto"

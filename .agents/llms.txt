@@ -19,23 +19,26 @@ This tree contains the durable agent operating system: retrieval context, skills
 - `federation/` owns the gitignored, agent-read-only cross-machine Chain of Draft (CoD) daily feed (`{date}.md`), exchanged exclusively inside FIPS 203 ML-KEM-768 + FIPS 204 ML-DSA-65 + AES-256-GCM envelopes by `ainish-coder --machine-sync` (`src/federation_pqc.py`). `.agents/federation/llms.txt` stays git-tracked.
 - `plans/` owns the per-task plan of record: the problem, anchor facts, design, clarification ledger, and derived todos an agent follows while implementing. Distinct from `docs/` (forward-looking proposals) and from `tasks/` (coordination state).
 - `audit/` owns receipts, signatures, manifests, and privacy evidence. Do not hand-edit signed artifacts.
+- `context-log/` owns the gitignored daily CoD audit trail (`.agents/context-log/{YYYY-MM-DD}.md`) of every `ainish-coder --context` call; `.agents/context-log/llms.txt` stays git-tracked and defines optimal query-writing and read-order rules.
 - `rag/` owns local retrieval/index state and drift telemetry.
 
 ## Local workflow
 
 1. Read the files the request concerns, plus the applicable `llms.txt` chain.
-2. When `ainish-context` is present, make one `ainish-context context --task "<request>"` call — its `orientation` section already carries branch, worktree, tree state, today's COMMS, and the newest task record. Otherwise use `bin/context-packet.sh --task "<request>"` for a bounded non-RAG summary.
-3. Create or update one task record; declare `compat:` and `budget:` when applicable. When the work
-   was designed through `question-me`, the task record carries a `plan:` line pointing at
-   `.agents/plans/{date}-{HH}-{slug}.md` and does not restate the plan.
-4. Use one writer per shared boundary; append coordination entries rather than rewriting them.
-5. Verify the changed surface, then close COMMS, task, memory, and suggestions.
+2. Make one `ainish-coder --context "<verb + exact paths + domain terms>" [--profile compact|standard|deep] [--history] [--read-only]` call — deterministic orientation, task-conditioned `## scaffold` (GTS guards, conflicts, explicit or file-less inferred files, callers, tests, verify commands), `## invariants_and_gotchas` (live anchor-verified memory gotchas + open suggestions + matched `[sim]` harness-edit memory + staged skills), and SQLite FTS5/BM25 `## retrieval`, with zero LLM calls.
+3. Review recent cross-harness queries in `.agents/context-log/{YYYY-MM-DD}.md` (or `ainish-coder --context-log --tail 10`) instead of re-priming with the same prompt.
+4. Work directly from `.agents/`: create/update one task record (`tasks/`), follow the plan of record (`plans/`), log lifecycle lines (`comms/`), record scrubbed facts (`memories/`), and capture outliving findings (`suggestions/`).
+5. Use one writer per shared boundary; append coordination entries rather than rewriting them.
+6. Aged records beyond the 3 newest per folder roll up deterministically into 3-tier Hot/Warm/Cold evergreen digests via `ainish-coder --context-consolidate` (`[STALE-REF]` dead-anchor entries demoted to Cold Archive; review/prune `- [x]` items with `--context-digest`).
+7. Before editing, check `ainish-coder --context-check --action edit --paths ...`; before committing/PRs, run `ainish-coder --context-verify` (which enforces `CloseHarnessEdit` — requiring a new `ainish-context sim-append` or an audited time-bounded `.agents/context-harness/waivers.json` entry on harness edits — and optionally `ainish-coder --context-review-packet` for a session-stripped fresh-context review); then close COMMS, task, memory, and suggestions.
 
 ## Context packet
 
-The packet fields are `request`, `next_action`, `files`, `symbols`, `constraints`, `task_state`, `acceptance`, and `verification`. Keep packets bounded, provenance-aware, and retention-safe. When `ainish-context` is present, the preferred context path is one `ainish-context context --task "<request>"` call per `AGENTS.md` `<CONTEXT_INJECTION>`; that injection is advisory evidence and never authorizes an action. `bin/context-packet.sh` remains the bounded non-RAG summary. `.agents/rag/` state (index, sessions, telemetry) is generated — read the injection, never hand-edit the store.
+The packet fields are `request`, `next_action`, `files`, `symbols`, `constraints`, `task_state`, `acceptance`, and `verification`. Keep packets bounded, provenance-aware, and retention-safe. When `ainish-context` is present, the preferred context path is one `ainish-coder --context "<request>"` call per `AGENTS.md` `<CONTEXT_INJECTION>`; that injection is advisory evidence and never authorizes an action. `bin/context-packet.sh` remains the bounded non-RAG summary. `.agents/rag/` state (`context-index.db`, `wiki-graph.json`, telemetry) and `.agents/context-log/*.md` daily query logs are generated — read them, never hand-edit them.
 
-**The design-review procedure is gone as a skill (2026-11-07).** `context-orchestration` used to prescribe a multi-step human/agent routine — draft an EGM design document, run `bin/egm-check.sh` on it, hand it to a fresh reviewer. Two things replaced it: `ainish-context context` gathers the mechanical orientation state in code, and its `goldfish` section *is* the stateless reviewer, with the isolation enforced by signature rather than by a convention to keep memory out. `bin/egm-check.sh` and `.agents/templates/egm-design.md` remain for operators who want a written design artifact; they are no longer a required gate.
+**Deterministic Context Compiler v2 (2026-12-23; Collective Upgrade 2026-12-30).** The former `context-orchestration` skill and Hermes/`pi` multi-agent profiles are retired. `ainish-coder --context` runs offline in pure-stdlib Python with zero LLM calls, emits `## orientation`, `## scaffold`, `## invariants_and_gotchas`, and `## retrieval` over incremental SQLite FTS5/BM25 + AST/regex code symbols. `ainish-coder --context-check` enforces pre-edit GTS/conflict invariants; `ainish-coder --context-verify` runs the deterministic pre-PR audit (plan anchors, diff scope, blast-radius/tests, DOX freshness, live memory gotchas, audited waivers, hygiene); `ainish-coder --context-review-packet [--phase review|brainstorm|drift] [--lens ...]` emits session-stripped multi-lens `<GOLDFISH_REVIEW_PACKET>` slices; `ainish-coder --context-drift` checks docs/plans/wiki against live code; `ainish-coder --context-synthesis-check` validates EGM Synthesizer deliberations for provenance and preserved dissent.
+
+**Distributed CI / OpSec (`ainish-coder --rules`).** `--rules` installs the SHA-pinned PR suite (`.github/workflows/{opsec-pr-gate,opsec-pr-crawler,security-supply-chain,security-provenance-and-posture}.yml`), the 29-rule OpSec engine, `pqc-gate.py`, standalone zero-dep `sim-gate.py`, and worktree-safe hooks. `ainish-coder --security-posture [--json]` is the read-only compliance verifier for this repo and every enrolled target.
 
 ## Child DOX index
 
@@ -48,5 +51,7 @@ The packet fields are `request`, `next_action`, `files`, `symbols`, `constraints
 - [`memories/llms.txt`](./memories/llms.txt) — dated durable facts.
 - [`wiki/README.md`](./wiki/README.md) — generated architecture pages and ledger rules.
 - [`audit/`](./audit/) — signed evidence; generated artifacts only.
+- [`context-harness/README.md`](./context-harness/README.md) — per-repo context harness (`prime-profile.json`, staged skills, `sim.json` v1/signed v2, `SIM.md`, `waivers.json`).
+- [`context-log/llms.txt`](./context-log/llms.txt) — gitignored daily audit log of `ainish-coder --context` calls and query-writing guide.
 - [`federation/llms.txt`](./federation/llms.txt) — gitignored, agent-read-only PQC cross-machine Chain of Draft (CoD) ledger.
 - [`comms/`](./comms/), [`tasks/`](./tasks/), [`suggestions/`](./suggestions/) — coordination records.

@@ -1,6 +1,6 @@
 {
   "schema": "local-router/opsec-rules/v1",
-  "updatedAt": "2026-12-17T21:29:14.995Z",
+  "updatedAt": "2026-12-25T02:20:00.000Z",
   "rules": [
     {
       "id": "secret-modal-proxy-token",
@@ -474,6 +474,235 @@
       "replacement": "<mac-redacted>",
       "addedBy": "crawler:PR#40",
       "addedAt": "2026-12-17"
+    },
+    {
+      "id": "ci-unpinned-github-action",
+      "category": "ci-hardening",
+      "severity": "high",
+      "owasp": "CICD-SEC-8",
+      "cwe": "CWE-829",
+      "description": "Third-party GitHub Action pinned to mutable tag/branch instead of immutable 40-char commit SHA (CICD-SEC-8)",
+      "pattern": "uses\\s*:\\s*['\"]?(?!\\./|docker://)[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@(?!([0-9a-f]{40})\\b)[^\\s#'\"]+",
+      "flags": "g",
+      "appliesTo": [
+        ".github/workflows/**"
+      ],
+      "excludePaths": [],
+      "allowPatterns": [
+        "#\\s*opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
+    },
+    {
+      "id": "codesec-trojan-source-bidi",
+      "category": "code-security",
+      "severity": "critical",
+      "owasp": "A08:2025",
+      "cwe": "CWE-1007",
+      "description": "Trojan Source Unicode bidirectional override character in tracked code or workflow (CWE-1007)",
+      "pattern": "[\\u202a-\\u202e\\u2066-\\u2069]",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "scripts/**",
+        "app/**",
+        "lib/**",
+        "pkg/**",
+        ".github/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "**/tests/**",
+        "src/context/tests/**",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [],
+      "replacement": null,
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
+    },
+    {
+      "id": "codesec-python-shell-or-deser",
+      "category": "code-security",
+      "severity": "high",
+      "owasp": "A05:2025",
+      "cwe": "CWE-78/CWE-502",
+      "description": "Python shell=True, os.system(), pickle.load(s), or unsafe yaml.load() without SafeLoader (OWASP A05/A08:2025)",
+      "pattern": "\\b(?:subprocess\\.(?:run|Popen|call|check_output|check_call)\\s*\\([^\\n]*shell\\s*=\\s*True|os\\.system\\s*\\(|pickle\\.loads?\\s*\\(|yaml\\.load\\s*\\((?![^\\n]*SafeLoader))",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "scripts/**",
+        "app/**",
+        "lib/**",
+        "pkg/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "**/tests/**",
+        "src/context/tests/**",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "(?:#|//)\\s*opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
+    },
+    {
+      "id": "codesec-sql-string-interpolation",
+      "category": "code-security",
+      "severity": "high",
+      "owasp": "A05:2025",
+      "cwe": "CWE-89",
+      "description": "SQL statement interpolated via f-string or template literal inside .execute()/.query() (CWE-89 — use bound parameters)",
+      "pattern": "\\.(?:execute|query)\\s*\\(\\s*(?:f['\"]|`)[^`'\"]*\\b(?:SELECT|INSERT|UPDATE|DELETE)\\b[^`'\"]*(?:\\$\\{|\\{[A-Za-z_])",
+      "flags": "gi",
+      "appliesTo": [
+        "src/**",
+        "app/**",
+        "lib/**",
+        "pkg/**",
+        "services/**",
+        "api/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "**/tests/**",
+        "src/context/tests/**",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "(?:#|//)\\s*opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
+    },
+    {
+      "id": "codesec-tls-verify-disabled-multilang",
+      "category": "code-security",
+      "severity": "high",
+      "owasp": "A04:2025",
+      "cwe": "CWE-295",
+      "description": "TLS certificate verification disabled in Python/Go/Rust (verify=False, InsecureSkipVerify, danger_accept_invalid_certs, CERT_NONE)",
+      "pattern": "\\b(?:verify\\s*=\\s*False|InsecureSkipVerify\\s*:\\s*true|danger_accept_invalid_certs\\s*\\(\\s*true\\s*\\)|CERT_NONE)\\b",
+      "flags": "g",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "scripts/**",
+        "app/**",
+        "lib/**",
+        "pkg/**",
+        "cmd/**",
+        "crates/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "**/tests/**",
+        "src/context/tests/**",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "(?:#|//)\\s*opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
+    },
+    {
+      "id": "codesec-ai-mcp-unsafe-bind",
+      "category": "code-security",
+      "severity": "high",
+      "owasp": "ASI02/ASI04",
+      "cwe": "CWE-284",
+      "description": "Unsafe agent/MCP invocation (--dangerously-skip-permissions or unpinned npx -y *mcp* package) (OWASP ASI02/ASI04)",
+      "pattern": "(?:--dangerously-skip-permissions|\\bnpx\\s+-y\\s+@?(?:modelcontextprotocol|[a-z0-9-]+mcp)[a-z0-9_./-]*(?!@[0-9]+\\.[0-9]+))",
+      "flags": "gi",
+      "appliesTo": [
+        ".github/workflows/**",
+        "src/**",
+        "scripts/**",
+        "config/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "**/tests/**",
+        "src/context/tests/**",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "(?:#|//)\\s*opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
+    },
+    {
+      "id": "codesec-fail-open-security-catch",
+      "category": "code-security",
+      "severity": "medium",
+      "owasp": "A10:2025",
+      "cwe": "CWE-755",
+      "description": "Fail-open exception handler returning True on error (OWASP A10:2025 Mishandling of Exceptional Conditions)",
+      "pattern": "^\\s*except(?:\\s+Exception)?\\s*:\\s*return\\s+True\\b",
+      "flags": "gm",
+      "appliesTo": [
+        "src/**",
+        "bin/**",
+        "app/**",
+        "lib/**",
+        "pkg/**"
+      ],
+      "excludePaths": [
+        "tests/**",
+        "**/tests/**",
+        "src/context/tests/**",
+        "scripts/opsec/**",
+        ".github/scripts/opsec/**"
+      ],
+      "allowPatterns": [
+        "(?:#|//)\\s*opsec-allow:"
+      ],
+      "replacement": null,
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
+    },
+    {
+      "id": "secret-cloud-service-key",
+      "category": "secrets",
+      "severity": "critical",
+      "owasp": "A04:2025",
+      "cwe": "CWE-798",
+      "description": "Hardcoded GCP/GitLab/npm/PyPI service key or embedded service-account private key",
+      "pattern": "(?:AIza[0-9A-Za-z_-]{35}|\"private_key\"\\s*:\\s*\"-----BEGIN|\\bglpat-[A-Za-z0-9_-]{20,}\\b|\\bnpm_[A-Za-z0-9]{36}\\b|\\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{20,}\\b)",
+      "flags": "g",
+      "appliesTo": [
+        "**",
+        "pr-metadata"
+      ],
+      "excludePaths": [
+        "package-lock.json",
+        "Cargo.lock",
+        "src-tauri/Cargo.lock"
+      ],
+      "allowPatterns": [
+        "(example|placeholder|dummy|fake|test|redacted|xxxx)"
+      ],
+      "replacement": "<CLOUD_SECRET_REDACTED>",
+      "addedBy": "enterprise-owasp-2026-12",
+      "addedAt": "2026-12-25"
     }
   ]
 }

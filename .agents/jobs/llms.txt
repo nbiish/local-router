@@ -38,8 +38,8 @@ hand, what it has gotten wrong before, and what to check when it fails.
 | Job | What it makes true |
 |---|---|
 | [`sync-fleet`](./sync-fleet.md) | every linked repository reaches every peer without a human typing a command |
-| [`consolidate-record`](./consolidate-record.md) | the coordination folders stay small and reviewable without losing what they recorded |
-| [`learn-harness`](./learn-harness.md) | the context engine's own retrieval tuning improves from this repository's history |
+| [`consolidate-record`](./consolidate-record.md) | deterministically rolls up aged coordination records into `consolidates.<period>.md` with zero LLM calls |
+| [`learn-harness`](./learn-harness.md) | *(retired)* former background LLM tuning loop for the context harness |
 
 ## Adding a job
 

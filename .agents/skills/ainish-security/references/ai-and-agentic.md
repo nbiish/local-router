@@ -639,26 +639,22 @@ class AgentTrace:
 
 ---
 
-## 12. OWASP LLM Top 10 (2026)
+## 12. OWASP LLM Top 10 (2026 v1.0, Final 2026-08-03)
 
-Re-ranked from 2025: LLM01 Prompt Injection → LLM02 Sensitive Information
-Disclosure → **LLM06 Excessive Agency (#3)** → LLM03 Supply Chain → LLM04 Data and
-Model Poisoning → LLM05 Improper Output Handling → **LLM07 Hidden Context Exposure**
-(renamed from System Prompt Leakage) → LLM08 Vector and Embedding → LLM09
-Misinformation → LLM10 Unbounded Consumption.
+Verified against `genai.owasp.org` / `GenAI-LLM-Top10/2026/README.md` (checked 2026-12-24):
 
 | # | Risk | Defence |
 |---|---|---|
-| LLM01 | Prompt injection | Instruction/data separation; output monitoring |
-| LLM02 | Sensitive info disclosure | PII redaction; output filtering; classification |
-| LLM03 | Supply chain | SLSA; SBOM; hash pinning |
-| LLM04 | Data and model poisoning | Provenance; embedding anomaly detection |
-| LLM05 | Improper output handling | Schema validation; never execute output |
-| LLM06 | Excessive agency | Approval workflows; read-only defaults |
-| LLM07 | Hidden context exposure | Canaries; no credentials in prompts; isolation |
-| LLM08 | Vector and embedding weakness | Signed context; provenance |
-| LLM09 | Misinformation | Consensus; verification; citations required |
-| LLM10 | Unbounded consumption | Rate limits; quotas; budgets |
+| LLM01 | Prompt injection (direct, indirect, tool output, memory, cross-modal) | Instruction/data separation; architectural capability scoping; egress allowlists; bidi/injection scrubbing |
+| LLM02 | Sensitive information disclosure (incl. reasoning channel) | Runtime PQC vault custody; output redaction; no secrets in prompts/logs/memory |
+| LLM03 | Excessive agency *(escalated from #6)* | Typed tool schemas; least-privilege scoped tokens; human approval gates on mutations |
+| LLM04 | Supply chain *(moved from #3)* | SLSA 1.2 provenance; SBOM + AIBOM; SHA/hash pinning; publish-age cooldown |
+| LLM05 | Data and model poisoning *(absorbs fine-tuning subversion)* | Signed provenance; immutable corpus verification; anomaly checks |
+| LLM06 | Unbounded consumption *(escalated from #10)* | Hard token/cost/rate/recursion/fan-out caps; circuit breakers |
+| LLM07 | Misinformation *(escalated from #8)* | Grounded file/symbol citations; deterministic verification (`--context-verify`); fail-closed gates |
+| LLM08 | Hidden context exposure *(renamed from System Prompt Leakage)* | Canary tokens; never store secrets in system prompts; isolate internal context |
+| LLM09 | Vector and embedding weaknesses *(moved from #7)* | Signed context + access-controlled retrieval (or zero-vector deterministic FTS5/BM25 indexing) |
+| LLM10 | Improper output handling *(moved from #5)* | Schema validation; context-correct output encoding; never `eval`/execute raw model output |
 
 ---
 

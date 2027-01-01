@@ -12,6 +12,9 @@ on:
         description: "Release tag to promote"
         type: string
         required: true
+    secrets:
+      WEBSITE_DISPATCH_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -20,7 +23,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: website-release-promotion
@@ -30,13 +33,15 @@ jobs:
   update-production-branch:
     name: Fast-Forward local-router production branch
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       sha: ${{ steps.resolve.outputs.sha }}
       release_url: ${{ steps.resolve.outputs.release_url }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 # zizmor: ignore[artipacked] job fast-forwards refs/heads/production
         with:
           fetch-depth: 0
 
@@ -67,19 +72,25 @@ jobs:
             exit 1
           fi
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "release_url=${URL}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=${TAG}"
+            echo "sha=${SHA}"
+            echo "release_url=${URL}"
+          } >> "$GITHUB_OUTPUT"
           echo "Resolved ${TAG} -> ${SHA}"
 
       - name: Update refs/heads/production to released commit
+        env:
+          RELEASE_SHA: ${{ steps.resolve.outputs.sha }}
         run: |
-          git push origin "${{ steps.resolve.outputs.sha }}:refs/heads/production"
+          git push origin "${RELEASE_SHA}:refs/heads/production"
 
   dispatch-website-promotion:
     name: Dispatch promotion to nbiish/local-router-dot-com
     needs: update-production-branch
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Trigger local-router-dot-com promote-production workflow
         env:

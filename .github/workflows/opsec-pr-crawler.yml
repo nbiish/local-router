@@ -19,8 +19,7 @@ on:
         default: true
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: opsec-pr-crawler
@@ -31,10 +30,13 @@ jobs:
     name: Crawl Past PRs & Propose Cleaning Rules
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2 # zizmor: ignore[artipacked] job pushes candidate PR branch
         with:
           fetch-depth: 0
 
@@ -50,11 +52,11 @@ jobs:
           CRAWL_LIMIT: ${{ inputs.limit || '60' }}
           CRAWL_INCREMENTAL: ${{ inputs.incremental != false && 'true' || 'false' }}
         run: |
-          ARGS="--limit $CRAWL_LIMIT --propose-rules --out-md $RUNNER_TEMP/opsec-crawl.md --out-json $RUNNER_TEMP/opsec-crawl.json"
+          ARGS=(--limit "$CRAWL_LIMIT" --propose-rules --out-md "$RUNNER_TEMP/opsec-crawl.md" --out-json "$RUNNER_TEMP/opsec-crawl.json")
           if [ "$CRAWL_INCREMENTAL" = "true" ]; then
-            ARGS="$ARGS --incremental"
+            ARGS+=(--incremental)
           fi
-          node scripts/opsec-crawl-prs.mjs $ARGS
+          node scripts/opsec-crawl-prs.mjs "${ARGS[@]}"
           if git diff --quiet config/opsec-rules.json; then
             echo "rules_changed=false" >> "$GITHUB_OUTPUT"
           else

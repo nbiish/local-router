@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BASELINE_SCHEMA,
   formatFindingsMarkdown,
+  formatFindingsSarif,
   loadBaseline,
   loadRulebook,
   normalizeRelPath,
@@ -71,6 +72,7 @@ function parseArgs(argv) {
     json: false,
     markdown: false,
     outMd: '',
+    sarifOut: '',
     rulesPath: DEFAULT_RULES_PATH,
     baselinePath: DEFAULT_BASELINE_PATH
   };
@@ -91,6 +93,7 @@ function parseArgs(argv) {
     else if (a === '--json') opts.json = true;
     else if (a === '--markdown') opts.markdown = true;
     else if (a === '--out-md') opts.outMd = argv[++i] || '';
+    else if (a === '--sarif') opts.sarifOut = argv[++i] || '';
     else if (a === '--rules') opts.rulesPath = path.resolve(argv[++i] || DEFAULT_RULES_PATH);
     else if (a === '--baseline') opts.baselinePath = path.resolve(argv[++i] || DEFAULT_BASELINE_PATH);
     else if (a === '--help' || a === '-h') {
@@ -247,6 +250,11 @@ function main() {
   if (opts.outMd) {
     fs.mkdirSync(path.dirname(path.resolve(opts.outMd)), { recursive: true });
     fs.writeFileSync(path.resolve(opts.outMd), md + '\n', 'utf8');
+  }
+  if (opts.sarifOut) {
+    const sarif = formatFindingsSarif(active);
+    fs.mkdirSync(path.dirname(path.resolve(opts.sarifOut)), { recursive: true });
+    fs.writeFileSync(path.resolve(opts.sarifOut), JSON.stringify(sarif, null, 2) + '\n', 'utf8');
   }
 
   if (opts.json) {

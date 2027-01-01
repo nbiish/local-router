@@ -10,6 +10,7 @@ import {
   discoverCandidatePatterns,
   fingerprintFinding,
   formatFindingsMarkdown,
+  formatFindingsSarif,
   loadRulebook,
   redactValue,
   scanPrMetadata,
@@ -147,4 +148,59 @@ test('code-security, ci-hardening, PR diff, cleaner, and past-PR crawler work de
   assert.ok(proposedRules.some((r) => r.id === 'secret-jwt-literal'));
   assert.equal(discoveryEvidence.some((e) => e.redactedPreview.includes(fakeJwt)), false);
   assert.ok(analyzeCrawledPrRecords(prRecords, rules).proposedRules.length >= 1);
+});
+
+test('enterprise OWASP 2025 / CICD-SEC / Trojan Source rules fail closed on bad code and pass clean code + SARIF 2.1.0', () => {
+  const { rules } = loadRulebook(RULES_PATH);
+  assert.ok(rules.length >= 29, `expected >= 29 enterprise rules, got ${rules.length}`);
+
+  // 1. CICD-SEC-8: unpinned GitHub Action fails; 40-char SHA-pinned passes.
+  const unpinnedWf = 'name: CI\npermissions:\n  contents: read\njobs:\n  t:\n    steps:\n      - uses: actions/setup-node@v4\n';
+  const pinnedWf = 'name: CI\npermissions:\n  contents: read\njobs:\n  t:\n    steps:\n      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4\n';
+  assert.ok(scanText(unpinnedWf, { filePath: '.github/workflows/ci.yml', rules }).some((f) => f.ruleId === 'ci-unpinned-github-action'));
+  assert.deepEqual(scanText(pinnedWf, { filePath: '.github/workflows/ci.yml', rules }), []);
+
+  // 2. Multi-language OWASP A04/A05/A08/A10 + Trojan Source + MCP rules fail on vulnerable snippets and pass on safe code.
+  const vulnPy = [
+    'import subprocess, pickle, requests',
+    'subprocess.run("ls " + user, shell=True)',
+    'pickle.loads(raw_bytes)',
+    'requests.get(url, verify=False)',
+    'cur.execute(f"SELECT * FROM users WHERE id = {uid}")',
+    'def check():',
+    '  try:',
+    '    return verify()',
+    '  except Exception: return True',
+    '# bidi \u202e override'
+  ].join('\n');
+  const pyIds = new Set(scanText(vulnPy, { filePath: 'src/app/auth.py', rules }).map((f) => f.ruleId));
+  assert.ok(pyIds.has('codesec-python-shell-or-deser'));
+  assert.ok(pyIds.has('codesec-tls-verify-disabled-multilang'));
+  assert.ok(pyIds.has('codesec-sql-string-interpolation'));
+  assert.ok(pyIds.has('codesec-fail-open-security-catch'));
+  assert.ok(pyIds.has('codesec-trojan-source-bidi'));
+
+  const safePy = [
+    'import subprocess, yaml, requests',
+    'subprocess.run(["ls", target], shell=False, check=True)',
+    'yaml.load(text, Loader=yaml.SafeLoader)',
+    'requests.get(url, verify=True, timeout=10)',
+    'cur.execute("SELECT * FROM users WHERE id = ?", (uid,))',
+    'def check():',
+    '  try:',
+    '    return verify()',
+    '  except Exception: return False'
+  ].join('\n');
+  assert.deepEqual(scanText(safePy, { filePath: 'src/app/auth.py', rules }), []);
+
+  // 3. ASI02/ASI04 unsafe MCP invocation & cloud key detection + SARIF 2.1.0 redaction check.
+  const badMcp = 'npx -y @modelcontextprotocol/server-filesystem /tmp\n';
+  assert.ok(scanText(badMcp, { filePath: 'scripts/run.sh', rules }).some((f) => f.ruleId === 'codesec-ai-mcp-unsafe-bind'));
+  const fakeCloud = 'glpat-' + 'AbCdEf1234567890XyZw12';
+  const secretHits = scanText(`TOKEN="${fakeCloud}"\n`, { filePath: 'src/cfg.py', rules });
+  assert.ok(secretHits.some((f) => f.ruleId === 'secret-cloud-service-key'));
+  const sarif = formatFindingsSarif(secretHits);
+  assert.equal(sarif.version, '2.1.0');
+  assert.equal(sarif.runs[0].results.length, secretHits.length);
+  assert.equal(JSON.stringify(sarif).includes(fakeCloud), false, 'SARIF must never leak raw secrets');
 });

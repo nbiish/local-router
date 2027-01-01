@@ -583,3 +583,37 @@ DO-178C, EU AI Act.
 **Before merge** — scanners green on the shipping artefact; lockfiles pinned and
 committed; no secret in the diff; SBOM regenerated; audit trail append-only;
 rollback path named.
+
+---
+
+## 14. OWASP Top 10:2025 & OWASP API Security Top 10 Checklist (Verified 2026-12-24)
+
+### OWASP Top 10:2025 (Final)
+
+| ID | Category | Mandatory Control |
+|---|---|---|
+| `A01:2025` | Broken Access Control *(includes SSRF)* | Deny by default; object-level & function-level authorization on every call; SSRF allowlist + post-DNS/redirect IP check; strict CORS |
+| `A02:2025` | Security Misconfiguration | Minimal hardened defaults; no verbose stack traces/debug routes; explicit CSP/HSTS/Trusted Types; least-privilege IAM |
+| `A03:2025` | Software Supply Chain Failures *(new)* | Committed hash-pinned lockfiles; 40-char SHA-pinned CI Actions; 7-day publish-age cooldown; SCA + SBOM v2.1 + SLSA 1.2 provenance |
+| `A04:2025` | Cryptographic Failures | ML-KEM-768 / ML-DSA-65 + AES-256-GCM + TLS 1.3; zero MD5/SHA-1/RC4/AES-CBC/AES-ECB; never disable TLS cert verification |
+| `A05:2025` | Injection | Parameterised queries/ORM; `shell=False` argument arrays; context-correct escaping; schema validation at boundaries |
+| `A06:2025` | Insecure Design | Threat-model asset/actor/blast radius before coding; isolate control plane from untrusted data; circuit breakers |
+| `A07:2025` | Authentication Failures | Short-lived tokens; explicit `iss`/`aud`/`alg` allowlists; Argon2id passwords; constant-time secret comparison; session rotation |
+| `A08:2025` | Software or Data Integrity Failures | ML-DSA-65 signatures; never `pickle`/`eval`/`yaml.load` untrusted input; verify digests before mutating/unlinking state |
+| `A09:2025` | Security Logging & Alerting Failures | Structured JSON logs; redact secrets/PII before emission; strip bidi/ANSI chars; append-only hash-chained audit trail |
+| `A10:2025` | Mishandling of Exceptional Conditions *(new)* | **Fail closed on every error/timeout/parse failure; never swallow security/auth exceptions into an allow branch or partial state** |
+
+### OWASP API Security Top 10 (`API1`–`API10`)
+
+| ID | Risk | Required Defence |
+|---|---|---|
+| `API1` | Broken Object Level Authorization (BOLA) | Scope every DB query by authenticated tenant/owner ID, never route auth alone |
+| `API2` | Broken Authentication | Enforce token expiry/audience/issuer + brute-force rate limits |
+| `API3` | Broken Object Property Level Authorization (BOPLA) | Explicit allowlisted input/output DTO schemas (block mass assignment & field leaks) |
+| `API4` | Unrestricted Resource Consumption | Hard limits on payload bytes, pagination, rate, concurrency, timeouts, and token cost |
+| `API5` | Broken Function Level Authorization (BFLA) | Explicit role/scope guards on admin/internal endpoints; deny by default |
+| `API6` | Unrestricted Access to Sensitive Business Flows | Idempotency keys, anti-automation controls, explicit human approval on irreversible flows |
+| `API7` | Server-Side Request Forgery (SSRF) | Allowlist scheme/host/port; deny RFC1918/loopback/link-local/metadata IPs after DNS resolution |
+| `API8` | Security Misconfiguration | Restrict HTTP verbs/CORS/headers; disable directory listing & verbose errors |
+| `API9` | Improper Inventory Management | Maintain versioned OpenAPI/RPC schema catalog; retire and remove deprecated endpoints |
+| `API10` | Unsafe Consumption of APIs | Treat third-party/upstream API responses as untrusted input (validate schema, cap size, set timeouts) |

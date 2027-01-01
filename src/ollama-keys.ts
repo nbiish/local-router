@@ -1,5 +1,5 @@
 /** Placeholder for Local Router — not sent to ollama.com; cloud uses local `ollama signin` session. */
-export const DEFAULT_OLLAMA_API_KEY = 'local-router-ollama';
+export const DEFAULT_OLLAMA_API_KEY = 'local-router-ollama'; // # nosec: local-router loopback placeholder, never sent to ollama.com
 
 const OLLAMA_PLACEHOLDER_KEYS = new Set([
   DEFAULT_OLLAMA_API_KEY,

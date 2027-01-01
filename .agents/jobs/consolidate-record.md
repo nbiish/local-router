@@ -2,14 +2,14 @@
 name: consolidate-record
 status: active
 harness: ainish-coder
-profile: consolidate-elephant (drafts) + consolidate-goldfish (reviews, blocks)
-cadence: weekly, or when any folder exceeds 5 originals
+profile: deterministic-rollup (zero LLM calls)
+cadence: on demand, or when any folder exceeds 3 originals
 prompt: >
-  For each of .agents/{memories,comms,tasks,suggestions,plans}: protect the 3 newest records, feed the
-  rest to consolidate-elephant in batches, have consolidate-goldfish verify each batch against its
-  sources, and only write the digest and remove the originals when the review passes.
-tooling: ainish-context context-consolidate, hermes profiles consolidate-elephant / consolidate-goldfish
-purpose: The coordination folders stay small enough to review, without losing what they recorded.
+  For each of .agents/{memories,comms,tasks,suggestions,plans}: protect the 3 newest records,
+  deterministically roll up the rest into consolidates.<period>.md with exact source citations,
+  verify the written digest on disk (fail-closed), and only then remove replaced originals.
+tooling: ainish-coder --context-consolidate, ainish-coder --context-digest
+purpose: The coordination folders stay small enough to review without losing what they recorded.
 owner: operator
 ---
 
@@ -17,38 +17,35 @@ owner: operator
 
 ## What it does
 
-Turns old records into one dated digest per folder per period, keeping what was accomplished, what did
-not finish, the insights, and the recurring lessons. The three newest records in each folder are never
-touched, so recent work stays readable in its original form.
+Deterministically parses aged records (beyond the 3 newest chronological originals per folder)
+into one cited `consolidates.<period>.md` digest per folder. Preserves:
+- `memories`: `- HH:MM ...` bullets (`[RESOLVED]` → Accomplished, open facts → Insights), deduplicated
+- `comms`: `### [...]` entry headers, `status`, `objective`
+- `tasks`: title, `status`, `branch`, `plan:`, `objective`
+- `plans`: `ainish/plan/v1` frontmatter, §1 Problem line, §5 done/open todo counts, verbatim unchecked `- [ ]` lines
+- `suggestions`: title, status, summary
 
-## Why two agents and a blocking review
+## Why deterministic instead of Hermes profiles
 
-The first version used the prime's own elephant/goldfish pair with an advisory review. In one live run
-it deleted 16 files and replaced them with the sentence "I'll start with the required context call."
-The pair now has its own profiles and the review **blocks**: a draft that fails is retried once with the
-reviewer's named gap, and a second failure abandons the period and leaves every source in place.
+The prior 4-profile Hermes panel ran 52 calls / 31 minutes for a `partial` result (`.agents/rag/consolidate-last-run.json`)
+and 36 calls / 16 minutes updating 0/6 wiki pages (`.agents/rag/wiki-review-last-run.json`).
+Deterministic rollup runs in under 1 second, never truncates, never invents claims, and verifies
+every `sources:` entry is present in both frontmatter and body before unlinking any original.
 
 ## How to run it by hand
 
 ```bash
-ainish-context context-consolidate --dry-run              # what it would do; changes nothing
-ainish-context context-consolidate --folder comms        # one folder
-ainish-context context-consolidate                       # all five
+ainish-coder --context-consolidate --dry-run         # preview planned rollups; writes nothing
+ainish-coder --context-consolidate --folder comms    # one folder
+ainish-coder --context-consolidate                   # all five
 ```
 
-## What it has gotten wrong
+## Reviewing, checking off, and pruning digest items
 
-- **Half-digested a period.** Chunked drafting let one chunk pass and another fail, so a digest was
-  written covering part of a period while the rest stayed. Check `records_consolidated` in the digest
-  against the number of files the period had.
-- **Reported a digest as the plan of record.** `DIGEST-plans-*.md` has no `status:` field, so the prime
-  claimed `status: designing`. Digests are now excluded from that selection.
-- **Used the wrong transport.** `pi` timed out on 40K-character payloads at 300s; the same prompt via
-  hermes answered in 66s.
-
-## What to check when it fails
-
-1. The digest's `sources:` list — it names exactly what was removed. Anything not listed is still there.
-2. `git log --diff-filter=D --name-only` will show every record any run removed.
-3. A refusal is a correct outcome. The reviewer names the gap; fix the drafter's coverage rather than
-   lowering the gate.
+```bash
+ainish-coder --context-digest --review                         # read-only CoD inventory
+ainish-coder --context-digest --folder plans --check plans:2   # mark item `- [x]`
+ainish-coder --context-digest --folder plans --uncheck plans:2 # revert `- [x]`
+ainish-coder --context-digest --folder plans --prune --dry-run # preview removal of ONLY `- [x]` items
+ainish-coder --context-digest --folder plans --prune           # remove checked items and refresh graph
+```

@@ -27,7 +27,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 \*\*Entry block:\*\*
 
 ~~~
-### [<ISO-8601 timestamp>] <EVENT> | agent:<name> | branch:<branch> | wt:<worktree-path>
+### [<ISO-8601 timestamp>] <EVENT>| branch:<branch> | wt:<worktree-path>
 - start:<ISO-8601>               # input received / work began
 - end:<ISO-8601>                 # output produced / work ended
 - parent:<orchestrator>          # subagents only
@@ -43,7 +43,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 
 ---
 
-### [2026-09-02T23:58:00Z] FLEET-CONTRACT-ENFORCER-LANDED | agent:hermes-code-master(mac) | branch:main | wt:/Volumes/1tb-sandisk/code-external/local-router
+### [2026-09-02T23:58:00Z] FLEET-CONTRACT-ENFORCER-LANDED| branch:main | wt:<workspace>/local-router
 - start:2026-09-02T19:30:00Z
 - end:2026-09-02T23:58:00Z
 - scope:bin/local-router.js, README.md, LaunchAgents/schtasks/systemd-timer installs
@@ -53,7 +53,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:merged
 - blockers:none
 
-### [2026-09-03T00:04:00Z] HEADROOM-HARDENING-VERIFIED | agent:antigravity-worker | branch:chore/headroom-integration-verify | wt:/Volumes/1tb-sandisk/code-external/local-router-headroom
+### [2026-09-03T00:04:00Z] HEADROOM-HARDENING-VERIFIED| branch:chore/headroom-integration-verify | wt:<workspace>/local-router-headroom
 - start:2026-09-02T23:45:00Z
 - end:2026-09-03T00:04:00Z
 - scope:src/index.ts, src/routes/config-api.ts, src/ui/pages/thinking.ts, src/ui/pages/layout.ts, package.json, tests/headroom-compression.test.mjs
@@ -63,7 +63,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:merged
 - blockers:none
 
-### [2026-09-03T00:13:00Z] FLEET-PROMPT-ENGINEERING-VERIFIED | agent:antigravity-worker | branch:feat/fleet-trae-mini-prompt-engineering | wt:/Volumes/1tb-sandisk/code-external/local-router-fleet
+### [2026-09-03T00:13:00Z] FLEET-PROMPT-ENGINEERING-VERIFIED| branch:feat/fleet-trae-mini-prompt-engineering | wt:<workspace>/local-router-fleet
 - start:2026-09-03T00:10:00Z
 - end:2026-09-03T00:13:00Z
 - scope:AGENTS.md, .agents/skills/trae-mini-fleet/SKILL.md, .agents/skills/trae-mini-fleet/trae-mini-fleet.csv
@@ -73,7 +73,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:merged
 - blockers:none
 
-### [2026-09-03T00:20:00Z] TTS-SUGGESTIONS-AND-FEDERATED-DOCS-VERIFIED | agent:antigravity-worker | branch:feat/fleet-tts-suggestions-and-federated-docs | wt:/Volumes/1tb-sandisk/code-external/local-router-tts-federated
+### [2026-09-03T00:20:00Z] TTS-SUGGESTIONS-AND-FEDERATED-DOCS-VERIFIED| branch:feat/fleet-tts-suggestions-and-federated-docs | wt:<workspace>/local-router-tts-federated
 - start:2026-09-03T00:18:00Z
 - end:2026-09-03T00:20:00Z
 - scope:.agents/skills/trae-mini-fleet/, docs/FEDERATED-FLEET-COORDINATION.md
@@ -83,7 +83,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:merged
 - blockers:none
 
-### [2026-09-03T00:26:00Z] TRAE-MINI-SOLE-FOCUS-VERIFIED | agent:antigravity-worker | branch:feat/fleet-solely-trae-mini | wt:/Volumes/1tb-sandisk/code-external/local-router-trae-mini
+### [2026-09-03T00:26:00Z] TRAE-MINI-SOLE-FOCUS-VERIFIED| branch:feat/fleet-solely-trae-mini | wt:<workspace>/local-router-trae-mini
 - start:2026-09-03T00:24:00Z
 - end:2026-09-03T00:26:00Z
 - scope:.agents/skills/trae-mini-fleet/SKILL.md, AGENTS.md, trae-mini-fleet.csv, fleet_dataset.py, docs/FEDERATED-FLEET-COORDINATION.md
@@ -93,7 +93,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:merged
 - blockers:none
 
-### [2026-09-03T00:32:00Z] STREAMLINE-YOLO-COMMS | agent:antigravity-worker | branch:feat/fleet-streamline-yolo-comms | wt:/Volumes/1tb-sandisk/code-external/local-router-yolo-comms
+### [2026-09-03T00:32:00Z] STREAMLINE-YOLO-COMMS| branch:feat/fleet-streamline-yolo-comms | wt:<workspace>/local-router-yolo-comms
 - start:2026-09-03T00:30:00Z
 - end:2026-09-03T00:32:00Z
 - scope:.agents/skills/trae-mini-fleet/SKILL.md, AGENTS.md, docs/FEDERATED-FLEET-COORDINATION.md
@@ -103,7 +103,7 @@ description: Agent Communication System protocol template. Deployed by `ainish-c
 - status:merged
 - blockers:none
 
-### [2026-09-03T00:36:00Z] AGENTS-MD-CONCISE-TTS-INTEGRATION | agent:antigravity-worker | branch:feat/agents-md-concise-tts | wt:/Volumes/1tb-sandisk/code-external/local-router-agents-tts
+### [2026-09-03T00:36:00Z] AGENTS-MD-CONCISE-TTS-INTEGRATION| branch:feat/agents-md-concise-tts | wt:<workspace>/local-router-agents-tts
 - start:2026-09-03T00:35:00Z
 - end:2026-09-03T00:36:00Z
 - scope:AGENTS.md
