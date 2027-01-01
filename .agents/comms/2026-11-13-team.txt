@@ -1,5 +1,5 @@
 
-### [2026-11-13T01:20:00Z] DUAL-TOGGLES-IDENTITY | agent:omp(mac) | branch:main | wt:merged+removed
+### [2026-11-13T01:20:00Z] DUAL-TOGGLES-IDENTITY| branch:main | wt:merged+removed
 - objective: dual per-model toggles (serve + archive) with restore section; fix missing wafer/live models
 - output: >
     Catalog rows now carry serve + show/archive toggles; archived models land in an

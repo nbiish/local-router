@@ -1,8 +1,8 @@
 ---
 name: learn-harness
-status: active
+status: retired
 harness: ainish-coder
-profile: pi (local-router/fallback-models), role elephant
+profile: none (retired with Hermes/pi multi-agent context stack)
 cadence: 6h, and only when at least one new commit landed
 prompt: >
   Read the retrieved evidence for the newest task, propose at most one bounded change to the retrieval

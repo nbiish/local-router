@@ -216,9 +216,10 @@ binary confirmation.
 ## Pre-merge gate
 
 1. The real production surface works — not a mock.
-2. Focused tests cover the change, including the failure path.
-3. Scanners pass on the artefact you will ship.
-4. `ainish-context audit verify` and the repository gate, where available.
+2. Focused tests cover the change, including the failure path (**OWASP A10:2025 fail-closed**).
+3. Scanners pass on the artefact you will ship (`opsec-gate.mjs --pr --sarif`, `gitleaks`, `pqc-gate.py`, ecosystem SCA).
+4. All GitHub Actions are pinned to 40-char commit SHAs (`CICD-SEC-8`), top-level workflow permissions are read-only (`CICD-SEC-5`), and `ainish-coder --context-verify` / `--security-posture` pass.
+5. `ainish-context audit verify` and the repository gate, where available.
 
 Then confirm: inputs and side effects bounded; failures visible and not
 success-shaped; no secret in the diff or artefact; paths work on native Windows,

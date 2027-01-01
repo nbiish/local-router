@@ -1,4 +1,4 @@
-# Managed by ainish-coder (deploy_opsec_ci). Fail-closed PR OpSec, Privacy & Code-Security Gate.
+# Managed by ainish-coder (deploy_opsec_ci). Fail-closed PR OpSec, Privacy, PQC & Code-Security Gate.
 name: OpSec & PR Security Gate
 
 on:
@@ -25,15 +25,17 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      security-events: write
+      actions: read
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] orphan gitlinks make persist-credentials:false fail checkout
         with:
           fetch-depth: 0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -54,7 +56,7 @@ jobs:
 
       - name: Capture PR metadata safely (no shell interpolation)
         if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const fs = require('node:fs');
@@ -67,7 +69,7 @@ jobs:
               comments: []
             }), 'utf8');
 
-      - name: Run fail-closed OpSec PR diff & metadata gate
+      - name: Run fail-closed OpSec PR diff, OWASP & metadata gate
         if: github.event_name == 'pull_request'
         env:
           OPSEC_DIR: ${{ steps.opsec.outputs.dir }}
@@ -79,6 +81,7 @@ jobs:
             --base "$BASE_SHA" \
             --head "$HEAD_SHA" \
             --pr-meta-file "$RUNNER_TEMP/pr-meta.json" \
+            --sarif "$RUNNER_TEMP/opsec.sarif" \
             --out-md "$RUNNER_TEMP/opsec-summary.md"
 
       - name: Audit workflows on push/schedule
@@ -88,7 +91,58 @@ jobs:
         run: |
           node "$OPSEC_DIR/opsec-gate.mjs" \
             --paths .github/workflows \
+            --sarif "$RUNNER_TEMP/opsec.sarif" \
             --out-md "$RUNNER_TEMP/opsec-summary.md"
+
+      - name: Run distributed PQC & containment gate
+        run: |
+          if [ -f ".github/scripts/opsec/pqc-gate.py" ]; then
+            python3 ".github/scripts/opsec/pqc-gate.py" .
+          elif [ -f "bin/security_gate.py" ]; then
+            python3 "bin/security_gate.py" .
+          fi
+
+      - name: Verify context harness SIM contract (AGENTS.md #8)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ ! -f "src/context/engine.py" ]; then
+            if [ -f ".github/scripts/opsec/sim-gate.py" ]; then
+              python3 ".github/scripts/opsec/sim-gate.py" --base "$BASE_SHA" .
+            else
+              echo "SIM contract: skipped (consumer repository without local src/context/engine.py or sim-gate.py)"
+            fi
+            exit 0
+          fi
+          python3 src/context/engine.py sim-validate
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          run = subprocess.run(
+              ["python3", "src/context/engine.py", "context-verify",
+               "--base", os.environ["BASE_SHA"], "--json"],
+              capture_output=True, text=True,
+          )
+          # context-verify exits 1 on any blocking verdict (e.g. PLAN_EXISTS);
+          # only the SIM contract check is a gate here, but non-JSON output fails closed.
+          try:
+              report = json.loads(run.stdout)
+          except ValueError as exc:
+              print(f"::error::context-verify returned non-JSON output (rc={run.returncode}): {exc}")
+              if run.stderr:
+                  print(run.stderr, file=sys.stderr)
+              sys.exit(1)
+          blocked = [b for b in report.get("blocking", [])
+                     if b.get("check") == "sim_append_required"]
+          if blocked:
+              for item in blocked:
+                  print(f"::error::{item['reason']} | {item.get('recovery', '')}")
+              sys.exit(1)
+          print("SIM contract: OK (harness edits carry a recorded SIM attempt)")
+          PY
+          if [ -f ".agents/rag/bench-baseline.json" ] && [ -f "scripts/bench-context.py" ]; then
+            python3 scripts/bench-context.py --compare-baseline .agents/rag/bench-baseline.json
+          fi
 
       - name: Publish redacted OpSec summary
         if: always()
@@ -96,6 +150,23 @@ jobs:
           if [ -f "$RUNNER_TEMP/opsec-summary.md" ]; then
             cat "$RUNNER_TEMP/opsec-summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+      - name: Detect OpSec SARIF artifact
+        id: sarif
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/opsec.sarif" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload OpSec SARIF to GitHub Code Scanning
+        if: always() && steps.sarif.outputs.present == 'true' && (github.event.repository.visibility == 'public' || vars.AINISH_ENABLE_CODEQL == 'true')
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ runner.temp }}/opsec.sarif
+          category: opsec-gate
 
   gitleaks-scan:
     name: Secret Scan (gitleaks)
@@ -107,7 +178,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] orphan gitlinks make persist-credentials:false fail checkout
         with:
           fetch-depth: 0
 
@@ -123,9 +194,41 @@ jobs:
           fi
 
       - name: Secret scan (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITLEAKS_CONFIG: ${{ steps.glcfg.outputs.config }}
           GITLEAKS_ENABLE_COMMENTS: false
           GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
+  workflow-hardening:
+    name: Workflow hardening (actionlint + zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] orphan gitlinks make persist-credentials:false fail checkout
+
+      - name: Install and run actionlint (checksum-pinned)
+        run: |
+          set -euo pipefail
+          ver=1.7.12
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) pkg=linux_amd64; sum=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 ;;
+            aarch64|arm64) pkg=linux_arm64; sum=325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6 ;;
+            *) echo "::error::unsupported runner arch $arch"; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/actionlint.tgz "https://github.com/rhysd/actionlint/releases/download/v${ver}/actionlint_${ver}_${pkg}.tar.gz"
+          echo "${sum}  /tmp/actionlint.tgz" | sha256sum -c
+          tar -xzf /tmp/actionlint.tgz -C /tmp actionlint
+          /tmp/actionlint -color
+
+      - name: Run zizmor workflow audit
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+          min-severity: medium

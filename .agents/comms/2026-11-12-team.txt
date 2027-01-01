@@ -1,6 +1,6 @@
 # COMMS — 2026-11-12
 
-### [2026-11-12T19:20:00Z] PI-HERMES-ROUTER-DEFAULT | agent:omp(mac) | branch:main | wt:/Volumes/1tb-sandisk/code-external/local-router
+### [2026-11-12T19:20:00Z] PI-HERMES-ROUTER-DEFAULT| branch:main | wt:<workspace>/local-router
 - start: 2026-11-12T18:45:00Z
 - end: 2026-11-12T19:20:00Z
 - scope: ~/.pi/agent/{models.json,settings.json}, ~/.hermes/config.yaml (backup .bak.pre-ollama-repoint.20261112T185727Z)
@@ -27,7 +27,7 @@
 - blockers: none
 - compat: machine config only; no repo code/interface change. Records on main (coordination carve-out).
 
-### [2026-11-12T20:05:00Z] TRAJECTORY-TRACES | agent:omp(mac) | branch:main | wt:../local-router-trajectory-traces (removed)
+### [2026-11-12T20:05:00Z] TRAJECTORY-TRACES| branch:main | wt:../local-router-trajectory-traces (removed)
 - start: 2026-11-12T19:10:00Z
 - end: 2026-11-12T20:05:00Z
 - scope: src/trajectories.ts (new), src/expert-logs.ts, src/index.ts, src/routes/config-api.ts, src/ui/pages/{trajectories.ts (new),layout.ts}, tests/trajectories.test.mjs, llms.txt, package.json
@@ -60,7 +60,7 @@
 - blockers: none
 - compat: new files + additive API/page; expert-logs gains an onComplete hook; no wire changes.
 
-### [2026-11-12T20:25:00Z] ROUTER-RESTART-F9E352C | agent:omp(mac) | branch:main | wt:/Volumes/1tb-sandisk/code-external/local-router
+### [2026-11-12T20:25:00Z] ROUTER-RESTART-F9E352C| branch:main | wt:<workspace>/local-router
 - objective: live router runs the merged trajectory-trace build; fallback-logic plan seeded for next chat
 - output: >
     main rebuilt (tsc clean), com.localrouter.daemon kickstarted — router PID 12527
@@ -72,7 +72,7 @@
 - status: done
 - blockers: none
 
-### [2026-11-12T21:10:00Z] FALLBACK-LOGIC-CORRECTIONS-056E13D | agent:omp(mac) | branch:main | wt:merged+removed
+### [2026-11-12T21:10:00Z] FALLBACK-LOGIC-CORRECTIONS-056E13D| branch:main | wt:merged+removed
 - objective: work out plan 2026-11-12-fallback-logic-corrections; health-aware chain execution; error classes on trajectories page
 - output: >
     Operator resolved §4.1 per-class thresholds (key_rejected/out_of_funds 1 strike x 30 min,
@@ -91,7 +91,7 @@
 - status: done
 - blockers: T7 operator key refresh (pqc-secrets set) pending new provider key material
 
-### [2026-11-12T23:05:00Z] PROVIDER-MIGRATIONS-CD3FE1A | agent:omp(mac) | branch:main | wt:merged+removed
+### [2026-11-12T23:05:00Z] PROVIDER-MIGRATIONS-CD3FE1A| branch:main | wt:merged+removed
 - objective: pioneer→fastino + opencode Console API migrations; 3h catalog auto-refresh; federated hide-toggles (plan 2026-11-12-provider-migrations-catalog-federation)
 - output: >
     Operator resolved §4.1 (opencode chat-family only) and §4.2 (discoveries hidden by
@@ -111,7 +111,7 @@
 - status: done
 - blockers: none (operator follow-ups: oc_sk keys for opencode routes; opencode-go env unset)
 
-### [2026-11-13T00:45:00Z] MAX-CACHING-EVERYWHERE | agent:omp(mac) | branch:main | wt:merged+removed
+### [2026-11-13T00:45:00Z] MAX-CACHING-EVERYWHERE| branch:main | wt:merged+removed
 - objective: max possible prompt caching across all providers and models (operator directive)
 - output: >
     Row-by-row audit of PROVIDER_POLICIES against docs evidence. fastino -> anthropicCache

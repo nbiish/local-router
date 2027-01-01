@@ -18,8 +18,65 @@ DEPLOYED_COMMIT=$(field source_commit)
 DEPLOYED_SHA=$(field source_agents_sha256)
 DEPLOYED_PACK=$(field source_pack_sha256)
 DEPLOYED_MANDATORY=$(field source_mandatory_skills_sha256)
+DEPLOYED_JOBS=$(field source_jobs_sha256)
 DEPLOYED_OPSEC=$(field source_opsec_ci_sha256)
-[ -n "$SRC" ] || exit 0
+if [ -z "$SRC" ]; then
+    if [ "${AINISH_RULES_SYNC_STRICT:-0}" = "1" ]; then
+        printf '[ainish-rules-sync] missing source_repo in %s\n' "$MANIFEST" >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+# Resolve source_repo across macOS/Linux, WSL (/mnt/<drv>/...), Git Bash (/<drv>/...),
+# and Windows drive paths (<Drv>:/... or <Drv>:\...) so a manifest written from one
+# Windows environment still refreshes cleanly when invoked from the sibling shell.
+resolve_src() {
+    cand="$1"
+    if [ -n "$cand" ] && [ -d "$cand" ]; then
+        printf '%s\n' "$cand"
+        return 0
+    fi
+    case "$cand" in
+        /mnt/[A-Za-z]/*)
+            drv=$(printf '%s' "$cand" | sed 's|^/mnt/\([A-Za-z]\)/.*|\1|' | tr 'A-Z' 'a-z')
+            rest=$(printf '%s' "$cand" | sed 's|^/mnt/[A-Za-z]/||')
+            if [ -d "/$drv/$rest" ]; then
+                printf '/%s/%s\n' "$drv" "$rest"
+                return 0
+            fi
+            ;;
+        /[A-Za-z]/*)
+            drv=$(printf '%s' "$cand" | sed 's|^/\([A-Za-z]\)/.*|\1|' | tr 'A-Z' 'a-z')
+            rest=$(printf '%s' "$cand" | sed 's|^/[A-Za-z]/||')
+            if [ -d "/mnt/$drv/$rest" ]; then
+                printf '/mnt/%s/%s\n' "$drv" "$rest"
+                return 0
+            fi
+            ;;
+        [A-Za-z]:/*|[A-Za-z]:\\*)
+            norm=$(printf '%s' "$cand" | tr '\\' '/')
+            drv=$(printf '%s' "$norm" | sed 's|^\([A-Za-z]\):/.*|\1|' | tr 'A-Z' 'a-z')
+            rest=$(printf '%s' "$norm" | sed 's|^[A-Za-z]:/||')
+            if [ -d "/mnt/$drv/$rest" ]; then
+                printf '/mnt/%s/%s\n' "$drv" "$rest"
+                return 0
+            fi
+            if [ -d "/$drv/$rest" ]; then
+                printf '/%s/%s\n' "$drv" "$rest"
+                return 0
+            fi
+            ;;
+    esac
+    if [ -n "${AINISH_SOURCE_REPO:-}" ] && [ -d "${AINISH_SOURCE_REPO}" ]; then
+        printf '%s\n' "${AINISH_SOURCE_REPO}"
+        return 0
+    fi
+    printf '%s\n' "$cand"
+    return 1
+}
+
+SRC=$(resolve_src "$SRC" || true)
 
 CUR_SHA=""
 sha_of() {
@@ -73,13 +130,30 @@ sha_mandatory() {
     rm -f "$tmp"
 }
 
+# Digest of the five MANAGED reference job files, computed byte-identically to the
+# source-side _ainish_rules_jobs_digest so the staleness test can compare directly. Only
+# these files are managed; a target's own job records never move this digest.
+sha_jobs() {
+    [ -d "$1" ] || return 0
+    local tmp f
+    tmp="$(mktemp "${TMPDIR:-/tmp}/ainish-jobs.XXXXXX" 2>/dev/null)" || return 0
+    for f in _template.md llms.txt consolidate-record.md learn-harness.md sync-fleet.md; do
+        [ -f "$1/$f" ] || continue
+        printf '%s  %s\n' "$(sha_of "$1/$f")" "$f" >> "$tmp"
+    done
+    if [ -s "$tmp" ]; then
+        sha_of "$tmp"
+    fi
+    rm -f "$tmp"
+}
+
 sha_opsec() {
     [ -d "$1" ] || return 0
     local tmp f
     tmp="$(mktemp "${TMPDIR:-/tmp}/ainish-opsec.XXXXXX" 2>/dev/null)" || return 0
     (
         cd "$1" 2>/dev/null || exit 0
-        for f in config/opsec-rules.json config/gitleaks.dist.toml .github/workflows/opsec-pr-gate.yml .github/workflows/opsec-pr-crawler.yml; do
+        for f in config/opsec-rules.json config/gitleaks.dist.toml bin/security_gate.py .github/workflows/opsec-pr-gate.yml .github/workflows/opsec-pr-crawler.yml .github/workflows/security-supply-chain.yml .github/workflows/security-provenance-and-posture.yml; do
             [ -f "$f" ] && printf '%s  %s\n' "$(sha_of "$f")" "$f"
         done
         if [ -d scripts/opsec ]; then
@@ -107,11 +181,17 @@ UP_TO_DATE=0
 if [ -f "$SRC/AGENTS.md" ] && [ -n "$DEPLOYED_SHA" ]; then
     CUR_SHA=$(sha_of "$SRC/AGENTS.md")
     CUR_PACK=$(sha_dir "$SRC/skills-to-distribute/skills/pqc-secrets")
+    CUR_JOBS=$(sha_jobs "$SRC/.agents/jobs")
+    # NOTE: the staleness test deliberately hashes only the SOURCE. It cannot look at the
+    # target: a target that forked a managed file (goal-first-trillion) would differ
+    # forever and re-deploy + re-sign on every hook. Managed drift is therefore repaired
+    # when a SOURCE change triggers a deploy, not on target-side change alone.
     CUR_MANDATORY=$(sha_mandatory "$SRC/skills-to-distribute/skills")
     CUR_OPSEC=$(sha_opsec "$SRC")
     if [ -n "$CUR_SHA" ] && [ "$CUR_SHA" = "$DEPLOYED_SHA" ] && \
        { [ -z "$DEPLOYED_PACK" ] || { [ -n "$CUR_PACK" ] && [ "$CUR_PACK" = "$DEPLOYED_PACK" ]; }; } && \
        { [ -z "$CUR_MANDATORY" ] || { [ -n "$DEPLOYED_MANDATORY" ] && [ "$CUR_MANDATORY" = "$DEPLOYED_MANDATORY" ]; }; } && \
+       { [ -z "$DEPLOYED_JOBS" ] || { [ -n "$CUR_JOBS" ] && [ "$CUR_JOBS" = "$DEPLOYED_JOBS" ]; }; } && \
        { [ -z "$CUR_OPSEC" ] || { [ -n "$DEPLOYED_OPSEC" ] && [ "$CUR_OPSEC" = "$DEPLOYED_OPSEC" ]; }; }; then
         UP_TO_DATE=1
     fi
@@ -122,7 +202,13 @@ fi
 
 CLI="$SRC/bin/ainish-coder"
 [ -x "$CLI" ] || CLI=$(command -v ainish-coder 2>/dev/null || true)
-[ -n "$CLI" ] || exit 0
+if [ -z "$CLI" ]; then
+    if [ "${AINISH_RULES_SYNC_STRICT:-0}" = "1" ]; then
+        printf '[ainish-rules-sync] source CLI unavailable for %s (source_repo=%s)\n' "$ROOT" "$SRC" >&2
+        exit 1
+    fi
+    exit 0
+fi
 
 LOCK="$ROOT/.agents/.rules-sync.lock"
 # Directory lock: mkdir is atomic. A run killed before its EXIT trap leaves the
@@ -144,7 +230,7 @@ trap 'rm -rf "$LOCK" 2>/dev/null || true' EXIT INT TERM HUP
 # Exit non-zero on failure so `--rules-sync --all` can report a truthful fleet
 # state; the git hooks that call this refresher already append `|| true`, so a
 # failed refresh never blocks a commit or merge.
-if AINISH_RULES_SYNC_ACTIVE=1 "$CLI" --rules "$ROOT" --headless -y >>"$LOG" 2>&1; then
+if AINISH_RULES_SYNC_ACTIVE=1 "$CLI" --rules "$ROOT" --headless -y </dev/null >>"$LOG" 2>&1; then
     [ "$QUIET" = "1" ] || printf '[ainish-rules-sync] rules refreshed\n'
     exit 0
 fi
