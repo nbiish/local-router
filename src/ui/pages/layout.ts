@@ -1744,8 +1744,8 @@ export function renderLayout(
             listEl.innerHTML = '<div class="router-candidate-empty">No candidates added yet. Search and add models above.</div>';
             return;
           }
-          var activeRoute = Array.isArray(fallbackRoutes)
-            ? fallbackRoutes.find(function(r) { return r && (r.routeId === selectedFallbackRouteId || r.id === selectedFallbackRouteId || r.id === 'local-router/' + selectedFallbackRouteId); })
+          var activeRoute = Array.isArray(fallbackRoutes) && activeFallbackRouteId
+            ? fallbackRoutes.find(function(r) { return r && (r.id === activeFallbackRouteId || r.routeId === activeFallbackRouteId || r.id === 'local-router/' + activeFallbackRouteId); })
             : null;
           var activeDetailByModel = {};
           if (activeRoute && Array.isArray(activeRoute.chainDetails)) {
