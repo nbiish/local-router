@@ -10,6 +10,81 @@ export interface PqcPathOptions {
   platform?: NodeJS.Platform;
 }
 
+export interface MacRemovableCheckOptions {
+  platform?: NodeJS.Platform;
+  lstat?: (p: string) => { isSymbolicLink: () => boolean };
+  readlink?: (p: string) => string;
+}
+
+/**
+ * Detect whether `targetPath` lies on a macOS removable/external volume
+ * (`/Volumes/...`) — either directly OR through ANY symlinked ancestor
+ * directory (e.g. `~/.gemini/antigravity/bin` when `~/.gemini` symlinks to
+ * `/Volumes/<drive>/...`) — WITHOUT calling `stat`/`realpath`/`open` on the
+ * `/Volumes/...` target.
+ *
+ * Walking ancestors with `lstatSync` + `readlinkSync` touches only the local
+ * APFS root volume, avoiding macOS `kTCCServiceSystemPolicyRemovableVolumes`
+ * permission prompts during path inspection.
+ */
+export function isPathOnMacRemovableVolumeNoTraverse(
+  targetPath: string,
+  opts: MacRemovableCheckOptions = {}
+): boolean {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== 'darwin') return false;
+  const trimmed = String(targetPath || '').trim();
+  if (!trimmed) return false;
+  const normalized = path.posix.resolve(trimmed);
+  if (/^\/Volumes(?:\/|$)/i.test(normalized)) return true;
+
+  const lstatFn = opts.lstat ?? fs.lstatSync;
+  const readlinkFn = opts.readlink ?? fs.readlinkSync;
+  const parts = normalized.split('/').filter(Boolean);
+  let acc = '';
+  for (const part of parts) {
+    acc += `/${part}`;
+    try {
+      const st = lstatFn(acc);
+      if (st && typeof st.isSymbolicLink === 'function' && st.isSymbolicLink()) {
+        const rawTarget = readlinkFn(acc);
+        const resolvedTarget = path.posix.isAbsolute(rawTarget)
+          ? path.posix.normalize(rawTarget)
+          : path.posix.resolve(path.posix.dirname(acc), rawTarget);
+        if (/^\/Volumes(?:\/|$)/i.test(resolvedTarget)) {
+          return true;
+        }
+      }
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      // EPERM/EACCES on an unreadable component fails closed so we prefer
+      // verified local-disk paths; ENOENT/ENOTDIR means the path isn't present.
+      if (code === 'EPERM' || code === 'EACCES') return true;
+      break;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strip `/Volumes/...` and symlink-to-`/Volumes/...` directories from a POSIX
+ * `PATH` string on macOS so spawned shells (`/bin/sh`, `/usr/bin/env`) and
+ * helper CLIs never traverse removable drives during command lookup.
+ */
+export function stripMacRemovablePathEntries(
+  rawPath: string | undefined,
+  opts: MacRemovableCheckOptions = {}
+): string {
+  const platform = opts.platform ?? process.platform;
+  const str = String(rawPath || '');
+  if (platform !== 'darwin' || !str) return str;
+  return str
+    .split(':')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0 && !isPathOnMacRemovableVolumeNoTraverse(entry, opts))
+    .join(':');
+}
+
 /**
  * Resolve a platform-appropriate PATH for spawned PQC child processes.
  * Preserves the operator's PATH entries first, then appends standard user and
@@ -28,7 +103,13 @@ export function defaultChildPathEnv(options: Pick<PqcPathOptions, 'env' | 'homeD
   const existing = (env.PATH || '')
     .split(delimiter)
     .map((entry) => entry.trim())
-    .filter(Boolean);
+    .filter((entry) => {
+      if (!entry) return false;
+      if (platform === 'darwin' && isPathOnMacRemovableVolumeNoTraverse(entry, { platform })) {
+        return false;
+      }
+      return true;
+    });
 
   const defaults = isWindows
     ? (() => {
@@ -158,18 +239,34 @@ export function getPqcBinPath(options: PqcPathOptions = {}): string {
 
   const bundledBinRoot = pathLib.resolve(bundleDir, 'bin');
   const seenRoots = new Set<string>();
+  const deferredRemovableCandidates: string[] = [];
   for (const root of rawRoots) {
     const key = isWindows ? root.toLowerCase() : root;
     if (seenRoots.has(key)) continue;
     seenRoots.add(key);
+    if (platform === 'darwin' && isPathOnMacRemovableVolumeNoTraverse(root, { platform })) {
+      for (const base of baseNames) {
+        deferredRemovableCandidates.push(pathLib.join(root, base));
+      }
+      continue;
+    }
     for (const base of baseNames) {
       const candidate = pathLib.join(root, base);
+      if (platform === 'darwin' && isPathOnMacRemovableVolumeNoTraverse(candidate, { platform })) {
+        deferredRemovableCandidates.push(candidate);
+        continue;
+      }
       if (root === bundledBinRoot) {
         ensureBundledExecutableBits(candidate, isWindows);
       }
       if (isExecutableRegularFile(candidate, isWindows)) {
         return candidate;
       }
+    }
+  }
+  for (const candidate of deferredRemovableCandidates) {
+    if (isExecutableRegularFile(candidate, isWindows)) {
+      return candidate;
     }
   }
   return '';

@@ -112,9 +112,9 @@ function installMacOS() {
       fs.mkdirSync(path.join(stagedApp, "Contents", "Resources"), { recursive: true });
       fs.writeFileSync(markerPath(stagedApp), `${OWNER_ID}\n`, "utf8");
 
-      console.log("Ad-hoc codesigning staged bundle...");
-      run("codesign", ["--force", "--sign", "-", stagedApp]);
-      run("codesign", ["--verify", "--strict", stagedApp]);
+      console.log("Ad-hoc deep-codesigning staged bundle (binding Info.plist + CodeResources)...");
+      run("codesign", ["--force", "--deep", "--sign", "-", "--identifier", OWNER_ID, stagedApp]);
+      run("codesign", ["--verify", "--deep", "--strict", stagedApp]);
       console.log("✓ Staged bundle signed and verified.");
 
       if (targetExists) {
