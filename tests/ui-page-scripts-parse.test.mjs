@@ -132,7 +132,19 @@ test('GUI clarity overhaul preserves single-home controls and removes duplicated
 test('rendered fallback page executes renderFallbackRoutes and renderFallbackCandidateList cleanly with subscription and cooldown badges', async () => {
   const mod = await import('../build/ui/pages/fallback.js');
   const html = mod.renderFallbackPage({ defaultFallbackModelsText: 'zai-glm-5.4' });
-  const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  const scripts = [];
+  const lower = html.toLowerCase();
+  let cursor = 0;
+  while (cursor < html.length) {
+    const openIdx = lower.indexOf('<script', cursor);
+    if (openIdx === -1) break;
+    const tagEnd = html.indexOf('>', openIdx);
+    if (tagEnd === -1) break;
+    const closeIdx = lower.indexOf('</script', tagEnd + 1);
+    if (closeIdx === -1) break;
+    scripts.push(html.slice(tagEnd + 1, closeIdx));
+    cursor = closeIdx + 8;
+  }
   assert.ok(scripts.length > 0);
 
   const elements = {
