@@ -197,7 +197,8 @@ import {
   seedRouterSettings,
   loadAgentProxyConfig,
   AgentProxyConfig,
-  FallbackSyncMeta
+  FallbackSyncMeta,
+  RouterSettings
 } from './config-persistence';
 import { syncSystemAgentEnv } from './agent-env-sync';
 import {
@@ -2108,6 +2109,18 @@ export function cloneFallbackModel(model: FallbackModel): FallbackModel {
 let lastKnownSystemChain: string[] | null = null;
 /** Content snapshot of the last-applied router-settings.json (loop guard for the file watcher). */
 let lastAppliedSettingsSnapshot = '';
+
+function buildAppliedSettingsSnapshot(settings: RouterSettings | undefined | null): string {
+  return JSON.stringify({
+    fallbackModelsText: typeof settings?.fallbackModelsText === 'string' ? settings.fallbackModelsText : '',
+    routes: Array.isArray((settings as any)?.routes) ? (settings as any).routes : [],
+    providerSubscriptionLimits: settings?.providerSubscriptionLimits || {}
+  });
+}
+
+function noteAppliedRouterSettings(settings: RouterSettings): void {
+  lastAppliedSettingsSnapshot = buildAppliedSettingsSnapshot(settings);
+}
 /** Monotonic LWW version metadata for cross-machine PQC cloud sync. */
 let currentFallbackMeta: FallbackSyncMeta | undefined = undefined;
 /** Debounced background cloud push timer triggered by operator edits. */
@@ -2332,7 +2345,7 @@ function persistFallbackModels(options: PersistFallbackOptions = {}) {
       routes,
       ...(nextMeta ? { fallbackMeta: nextMeta } : {})
     };
-    lastAppliedSettingsSnapshot = JSON.stringify({ fallbackModelsText: text, routes });
+    noteAppliedRouterSettings(merged);
     saveRouterSettings(merged);
     if (!options.skipCloudPush && options.bumpMeta !== false) {
       scheduleFallbackCloudPush();
@@ -2485,7 +2498,8 @@ function applyRouterSettingsToStore(): boolean {
   }
 
   if (appliedRoutes === 0) return false;
-  lastAppliedSettingsSnapshot = JSON.stringify({
+  noteAppliedRouterSettings({
+    ...settings,
     fallbackModelsText: settings.fallbackModelsText || '',
     routes: declaredRoutes,
     providerSubscriptionLimits: settings.providerSubscriptionLimits || {}
@@ -2551,11 +2565,7 @@ function watchRouterSettingsFile(): void {
         const settingsPath = routerSettingsPath();
         if (!fs.existsSync(settingsPath)) return;
         const settings = loadRouterSettings();
-        const snapshot = JSON.stringify({
-          fallbackModelsText: typeof settings?.fallbackModelsText === 'string' ? settings.fallbackModelsText : '',
-          routes: Array.isArray((settings as any)?.routes) ? (settings as any).routes : [],
-          providerSubscriptionLimits: settings?.providerSubscriptionLimits || {}
-        });
+        const snapshot = buildAppliedSettingsSnapshot(settings);
         if (snapshot === lastAppliedSettingsSnapshot) return; // our own write
         if (applyRouterSettingsToStore()) {
           // Only re-persist if the embedding provider pin actually changed the order —
@@ -5814,8 +5824,15 @@ const pqcStoreNamesCache = new Map<string, { sig: string; bin: string; names: st
 
 function pqcBundleStatSig(dir: string): string {
   try {
-    const stat = fs.statSync(path.join(dir, 'secrets.bundle.json'));
-    return `${Math.trunc(stat.mtimeMs)}:${stat.size}`;
+    const bundleStat = fs.statSync(path.join(dir, 'secrets.bundle.json'));
+    let vaultPart = 'none';
+    try {
+      const vaultStat = fs.statSync(path.join(dir, 'vault.pqc'));
+      vaultPart = `${vaultStat.ino}:${vaultStat.mtimeMs}:${vaultStat.size}`;
+    } catch {
+      // vault.pqc is optional
+    }
+    return `${bundleStat.ino}:${bundleStat.mtimeMs}:${bundleStat.size}|${vaultPart}`;
   } catch {
     return '';
   }
@@ -6981,6 +6998,7 @@ const configApiDeps = {
   modelStore,
   parseProviderModels,
   persistFallbackModels,
+  noteAppliedRouterSettings,
   getCurrentFallbackMeta,
   detectSplitBrainRouterSettings,
   runFallbackCloudSync,

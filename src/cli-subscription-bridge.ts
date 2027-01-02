@@ -384,17 +384,26 @@ function executableExists(filePath: string): boolean {
  */
 export function isMacRemovableVolumePath(
   filePath: string,
-  opts?: { platform?: NodeJS.Platform; realpath?: (p: string) => string }
+  opts?: { platform?: NodeJS.Platform; realpath?: (p: string) => string; readlink?: (p: string) => string }
 ): boolean {
   const platform = opts?.platform ?? process.platform;
   if (platform !== 'darwin') return false;
-  let resolved = filePath;
+  if (/^\/Volumes\//i.test(path.resolve(filePath))) return true;
   try {
-    resolved = (opts?.realpath ?? fs.realpathSync)(filePath);
+    const resolved = (opts?.realpath ?? fs.realpathSync)(filePath);
+    return /^\/Volumes\//i.test(resolved);
   } catch {
-    resolved = path.resolve(filePath);
+    // Fail closed when realpath fails (e.g. EPERM/EACCES on a TCC-gated
+    // /Volumes symlink or broken link): treat as removable/unverified so a
+    // verified local-disk binary always wins over an unreadable symlink.
+    try {
+      const target = (opts?.readlink ?? fs.readlinkSync)(filePath);
+      if (/^\/Volumes\//i.test(target)) return true;
+    } catch {
+      // Fall through to fail-closed default.
+    }
+    return true;
   }
-  return /^\/Volumes\//i.test(resolved);
 }
 
 /**

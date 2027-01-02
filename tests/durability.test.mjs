@@ -167,6 +167,13 @@ test('shutdown waits for in-flight work, then exits 0', async () => {
   const script = `
     const { installShutdown, durability } = require(${JSON.stringify(path.resolve('build/durability.js'))});
     installShutdown([], { graceMs: 5000 });
+    if (process.platform === 'win32') {
+      // Windows child.kill('SIGTERM') calls TerminateProcess without invoking
+      // process.on('SIGTERM'); IPC triggers the exact same handler cleanly.
+      process.on('message', (msg) => {
+        if (msg === 'shutdown') process.emit('SIGTERM');
+      });
+    }
     durability.beginRequest();
     console.log('READY');
     // Simulate a request finishing after 250 ms.
@@ -175,7 +182,9 @@ test('shutdown waits for in-flight work, then exits 0', async () => {
     // equivalent handle the drain's awaits would never resume.
     setInterval(() => {}, 1000);
   `;
-  const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['-e', script], {
+    stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe']
+  });
   let out = '';
   child.stdout.on('data', (chunk) => { out += chunk.toString(); });
   await new Promise((resolve) => {
@@ -184,7 +193,8 @@ test('shutdown waits for in-flight work, then exits 0', async () => {
     }, 20);
   });
   const started = Date.now();
-  child.kill('SIGTERM');
+  if (process.platform === 'win32') child.send('shutdown');
+  else child.kill('SIGTERM');
   const code = await new Promise((resolve) => child.on('exit', resolve));
   const elapsed = Date.now() - started;
   assert.equal(code, 0, 'a drained shutdown is a clean exit, so KeepAlive does not restart it');
@@ -196,11 +206,18 @@ test('shutdown gives up at the grace deadline instead of hanging forever', async
   const script = `
     const { installShutdown, durability } = require(${JSON.stringify(path.resolve('build/durability.js'))});
     installShutdown([], { graceMs: 400 });
+    if (process.platform === 'win32') {
+      process.on('message', (msg) => {
+        if (msg === 'shutdown') process.emit('SIGTERM');
+      });
+    }
     durability.beginRequest(); // never ends
     console.log('READY');
     setInterval(() => {}, 1000);
   `;
-  const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['-e', script], {
+    stdio: process.platform === 'win32' ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe']
+  });
   let out = '';
   child.stdout.on('data', (chunk) => { out += chunk.toString(); });
   await new Promise((resolve) => {
@@ -209,7 +226,8 @@ test('shutdown gives up at the grace deadline instead of hanging forever', async
     }, 20);
   });
   const started = Date.now();
-  child.kill('SIGTERM');
+  if (process.platform === 'win32') child.send('shutdown');
+  else child.kill('SIGTERM');
   const code = await new Promise((resolve) => child.on('exit', resolve));
   const elapsed = Date.now() - started;
   assert.equal(code, 0);

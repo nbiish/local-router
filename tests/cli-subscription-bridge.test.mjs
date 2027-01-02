@@ -523,6 +523,33 @@ test('selectPreferredCliBinary prefers local-volume binaries over macOS /Volumes
     '/Users/alice/.gemini/bin/agy',
     'preserves candidate order on non-macOS platforms'
   );
+
+  // Fail closed on macOS when realpath throws (e.g. EPERM on a TCC-blocked symlink)
+  const tccBlockedRealpath = (p) => {
+    if (p === '/Users/alice/.gemini/bin/agy') {
+      const err = new Error('operation not permitted');
+      err.code = 'EPERM';
+      throw err;
+    }
+    return p;
+  };
+  assert.equal(
+    bridge.isMacRemovableVolumePath('/Users/alice/.gemini/bin/agy', {
+      platform: 'darwin',
+      realpath: tccBlockedRealpath,
+      readlink: () => { throw new Error('EPERM'); }
+    }),
+    true,
+    'must fail closed when realpath/readlink cannot verify local volume on macOS'
+  );
+  assert.equal(
+    bridge.selectPreferredCliBinary(
+      ['/Users/alice/.gemini/bin/agy', '/Users/alice/.local/bin/agy'],
+      { platform: 'darwin', realpath: tccBlockedRealpath }
+    ),
+    '/Users/alice/.local/bin/agy',
+    'must prefer verified local binary over a TCC-blocked candidate on macOS'
+  );
 });
 
 test('shouldDowngradeAgyUnknownModelError protects live-verified models during transient offline catalog failures', async () => {

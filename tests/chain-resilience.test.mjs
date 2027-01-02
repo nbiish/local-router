@@ -33,7 +33,7 @@ function quarantine(chainId, model, errorType = 'upstream_http_auth') {
   healthRegistry.recordOutcome({
     chainId,
     model,
-    ok: false,
+    outcome: 'failed',
     errorType,
     status: 401,
     at: Date.now()
