@@ -464,6 +464,7 @@ impl DaemonManager {
         };
         no_window(&mut cmd);
         pass_inbound_access_key(&mut cmd);
+        sanitize_child_path_for_macos(&mut cmd);
         cmd
     }
 
@@ -849,6 +850,9 @@ fn find_node_binary() -> PathBuf {
     };
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
+            if is_mac_removable_volume_path_no_traverse(&dir) {
+                continue;
+            }
             let candidate = dir.join(exe_name);
             if candidate.is_file() {
                 return candidate;
@@ -915,6 +919,9 @@ fn shim_available() -> bool {
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
+            if is_mac_removable_volume_path_no_traverse(&dir) {
+                continue;
+            }
             if names.iter().any(|n| dir.join(n).is_file()) {
                 return true;
             }
@@ -962,13 +969,73 @@ fn pass_inbound_access_key(cmd: &mut Command) {
     }
 }
 
+/// Detect whether `path` sits on `/Volumes/...` directly or through an ancestor
+/// symlink using `symlink_metadata` + `read_link` only (never traversing into
+/// `/Volumes/...`, avoiding macOS TCC Removable Volumes prompts).
+#[cfg(target_os = "macos")]
+fn is_mac_removable_volume_path_no_traverse(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    if raw.starts_with("/Volumes/") || raw.eq_ignore_ascii_case("/Volumes") {
+        return true;
+    }
+    let mut acc = PathBuf::new();
+    for comp in path.components() {
+        acc.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&acc) {
+            if meta.file_type().is_symlink() {
+                if let Ok(target) = std::fs::read_link(&acc) {
+                    let target_str = target.to_string_lossy();
+                    if target_str.starts_with("/Volumes/") || target_str.eq_ignore_ascii_case("/Volumes") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_mac_removable_volume_path_no_traverse(_path: &Path) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn sanitize_child_path_for_macos(cmd: &mut Command) {
+    if let Some(paths) = std::env::var_os("PATH") {
+        let kept: Vec<PathBuf> = std::env::split_paths(&paths)
+            .filter(|dir| !dir.as_os_str().is_empty() && !is_mac_removable_volume_path_no_traverse(dir))
+            .collect();
+        if let Ok(joined) = std::env::join_paths(kept) {
+            cmd.env("PATH", joined);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sanitize_child_path_for_macos(_cmd: &mut Command) {}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_health_payload, command_line_is_local_router_server, parse_lsof_pids,
+        classify_health_payload, command_line_is_local_router_server,
+        is_mac_removable_volume_path_no_traverse, parse_lsof_pids,
         parse_netstat_listening_pids, RunningServerKind,
     };
     use serde_json::json;
+
+    #[test]
+    fn mac_removable_volume_detector_matches_direct_volumes_prefix_on_macos() {
+        let vol = std::path::PathBuf::from("/Volumes")
+            .join("example-drive")
+            .join("bin");
+        let local = std::path::Path::new("/usr/local/bin");
+        assert_eq!(
+            is_mac_removable_volume_path_no_traverse(&vol),
+            cfg!(target_os = "macos")
+        );
+        assert!(!is_mac_removable_volume_path_no_traverse(local));
+    }
 
     #[test]
     fn netstat_parser_matches_exact_ipv4_and_ipv6_ports_only() {

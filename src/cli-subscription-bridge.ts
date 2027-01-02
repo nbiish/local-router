@@ -4,6 +4,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import {
+  isPathOnMacRemovableVolumeNoTraverse,
+  stripMacRemovablePathEntries
+} from './pqc-bin-path';
 
 const execFileAsync = promisify(execFileCallback);
 
@@ -12,10 +16,10 @@ const STATUS_PROBE_TIMEOUT_MS = 8_000;
 const MODELS_PROBE_TIMEOUT_MS = 12_000;
 const USAGE_PROBE_TIMEOUT_MS = 10_000;
 
-const BINARY_CACHE_TTL_MS = 5 * 60_000;
-const STATUS_CACHE_TTL_MS = 5 * 60_000;
-const MODELS_CACHE_TTL_MS = 15 * 60_000;
-const USAGE_CACHE_TTL_MS = 5 * 60_000;
+const BINARY_CACHE_TTL_MS = 15 * 60_000;
+const STATUS_CACHE_TTL_MS = 30 * 60_000;
+const MODELS_CACHE_TTL_MS = 60 * 60_000;
+const USAGE_CACHE_TTL_MS = 15 * 60_000;
 
 const TOOL_CALL_START_SENTINEL = '<<<LR_TOOL_CALLS_JSON>>>';
 const TOOL_CALL_END_SENTINEL = '<<<END_LR_TOOL_CALLS_JSON>>>';
@@ -293,8 +297,25 @@ function isPlaceholderRouterKey(value: string | undefined): boolean {
  * access for the first-party CLI while stripping Local Router loopback shims
  * so a CLI bridge can never loop back into Local Router.
  */
-export function buildIsolatedCliEnv(kind: 'copilot' | 'agy' | 'cursor'): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1' };
+export function buildIsolatedCliEnv(
+  kind: 'copilot' | 'agy' | 'cursor',
+  opts?: { platform?: NodeJS.Platform; baseEnv?: NodeJS.ProcessEnv; lstat?: (p: string) => { isSymbolicLink: () => boolean }; readlink?: (p: string) => string }
+): NodeJS.ProcessEnv {
+  const platform = opts?.platform ?? process.platform;
+  const env: NodeJS.ProcessEnv = { ...(opts?.baseEnv ?? process.env), NO_COLOR: '1' };
+
+  // On macOS, strip `/Volumes/...` and symlink-to-`/Volumes/...` directories
+  // from child PATH so spawned shells (`/bin/sh`, `/usr/bin/env`) and first-
+  // party CLIs never trigger macOS Removable Volumes TCC prompts while walking
+  // PATH entries.
+  if (platform === 'darwin' && typeof env.PATH === 'string') {
+    const cleaned = stripMacRemovablePathEntries(env.PATH, {
+      platform,
+      lstat: opts?.lstat,
+      readlink: opts?.readlink
+    });
+    if (cleaned) env.PATH = cleaned;
+  }
 
   // Never allow Local Router's own shimmed loopback endpoints/placeholder keys
   // to hijack or loop back into a first-party CLI subprocess.
@@ -384,21 +405,36 @@ function executableExists(filePath: string): boolean {
  */
 export function isMacRemovableVolumePath(
   filePath: string,
-  opts?: { platform?: NodeJS.Platform; realpath?: (p: string) => string; readlink?: (p: string) => string }
+  opts?: {
+    platform?: NodeJS.Platform;
+    realpath?: (p: string) => string;
+    readlink?: (p: string) => string;
+    lstat?: (p: string) => { isSymbolicLink: () => boolean };
+  }
 ): boolean {
   const platform = opts?.platform ?? process.platform;
   if (platform !== 'darwin') return false;
-  if (/^\/Volumes\//i.test(path.resolve(filePath))) return true;
+  if (/^\/Volumes(?:\/|$)/i.test(path.resolve(filePath))) return true;
+  // First check lexical path and ancestor symlinks via lstat+readlink ONLY so
+  // symlinked removable dirs (e.g. ~/.gemini -> /Volumes/...) are detected
+  // without ever calling realpath/stat on /Volumes/... (avoids TCC prompts).
+  if (!opts?.realpath && isPathOnMacRemovableVolumeNoTraverse(filePath, {
+    platform,
+    lstat: opts?.lstat,
+    readlink: opts?.readlink
+  })) {
+    return true;
+  }
   try {
     const resolved = (opts?.realpath ?? fs.realpathSync)(filePath);
-    return /^\/Volumes\//i.test(resolved);
+    return /^\/Volumes(?:\/|$)/i.test(resolved);
   } catch {
     // Fail closed when realpath fails (e.g. EPERM/EACCES on a TCC-gated
     // /Volumes symlink or broken link): treat as removable/unverified so a
     // verified local-disk binary always wins over an unreadable symlink.
     try {
       const target = (opts?.readlink ?? fs.readlinkSync)(filePath);
-      if (/^\/Volumes\//i.test(target)) return true;
+      if (/^\/Volumes(?:\/|$)/i.test(target)) return true;
     } catch {
       // Fall through to fail-closed default.
     }
@@ -445,7 +481,19 @@ function candidateBinaryDirs(): string[] {
         '/usr/bin',
         path.join(home, '.gemini', 'bin')
       ];
-  return [...new Set([...dirs, ...extraDirs])];
+  const merged = [...new Set([...dirs, ...extraDirs])];
+  if (process.platform !== 'darwin') return merged;
+
+  // On macOS, probe verified local-disk directories BEFORE any directory that
+  // lives on (or symlinks onto) `/Volumes/...`, so finding `~/.local/bin/agy`
+  // never even calls `stat()` on a removable-volume directory.
+  const localDirs: string[] = [];
+  const removableDirs: string[] = [];
+  for (const dir of merged) {
+    if (isPathOnMacRemovableVolumeNoTraverse(dir)) removableDirs.push(dir);
+    else localDirs.push(dir);
+  }
+  return [...localDirs, ...removableDirs];
 }
 
 export function resolveCliBinary(kind: 'copilot' | 'agy' | 'cursor', options?: { bypassCache?: boolean }): string | null {
@@ -491,8 +539,17 @@ export function resolveCliBinary(kind: 'copilot' | 'agy' | 'cursor', options?: {
 
   const hits: string[] = [];
   for (const dir of candidateBinaryDirs()) {
+    const dirRemovable = process.platform === 'darwin' && isPathOnMacRemovableVolumeNoTraverse(dir);
+    if (dirRemovable && hits.length > 0 && !isMacRemovableVolumePath(hits[hits.length - 1])) {
+      break;
+    }
     for (const ext of exts) {
       const full = path.join(dir, `${defaultName}${ext}`);
+      // Avoid stat()-ing a symlink pointing onto /Volumes/... when checking local dirs.
+      if (!dirRemovable && process.platform === 'darwin' && isPathOnMacRemovableVolumeNoTraverse(full)) {
+        hits.push(full);
+        continue;
+      }
       if (executableExists(full)) {
         hits.push(full);
         if (!isMacRemovableVolumePath(full)) break;
@@ -933,7 +990,15 @@ export async function fetchAntigravityCliUsage(options?: {
         }
       );
       const snapshot = parseAgyUsageJson(stdout);
-      if (snapshot) agyUsageCache = snapshot;
+      if (snapshot) {
+        agyUsageCache = snapshot;
+        // A successful `agy usage --json` proves the CLI is signed in; refresh
+        // `agyStatusCache.checkedAt` so dashboard navigation never needs a
+        // redundant `agy login --status` spawn.
+        if (agyStatusCache && agyStatusCache.authenticated) {
+          agyStatusCache = { ...agyStatusCache, checkedAt: Date.now() };
+        }
+      }
       return snapshot;
     } catch {
       return agyUsageCache;
@@ -1024,15 +1089,19 @@ export async function getSubscriptionUsageSummary(options?: {
   const forceRefresh = Boolean(options?.refresh);
   const now = Date.now();
 
-  // Stale-while-revalidate for normal dashboard page loads (`refresh: false`):
-  // return any previously cached Antigravity status/usage/models immediately so
-  // jumping between `/config/*` pages never stalls waiting on external CLI
-  // subprocesses or triggers repeated OS permission prompts. Explicit
-  // `?refresh=1` (or cold boot with empty caches) still performs a live probe.
+  // Passive dashboard page loads (`refresh: false`):
+  // Return cached Antigravity status/usage/models immediately with ZERO
+  // redundant CLI subprocess bursts when caches are warm. Jumping between
+  // `/config/providers` and `/config/fallback` must never fire 3 back-to-back
+  // `agy` spawns (`login --status`, `usage --json`, `models`) or stall on OS
+  // prompts. When warm and authenticated, only a single stale `usage --json`
+  // refresh runs in the background past `USAGE_CACHE_TTL_MS` (15m), which also
+  // renews `agyStatusCache.checkedAt`. Explicit `?refresh=1` still forces a
+  // full live probe.
   let agyStatus: AntigravityCliStatus;
   if (!forceRefresh && agyStatusCache) {
     agyStatus = agyStatusCache;
-    if ((now - agyStatusCache.checkedAt) >= STATUS_CACHE_TTL_MS) {
+    if (!agyStatusCache.authenticated && (now - agyStatusCache.checkedAt) >= STATUS_CACHE_TTL_MS) {
       void detectAntigravityCliStatusAsync().catch(() => {});
     }
   } else {
@@ -1049,7 +1118,7 @@ export async function getSubscriptionUsageSummary(options?: {
     if (!needBlockingUsage && agyUsageCache && (now - agyUsageCache.fetchedAt) >= USAGE_CACHE_TTL_MS) {
       void fetchAntigravityCliUsage().catch(() => {});
     }
-    if (!needBlockingModels && agyModelsCache && (now - agyModelsCache.fetchedAt) >= MODELS_CACHE_TTL_MS) {
+    if (forceRefresh && !needBlockingModels && agyModelsCache && (now - agyModelsCache.fetchedAt) >= MODELS_CACHE_TTL_MS) {
       void fetchAntigravityCliModels().catch(() => {});
     }
 
