@@ -102,6 +102,7 @@ import {
   bundleToRouterSettings,
   describeChainChange,
   parseFallbackBundle,
+  sanitizePortableSubscriptionLimits,
   serializeFallbackBundle
 } from '../fallback-config-bundle';
 import { durability } from '../durability';
@@ -2128,15 +2129,16 @@ function applyRouterSettingsPayload(body: any): { success: true; settings: Route
   }
   if (payload.providerSubscriptionLimits && typeof payload.providerSubscriptionLimits === 'object' && !Array.isArray(payload.providerSubscriptionLimits)) {
     const currentSettings = loadRouterSettings();
-    const sanitizedLimits: NonNullable<RouterSettings['providerSubscriptionLimits']> = {
-      ...(currentSettings.providerSubscriptionLimits || {})
-    };
-    for (const [rawKey, rawVal] of Object.entries(payload.providerSubscriptionLimits)) {
-      const key = normalizeUsageProviderName(rawKey);
-      if (!key) continue;
-      const clean = sanitizeProviderSubscriptionLimitOverride(rawVal);
-      if (clean) sanitizedLimits[key] = clean;
+    const mergedMap = new Map<string, NonNullable<RouterSettings['providerSubscriptionLimits']>[string]>();
+    const existingClean = sanitizePortableSubscriptionLimits(currentSettings.providerSubscriptionLimits);
+    if (existingClean) {
+      for (const [k, v] of Object.entries(existingClean)) mergedMap.set(k, v);
     }
+    const incomingClean = sanitizePortableSubscriptionLimits(payload.providerSubscriptionLimits);
+    if (incomingClean) {
+      for (const [k, v] of Object.entries(incomingClean)) mergedMap.set(k, v);
+    }
+    const sanitizedLimits = Object.fromEntries(mergedMap);
     saveRouterSettings({
       ...currentSettings,
       providerSubscriptionLimits: sanitizedLimits

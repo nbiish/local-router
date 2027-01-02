@@ -104,7 +104,7 @@ export function sanitizePortableSubscriptionLimits(
   options: { stripNotes?: boolean } = {}
 ): Record<string, ProviderSubscriptionLimitOverride> | undefined {
   if (!isRecord(raw)) return undefined;
-  const out: Record<string, ProviderSubscriptionLimitOverride> = {};
+  const out = new Map<string, ProviderSubscriptionLimitOverride>();
   const entries = Object.entries(raw).sort(([a], [b]) => a.localeCompare(b));
   for (const [rawKey, rawVal] of entries) {
     const key = normalizeUsageProviderName(rawKey);
@@ -113,12 +113,12 @@ export function sanitizePortableSubscriptionLimits(
     if (!clean) continue;
     if (options.stripNotes) {
       const { note: _omitted, ...withoutNote } = clean;
-      out[key] = withoutNote;
+      out.set(key, withoutNote);
     } else {
-      out[key] = clean;
+      out.set(key, clean);
     }
   }
-  return Object.keys(out).length > 0 ? out : undefined;
+  return out.size > 0 ? Object.fromEntries(out) : undefined;
 }
 
 /** Build an export bundle from the current authoritative settings. */
@@ -233,7 +233,7 @@ export function parseFallbackBundle(raw: string): BundleParseResult {
     if (entries.length > MAX_SUBSCRIPTION_LIMIT_OVERRIDES) {
       return fail('Config has too many provider subscription limit overrides.');
     }
-    const cleaned: Record<string, ProviderSubscriptionLimitOverride> = {};
+    const cleaned = new Map<string, ProviderSubscriptionLimitOverride>();
     for (const [rawKey, rawVal] of entries.sort(([a], [b]) => a.localeCompare(b))) {
       const key = normalizeUsageProviderName(rawKey);
       if (!key || FORBIDDEN_KEYS.has(key) || !PROVIDER_SLUG_RE.test(key)) {
@@ -246,10 +246,10 @@ export function parseFallbackBundle(raw: string): BundleParseResult {
       if (!sanitized) {
         return fail('Config contains an out-of-range provider subscription limit entry.');
       }
-      cleaned[key] = sanitized;
+      cleaned.set(key, sanitized);
     }
-    if (Object.keys(cleaned).length > 0) {
-      providerSubscriptionLimits = cleaned;
+    if (cleaned.size > 0) {
+      providerSubscriptionLimits = Object.fromEntries(cleaned);
     }
   }
 
