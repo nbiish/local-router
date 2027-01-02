@@ -253,3 +253,57 @@ test('/config/providers SSR + client catalog renders A-Z providers, keeps 0-mode
   assert.ok(rendered.includes('OpenAI &lt;script&gt;note&lt;/script&gt;'), 'Subscription notes must be HTML-escaped');
   assert.ok(!rendered.includes('<script>note</script>'), 'Unescaped HTML must never appear in #catalog');
 });
+
+test('/api/provider-subscription-limits toggles subscription limits and reset hours, persists to router-settings.json, and validates bounds', async () => {
+  // 1. Initial GET returns effective map with built-in subscription defaults
+  const getRes = await fetch(`${baseUrl}/api/provider-subscription-limits`);
+  assert.equal(getRes.status, 200);
+  const initial = await getRes.json();
+  assert.equal(initial.ok, true);
+  assert.equal(initial.effective.zai.enabled, true);
+  assert.equal(initial.effective.zai.windowHours, 5);
+  assert.equal(initial.effective.cursor.enabled, false);
+
+  // 2. PUT enables a 6-hour subscription limit on cursor and persists it
+  const putRes = await fetch(`${baseUrl}/api/provider-subscription-limits/cursor`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: true, windowHours: 6 })
+  });
+  assert.equal(putRes.status, 200);
+  const putBody = await putRes.json();
+  assert.equal(putBody.ok, true);
+  assert.equal(putBody.subscriptionLimit.enabled, true);
+  assert.equal(putBody.subscriptionLimit.windowHours, 6);
+  assert.equal(putBody.subscriptionLimit.isOverride, true);
+
+  // 3. Reflected in /api/provider-configs
+  const configsRes = await fetch(`${baseUrl}/api/provider-configs`);
+  const configs = await configsRes.json();
+  const cursorCfg = configs.data.find((p) => p.name === 'cursor');
+  assert.ok(cursorCfg?.subscriptionLimit);
+  assert.equal(cursorCfg.subscriptionLimit.enabled, true);
+  assert.equal(cursorCfg.subscriptionLimit.windowHours, 6);
+
+  // 4. Rejects out-of-range windowHours and unknown providers
+  const badHours = await fetch(`${baseUrl}/api/provider-subscription-limits/cursor`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: true, windowHours: 0 })
+  });
+  assert.equal(badHours.status, 400);
+
+  const badProv = await fetch(`${baseUrl}/api/provider-subscription-limits/no-such-provider`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: true, windowHours: 5 })
+  });
+  assert.equal(badProv.status, 404);
+
+  // 5. DELETE resets override back to built-in default
+  const delRes = await fetch(`${baseUrl}/api/provider-subscription-limits/cursor`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+  const delBody = await delRes.json();
+  assert.equal(delBody.subscriptionLimit.enabled, false);
+  assert.equal(delBody.subscriptionLimit.isOverride, false);
+});
