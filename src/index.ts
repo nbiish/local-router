@@ -63,7 +63,8 @@ import {
 } from './pqc-bin-path';
 import {
   effectiveSubscriptionLimitFor,
-  setProviderUsagePolicyOverrides
+  setProviderUsagePolicyOverrides,
+  usagePolicyFor
 } from './usage-policy-table';
 import {
   BUILTIN_PQC_ALGORITHM,
@@ -2240,6 +2241,18 @@ async function runFallbackCloudSync(mode: 'auto' | 'push' | 'pull' = 'auto') {
         );
         if (parsedSys.ok) {
           fallbackModelStore[SYSTEM_FALLBACK_ROUTE_ID] = cloneFallbackModel(parsedSys.model);
+        }
+        if (incoming.providerSubscriptionLimits) {
+          const currentSettings = loadRouterSettings();
+          const mergedLimits = {
+            ...(currentSettings.providerSubscriptionLimits || {}),
+            ...incoming.providerSubscriptionLimits
+          };
+          saveRouterSettings({
+            ...currentSettings,
+            providerSubscriptionLimits: mergedLimits
+          });
+          setProviderUsagePolicyOverrides(mergedLimits);
         }
         applyEmbeddingProviderOrderToStore();
         persistFallbackModels({ incomingMeta: incoming.meta, skipCloudPush: true });
@@ -9672,6 +9685,7 @@ async function proxyModelAttempt(
       }
     };
   } catch (error: any) {
+    noteWanOfflineIfApplicable(target.providerName, error);
     return {
       ok: false,
       error: {
@@ -9682,6 +9696,79 @@ async function proxyModelAttempt(
       }
     };
   }
+}
+
+const WAN_OFFLINE_ERROR_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH']);
+const DEFAULT_WAN_OFFLINE_CIRCUIT_MS = 12_000;
+let wanOfflineUntil = 0;
+let wanOfflineCode = '';
+
+function wanOfflineCircuitTtlMs(): number {
+  const raw = process.env.LOCAL_ROUTER_WAN_OFFLINE_CIRCUIT_MS;
+  if (raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.min(parsed, 60_000);
+  }
+  return DEFAULT_WAN_OFFLINE_CIRCUIT_MS;
+}
+
+/**
+ * True when a provider is a local-machine backend (e.g. Ollama, llama-cpp,
+ * unsloth). Local backends MUST NEVER be short-circuited during a WAN outage
+ * so local fallback steps keep answering while internet connectivity is down.
+ */
+export function isLocalBackendProvider(providerName: string | null | undefined): boolean {
+  if (!providerName) return false;
+  return usagePolicyFor(providerName).class === 'local';
+}
+
+/**
+ * Detect explicit local socket/DNS outage codes (`ENOTFOUND`, `EAI_AGAIN`,
+ * `ENETUNREACH`, `EHOSTUNREACH`). Deliberately excludes `ECONNREFUSED`,
+ * timeouts, and upstream HTTP errors so a single down vendor never trips the
+ * WAN-offline fast-circuit.
+ */
+export function isWanOfflineError(error: unknown): { offline: boolean; code?: string } {
+  const errObj = error as { code?: unknown; message?: unknown; cause?: { code?: unknown; message?: unknown } } | null | undefined;
+  const causeCode = typeof errObj?.cause?.code === 'string' ? errObj.cause.code.trim().toUpperCase() : '';
+  if (WAN_OFFLINE_ERROR_CODES.has(causeCode)) return { offline: true, code: causeCode };
+  const directCode = typeof errObj?.code === 'string' ? errObj.code.trim().toUpperCase() : '';
+  if (WAN_OFFLINE_ERROR_CODES.has(directCode)) return { offline: true, code: directCode };
+  const msg = `${String(errObj?.message || '')} ${String(errObj?.cause?.message || '')}`;
+  const match = /\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH)\b/i.exec(msg);
+  if (match) return { offline: true, code: match[1].toUpperCase() };
+  return { offline: false };
+}
+
+export function noteWanOfflineIfApplicable(
+  providerName: string | null | undefined,
+  error: unknown,
+  now: number = Date.now()
+): boolean {
+  if (isLocalBackendProvider(providerName)) return false;
+  const ttl = wanOfflineCircuitTtlMs();
+  if (ttl <= 0) return false;
+  const check = isWanOfflineError(error);
+  if (!check.offline) return false;
+  wanOfflineUntil = now + ttl;
+  wanOfflineCode = check.code || 'ENOTFOUND';
+  return true;
+}
+
+export function getWanOfflineStatus(
+  providerName: string | null | undefined,
+  now: number = Date.now()
+): { skip: boolean; code?: string; until?: number } {
+  if (isLocalBackendProvider(providerName)) return { skip: false };
+  if (wanOfflineUntil > now) {
+    return { skip: true, code: wanOfflineCode || 'ENOTFOUND', until: wanOfflineUntil };
+  }
+  return { skip: false };
+}
+
+export function resetWanOfflineCircuit(): void {
+  wanOfflineUntil = 0;
+  wanOfflineCode = '';
 }
 
 /**
@@ -11008,6 +11095,42 @@ async function executeFallbackRoute(
       continue;
     }
 
+    const stageResolvedTarget = resolveModelTarget(stage.model);
+    const wanSkip = getWanOfflineStatus(stageResolvedTarget?.providerName);
+    if (wanSkip.skip) {
+      const skipMsg = `Skipped cloud stage while WAN-offline fast-circuit is active (${wanSkip.code}; local backends remain eligible).`;
+      attemptLog.push({
+        fallbackRoute: fallbackRoute.id,
+        stage: stage.stage,
+        targetModel: stage.model,
+        attempt: 0,
+        stageAttempts: stage.attempts,
+        provider: stageResolvedTarget?.providerName || null,
+        actualModel: stageResolvedTarget?.actualModel || null,
+        status: null,
+        errorType: 'proxy_runtime',
+        reason: 'wan_offline_fast_circuit',
+        errorMessage: skipMsg,
+        skipped: true,
+        ...degradedMarker(stage.model)
+      });
+      trajectory?.addStage({
+        stage: stage.stage,
+        targetModel: stage.model,
+        provider: stageResolvedTarget?.providerName || null,
+        actualModel: stageResolvedTarget?.actualModel || null,
+        attempt: 0,
+        stageAttempts: stage.attempts,
+        outcome: 'skipped',
+        skipReason: 'wan_offline_fast_circuit',
+        errorType: 'proxy_runtime',
+        status: null,
+        errorMessage: skipMsg,
+        ...degradedMarker(stage.model)
+      });
+      continue;
+    }
+
     const preservedBody = stage.primary
       ? { ...body, model: stage.model }
       : buildFailoverPreservedBody(body, stage.model);
@@ -11051,6 +11174,9 @@ async function executeFallbackRoute(
       );
 
       if (result.ok) {
+        if (!isLocalBackendProvider(result.value.providerName)) {
+          resetWanOfflineCircuit();
+        }
         recordStageOutcome(fallbackRoute.id, stage.model, 'answered');
         recordFallbackServingModel(
           fallbackRoute.id,
@@ -11106,7 +11232,11 @@ async function executeFallbackRoute(
         providerErrorPreview: sanitizeDiagnosticText(result.error.responseText || '', 280)
       };
 
-      const canRetrySameMember = !isHalfOpenProbe && isRetryableAgainstSameMember(result.error.errorType);
+      const wanTripped = result.error.errorType === 'proxy_runtime'
+        && getWanOfflineStatus(result.error.providerName).skip;
+      const canRetrySameMember = !isHalfOpenProbe
+        && !wanTripped
+        && isRetryableAgainstSameMember(result.error.errorType);
       const willRetrySameMember = canRetrySameMember && attempt < effectiveStageAttempts;
 
       if (willRetrySameMember || stageIndex < plan.length - 1) {

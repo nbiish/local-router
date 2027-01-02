@@ -28,8 +28,10 @@ import {
   FALLBACK_BUNDLE_SCHEMA,
   parseChainText,
   parseFallbackBundle,
+  sanitizePortableSubscriptionLimits,
   type PortableRoute
 } from './fallback-config-bundle';
+import type { ProviderSubscriptionLimitOverride } from './usage-policy-table';
 import {
   base64urlDecode,
   base64urlEncode,
@@ -95,6 +97,8 @@ export interface FallbackSyncPayload {
   meta: FallbackSyncMeta;
   fallbackModelsText: string;
   routes: PortableRoute[];
+  /** Operator subscription window toggles & hours only — free-text `note` is stripped before cloud encryption. */
+  providerSubscriptionLimits?: Record<string, ProviderSubscriptionLimitOverride>;
 }
 
 export interface SyncSettings {
@@ -264,12 +268,17 @@ export function encryptFallbackEnvelope(input: {
     throw new Error('No verified ML-KEM-768 recipient devices available for encryption.');
   }
 
-  const portable = buildFallbackBundle(input.settings);
+  // Strip operator free-text `note` before encrypting into cloud sync blobs
+  // (privacy boundary: only enabled boolean + numeric windowHours travel).
+  const portable = buildFallbackBundle(input.settings, { stripNotes: true });
   const payload: FallbackSyncPayload = {
     schema: FALLBACK_SYNC_PAYLOAD_SCHEMA,
     meta: normalizeFallbackSyncMeta(input.meta, input.meta.originDeviceId),
     fallbackModelsText: portable.fallbackModelsText,
-    routes: portable.routes
+    routes: portable.routes,
+    ...(portable.providerSubscriptionLimits
+      ? { providerSubscriptionLimits: portable.providerSubscriptionLimits }
+      : {})
   };
 
   const cek = randomBytes(CEK_BYTES);
@@ -335,7 +344,12 @@ export function decryptFallbackEnvelope(input: {
   ciphertextB64: string;
   saltB64: string;
   identity: DevicePqcIdentity;
-}): { meta: FallbackSyncMeta; fallbackModelsText: string; routes: PortableRoute[] } {
+}): {
+  meta: FallbackSyncMeta;
+  fallbackModelsText: string;
+  routes: PortableRoute[];
+  providerSubscriptionLimits?: Record<string, ProviderSubscriptionLimitOverride>;
+} {
   const blobName = input.blobName || FALLBACK_SYNC_BLOB_NAME;
   const envelopeRaw = Buffer.from(base64urlDecode(input.ciphertextB64)).toString('utf8');
   const envelope = JSON.parse(envelopeRaw) as Partial<MultiRecipientSyncEnvelope>;
@@ -394,17 +408,26 @@ export function decryptFallbackEnvelope(input: {
         schema: FALLBACK_BUNDLE_SCHEMA,
         exportedAt: meta.updatedAt,
         fallbackModelsText: payload.fallbackModelsText,
-        routes: payload.routes
+        routes: payload.routes,
+        ...(payload.providerSubscriptionLimits !== undefined
+          ? { providerSubscriptionLimits: payload.providerSubscriptionLimits }
+          : {})
       })
     );
     if (!check.ok) {
       throw new Error(`Decrypted fallback chain rejected: ${check.error}`);
     }
 
+    const strippedLimits = sanitizePortableSubscriptionLimits(
+      check.bundle.providerSubscriptionLimits,
+      { stripNotes: true }
+    );
+
     return {
       meta: normalizeFallbackSyncMeta(payload.meta, meta.originDeviceId),
       fallbackModelsText: check.bundle.fallbackModelsText,
-      routes: check.bundle.routes
+      routes: check.bundle.routes,
+      ...(strippedLimits ? { providerSubscriptionLimits: strippedLimits } : {})
     };
   } finally {
     wrapKey.fill(0);
@@ -522,6 +545,7 @@ export async function syncFallbackWithAccount(options: {
     fallbackModelsText: string;
     routes: PortableRoute[];
     meta: FallbackSyncMeta;
+    providerSubscriptionLimits?: Record<string, ProviderSubscriptionLimitOverride>;
   }) => void;
   onPushMetaCommitted?: (meta: FallbackSyncMeta) => void;
   fetchImpl?: typeof fetch;
@@ -611,7 +635,12 @@ export async function syncFallbackWithAccount(options: {
     const fallbackBlobs = allBlobs.filter((b: any) => b && b.name === FALLBACK_SYNC_BLOB_NAME);
 
     // 2. Fetch and decrypt readable `fallback-models-v1` blobs; choose LWW winner.
-    let bestRemote: { meta: FallbackSyncMeta; fallbackModelsText: string; routes: PortableRoute[] } | null = null;
+    let bestRemote: {
+      meta: FallbackSyncMeta;
+      fallbackModelsText: string;
+      routes: PortableRoute[];
+      providerSubscriptionLimits?: Record<string, ProviderSubscriptionLimitOverride>;
+    } | null = null;
     for (const metaRow of fallbackBlobs) {
       try {
         const getRes = await fetchWithSyncRetry(
@@ -651,7 +680,10 @@ export async function syncFallbackWithAccount(options: {
       options.applyRemoteSettings({
         fallbackModelsText: bestRemote.fallbackModelsText,
         routes: bestRemote.routes,
-        meta: bestRemote.meta
+        meta: bestRemote.meta,
+        ...(bestRemote.providerSubscriptionLimits
+          ? { providerSubscriptionLimits: bestRemote.providerSubscriptionLimits }
+          : {})
       });
       return recordSyncOutcome({
         ok: true,

@@ -224,9 +224,18 @@ export function usagePolicyFor(providerName: string): UsagePolicy {
   const override = operatorUsageOverrides.get(key);
   if (override) {
     if (override.enabled) {
+      const windowMinutes = Math.max(15, Math.round(override.windowHours * 60));
+      const reprobeMinutes = base?.reprobeMinutes
+        ? Math.min(base.reprobeMinutes, windowMinutes)
+        : undefined;
+      const maxReprobeMinutes = base?.maxReprobeMinutes
+        ? Math.min(base.maxReprobeMinutes, windowMinutes)
+        : undefined;
       return {
         class: 'subscription',
-        windowMinutes: Math.max(15, Math.round(override.windowHours * 60)),
+        windowMinutes,
+        ...(reprobeMinutes ? { reprobeMinutes } : {}),
+        ...(maxReprobeMinutes ? { maxReprobeMinutes } : {}),
         resetPublished: base?.resetPublished ?? false,
         operatorConfigured: true,
         note: override.note || `operator subscription limit — usage resets every ${override.windowHours}h`

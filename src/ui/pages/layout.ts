@@ -1737,6 +1737,27 @@ export function renderLayout(
           autoSaveFallbackRoute();
         }
 
+        var fallbackCooldownTickerId = null;
+        function ensureFallbackCooldownTicker() {
+          if (fallbackCooldownTickerId) return;
+          if (!document.getElementById('fallbackCandidateList')) return;
+          fallbackCooldownTickerId = setInterval(function() {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (!document.getElementById('fallbackCandidateList')) {
+              clearInterval(fallbackCooldownTickerId);
+              fallbackCooldownTickerId = null;
+              return;
+            }
+            var hasParked = Array.isArray(fallbackRoutes) && fallbackRoutes.some(function(r) {
+              return r && Array.isArray(r.chainDetails) && r.chainDetails.some(function(d) { return d && d.quarantined; });
+            });
+            if (hasParked) {
+              renderFallbackCandidateList();
+              renderFallbackRoutes();
+            }
+          }, 30000);
+        }
+
         function renderFallbackCandidateList() {
           var listEl = document.getElementById('fallbackCandidateList');
           if (!listEl) return;
@@ -1753,6 +1774,8 @@ export function renderLayout(
               if (d && d.id) activeDetailByModel[d.id] = d;
             });
           }
+          var rawActiveId = activeRoute ? String(activeRoute.routeId || activeRoute.id || '') : String(activeFallbackRouteId || 'fallback-models');
+          var activeRouteSlug = rawActiveId.indexOf('local-router/') === 0 ? rawActiveId.slice('local-router/'.length) : rawActiveId;
           listEl.innerHTML = fallbackCandidateStore.map(function(c, i) {
             var modelParts = c.model.split('-');
             var provider = modelParts.length > 1 ? modelParts.slice(0, modelParts.length > 2 ? modelParts.length - 2 : 1).join('-') : '';
@@ -1761,6 +1784,9 @@ export function renderLayout(
             var detail = activeDetailByModel[c.model];
             var subBadge = subscriptionBadgeForDetail(detail);
             var cdBadge = cooldownBadgeForDetail(detail);
+            var retryBtn = (detail && detail.quarantined)
+              ? '<button type="button" class="button-secondary" data-retry-cooldown-model="' + escapeHtml(c.model) + '" data-retry-cooldown-route="' + escapeHtml(activeRouteSlug) + '" style="padding:2px 7px;font-size:11px;margin-left:4px;" title="Lift cooldown and try this model on the next request">Retry Now</button>'
+              : '';
             var specBadge = modelConfigSummaryHtml(c.model);
             var isEnabled = c.enabled !== false;
             var disabledClass = !isEnabled ? ' router-candidate-disabled' : '';
@@ -1768,11 +1794,27 @@ export function renderLayout(
               '<span class="drag-handle" title="Drag to reorder">☰</span>' +
               '<input type="checkbox" class="candidate-toggle" ' + (isEnabled ? 'checked' : '') + ' onchange="toggleFallbackCandidate(' + i + ', this.checked)" title="' + (isEnabled ? 'Enabled — will be tried' : 'Disabled — skipped at execution') + '">' +
               '<div class="candidate-info">' +
-                '<span class="candidate-model">' + escapeHtml(c.model) + '</span>' + badge + statusBadge + subBadge + cdBadge + specBadge +
+                '<span class="candidate-model">' + escapeHtml(c.model) + '</span>' + badge + statusBadge + subBadge + cdBadge + retryBtn + specBadge +
               '</div>' +
               '<button class="remove-btn" title="Remove" onclick="removeFallbackCandidate(' + i + ')">✕</button>' +
             '</div>';
           }).join('');
+          if (!listEl.__lrRetryDelegated && typeof listEl.addEventListener === 'function') {
+            listEl.__lrRetryDelegated = true;
+            listEl.addEventListener('click', function(ev) {
+              var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-retry-cooldown-model]') : null;
+              if (!btn) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              runHealthMemberAction(
+                btn.getAttribute('data-retry-cooldown-route') || 'fallback-models',
+                btn.getAttribute('data-retry-cooldown-model') || '',
+                'retry_now',
+                btn
+              );
+            });
+          }
+          ensureFallbackCooldownTicker();
           liveUpdateFallbackRouteItem();
         }
 
@@ -3344,13 +3386,32 @@ export function renderLayout(
             + '</div>';
         }
 
+        function findElementByDataAttr(root, attrName, expectedValue) {
+          var scope = root || document;
+          if (!scope || typeof scope.querySelectorAll !== 'function') return null;
+          var nodes = scope.querySelectorAll('[' + attrName + ']');
+          for (var i = 0; i < nodes.length; i += 1) {
+            if (nodes[i].getAttribute(attrName) === expectedValue) return nodes[i];
+          }
+          return null;
+        }
+
         async function saveProviderSubscriptionLimit(providerName, enabled, rawHours) {
+          var statusEl = findElementByDataAttr(document, 'data-sub-limit-status', providerName);
+          var toggleInput = findElementByDataAttr(document, 'data-sub-limit-toggle', providerName);
+          var hoursInput = findElementByDataAttr(document, 'data-sub-limit-hours', providerName);
+          var cfg = Array.isArray(providerConfigs)
+            ? providerConfigs.find(function(p) { return p && p.name === providerName; })
+            : null;
+          var prevSub = (cfg && cfg.subscriptionLimit) ? cfg.subscriptionLimit : { enabled: false, windowHours: 5 };
           var hours = Number(rawHours);
           if (!Number.isFinite(hours) || hours < 0.25 || hours > 720) {
-            hours = 5;
+            if (statusEl) statusEl.innerText = 'Error: enter 0.25–720 hours';
+            if (hoursInput) hoursInput.value = String(prevSub.windowHours || 5);
+            if (toggleInput) toggleInput.checked = Boolean(prevSub.enabled);
+            if (hoursInput) hoursInput.disabled = !prevSub.enabled;
+            return;
           }
-          var statusEl = document.querySelector('[data-sub-limit-status="' + providerName + '"]');
-          var hoursInput = document.querySelector('input[data-sub-limit-hours="' + providerName + '"]');
           if (hoursInput) hoursInput.disabled = !enabled;
           if (statusEl) statusEl.innerText = 'Saving…';
           try {
@@ -3361,18 +3422,28 @@ export function renderLayout(
             });
             var data = await res.json().catch(function() { return {}; });
             if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
-            if (Array.isArray(providerConfigs)) {
-              var cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
-              if (cfg && data.subscriptionLimit) cfg.subscriptionLimit = data.subscriptionLimit;
-            }
+            if (cfg && data.subscriptionLimit) cfg.subscriptionLimit = data.subscriptionLimit;
             var eff = data.subscriptionLimit || { enabled: Boolean(enabled), windowHours: hours };
-            if (hoursInput) hoursInput.value = String(eff.windowHours);
+            if (toggleInput) toggleInput.checked = Boolean(eff.enabled);
+            if (hoursInput) {
+              hoursInput.value = String(eff.windowHours);
+              hoursInput.disabled = !eff.enabled;
+            }
             if (statusEl) {
               statusEl.innerText = eff.enabled
                 ? ('Saved · Sub ' + eff.windowHours + 'h window')
                 : ('Saved · Off' + (data.clearedParks > 0 ? ' (cleared ' + data.clearedParks + ' cooldown)' : ''));
             }
+            if (typeof loadFallbackRoutes === 'function' && document.getElementById('fallbackCandidateList')) {
+              loadFallbackRoutes();
+            }
           } catch (err) {
+            // Roll back optimistic UI changes on failure so display matches persisted state.
+            if (toggleInput) toggleInput.checked = Boolean(prevSub.enabled);
+            if (hoursInput) {
+              hoursInput.value = String(prevSub.windowHours || 5);
+              hoursInput.disabled = !prevSub.enabled;
+            }
             if (statusEl) statusEl.innerText = 'Error: ' + String((err && err.message) || err);
           }
         }
@@ -3857,14 +3928,14 @@ export function renderLayout(
           catalogEl.querySelectorAll('input[data-sub-limit-toggle]').forEach(function(cb) {
             cb.addEventListener('change', function() {
               var prov = cb.getAttribute('data-sub-limit-toggle') || '';
-              var hoursEl = catalogEl.querySelector('input[data-sub-limit-hours="' + prov + '"]');
+              var hoursEl = findElementByDataAttr(catalogEl, 'data-sub-limit-hours', prov);
               saveProviderSubscriptionLimit(prov, cb.checked, hoursEl ? hoursEl.value : 5);
             });
           });
           catalogEl.querySelectorAll('input[data-sub-limit-hours]').forEach(function(inp) {
             inp.addEventListener('change', function() {
               var prov = inp.getAttribute('data-sub-limit-hours') || '';
-              var cbEl = catalogEl.querySelector('input[data-sub-limit-toggle="' + prov + '"]');
+              var cbEl = findElementByDataAttr(catalogEl, 'data-sub-limit-toggle', prov);
               if (cbEl && cbEl.checked) {
                 saveProviderSubscriptionLimit(prov, true, inp.value);
               }
@@ -4502,9 +4573,51 @@ export function renderLayout(
           }
         }
 
-        // Advisory chain recommendations. The router never edits the chain, so
-        // this renders a suggestion the operator can act on, never an applied
-        // change. A member failing past the threshold for a day shows here.
+        async function runHealthMemberAction(chainId, model, action, triggerBtn) {
+          if (!model || !action) return;
+          var prevText = triggerBtn ? triggerBtn.innerText : '';
+          if (triggerBtn) {
+            triggerBtn.disabled = true;
+            triggerBtn.innerText = '…';
+          }
+          try {
+            var res = await fetch('/api/health/member-action', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ chainId: chainId, model: model, action: action })
+            });
+            var data = await res.json().catch(function() { return {}; });
+            if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+            var msg = action === 'disable'
+              ? ('Disabled ' + model + ' in ' + (data.chainId || chainId) + '.')
+              : (action === 'clear_streak'
+                  ? ('Cleared failure streak for ' + model + '.')
+                  : ('Cooldown lifted for ' + model + ' — ready to retry now.'));
+            if (typeof setMessage === 'function') setMessage(msg, 'success');
+            if (typeof loadChainRecommendations === 'function' && document.getElementById('chainRecommendations')) {
+              loadChainRecommendations();
+            }
+            if (typeof loadTrajectoryHealth === 'function' && document.getElementById('trajectoryHealth')) {
+              loadTrajectoryHealth();
+            }
+            if (typeof loadFallbackRoutes === 'function' && document.getElementById('fallbackCandidateList')) {
+              loadFallbackRoutes();
+            }
+          } catch (err) {
+            if (typeof setMessage === 'function') {
+              setMessage('Action failed: ' + String((err && err.message) || err), 'error');
+            }
+          } finally {
+            if (triggerBtn) {
+              triggerBtn.disabled = false;
+              triggerBtn.innerText = prevText;
+            }
+          }
+        }
+
+        // Advisory chain recommendations with 1-click operator actions (Retry Now,
+        // Clear Streak, Disable). The router still never edits the chain on its
+        // own; every mutation is an explicit operator click.
         async function loadChainRecommendations() {
           const el = document.getElementById('chainRecommendations');
           if (!el) return;
@@ -4519,15 +4632,16 @@ export function renderLayout(
                 + 'h. Nothing to recommend.</div>';
               return;
             }
-            el.innerHTML = '<p class="muted" style="margin:0 0 8px;">Advisory only — the router does not edit your chain. Disable a model in the fallback editor to apply.</p>'
+            el.innerHTML = '<p class="muted" style="margin:0 0 8px;">Advisory only — the router never edits your chain automatically. Use the 1-click actions below to retry, clear a stale streak, or disable a broken step.</p>'
               + '<div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:13px;">'
               + '<thead><tr style="background:var(--surface-soft); border-bottom:2px solid var(--border);">'
               + '<th style="padding:6px 10px; text-align:left;">Model</th>'
               + '<th style="padding:6px 10px; text-align:left;">Route</th>'
               + '<th style="padding:6px 10px; text-align:right;">Failing</th>'
               + '<th style="padding:6px 10px; text-align:right;">Rate</th>'
-              + '<th style="padding:6px 10px; text-align:left;">Action</th>'
+              + '<th style="padding:6px 10px; text-align:left;">Advice</th>'
               + '<th style="padding:6px 10px; text-align:left;">Why</th>'
+              + '<th style="padding:6px 10px; text-align:left;">Actions</th>'
               + '</tr></thead><tbody>'
               + rows.map(function(r) {
                 const action = r.action === 'disable'
@@ -4537,6 +4651,14 @@ export function renderLayout(
                 const failingLabel = r.failingHours != null
                   ? (escapeHtml(String(r.failingHours)) + 'h')
                   : (r.consecutiveFailures != null ? (escapeHtml(String(r.consecutiveFailures)) + 'x perm') : '—');
+                const canDisable = r.action === 'disable' && r.routeId && r.routeId !== '(direct)';
+                const btns = '<div style="display:flex;gap:4px;flex-wrap:wrap;">'
+                  + '<button type="button" class="button-secondary" data-member-action="retry_now" data-member-route="' + escapeHtml(r.routeId || '') + '" data-member-model="' + escapeHtml(r.model || '') + '" style="padding:3px 8px;font-size:11px;" title="Lift cooldown and try on the next request">Retry Now</button>'
+                  + '<button type="button" class="button-secondary" data-member-action="clear_streak" data-member-route="' + escapeHtml(r.routeId || '') + '" data-member-model="' + escapeHtml(r.model || '') + '" style="padding:3px 8px;font-size:11px;" title="Reset failure streak and dismiss older trajectory advisories">Clear Streak</button>'
+                  + (canDisable
+                      ? '<button type="button" class="button-danger" data-member-action="disable" data-member-route="' + escapeHtml(r.routeId || '') + '" data-member-model="' + escapeHtml(r.model || '') + '" style="padding:3px 8px;font-size:11px;" title="Disable this step in the fallback chain">Disable</button>'
+                      : '')
+                  + '</div>';
                 return '<tr>'
                   + '<td style="padding:6px 10px; font-weight:600;">' + escapeHtml(r.model) + '</td>'
                   + '<td style="padding:6px 10px; font-size:12px;">' + escapeHtml(r.routeId) + '</td>'
@@ -4544,9 +4666,24 @@ export function renderLayout(
                   + '<td style="padding:6px 10px; text-align:right;">' + escapeHtml(rate) + '</td>'
                   + '<td style="padding:6px 10px;">' + action + '</td>'
                   + '<td style="padding:6px 10px; font-size:12px; color:var(--muted);">' + escapeHtml(r.why || '') + '</td>'
+                  + '<td style="padding:6px 10px;">' + btns + '</td>'
                   + '</tr>';
               }).join('')
               + '</tbody></table></div>';
+            if (!el.__lrMemberActionDelegated && typeof el.addEventListener === 'function') {
+              el.__lrMemberActionDelegated = true;
+              el.addEventListener('click', function(ev) {
+                var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-member-action]') : null;
+                if (!btn) return;
+                ev.preventDefault();
+                runHealthMemberAction(
+                  btn.getAttribute('data-member-route') || '',
+                  btn.getAttribute('data-member-model') || '',
+                  btn.getAttribute('data-member-action') || '',
+                  btn
+                );
+              });
+            }
           } catch (error) {
             el.innerHTML = '<div class="muted">Failed to load recommendations: ' + escapeHtml(error && error.message ? error.message : String(error)) + '</div>';
           }
