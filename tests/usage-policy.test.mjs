@@ -8,7 +8,14 @@ const {
   decideCooldown
 } = await import('../build/usage-policy.js');
 
-const { usagePolicyFor, PROVIDER_USAGE_POLICIES } = await import('../build/usage-policy-table.js');
+const {
+  usagePolicyFor,
+  PROVIDER_USAGE_POLICIES,
+  setProviderUsagePolicyOverride,
+  setProviderUsagePolicyOverrides,
+  effectiveSubscriptionLimitFor,
+  sanitizeProviderSubscriptionLimitOverride
+} = await import('../build/usage-policy-table.js');
 
 // ---------------------------------------------------------------------------
 // Reset evidence: three tiers, strongest first
@@ -283,4 +290,74 @@ test('Z.ai RPM burst code 1302 gets 60s burst hint, rolling window re-probes 15m
     reprobeStreak: 4
   });
   assert.equal(q4.seconds, 2 * 3600);
+});
+
+test('operator-configured per-provider subscription limits drive window cooldowns and graceful re-probes', () => {
+  try {
+    // Reject invalid bounds and prototype keys
+    assert.equal(sanitizeProviderSubscriptionLimitOverride({ enabled: true, windowHours: 0 }), null);
+    assert.equal(sanitizeProviderSubscriptionLimitOverride({ enabled: true, windowHours: -2 }), null);
+    assert.equal(sanitizeProviderSubscriptionLimitOverride({ enabled: true, windowHours: 1000 }), null);
+    assert.equal(sanitizeProviderSubscriptionLimitOverride({ enabled: 'yes', windowHours: 5 }), null);
+    setProviderUsagePolicyOverrides({ __proto__: { enabled: true, windowHours: 5 } });
+
+    // Enable a 4-hour subscription limit on a normally metered provider (xiaomi-mimo)
+    setProviderUsagePolicyOverride('xiaomi-mimo', { enabled: true, windowHours: 4 });
+    const policy = usagePolicyFor('xiaomi-mimo');
+    assert.equal(policy.class, 'subscription');
+    assert.equal(policy.windowMinutes, 240);
+    assert.equal(policy.operatorConfigured, true);
+
+    const eff = effectiveSubscriptionLimitFor('xiaomi-mimo');
+    assert.equal(eff.enabled, true);
+    assert.equal(eff.windowHours, 4);
+    assert.equal(eff.isOverride, true);
+
+    // Strike 1 quota or generic 429 without burst hint parks for the full 4h window
+    const firstPark = decideCooldown({
+      policy,
+      errorType: 'upstream_http_rate_limit',
+      bodyText: 'Too Many Requests',
+      defaultRetrySeconds: 300,
+      defaultAuthSeconds: 1800,
+      reprobeStreak: 0
+    });
+    assert.equal(firstPark.seconds, 4 * 3600);
+    assert.equal(firstPark.evidence.source, 'window');
+
+    // Short burst hint ("retry shortly") still stays 60s rather than parking for 4h
+    const burst = decideCooldown({
+      policy,
+      errorType: 'upstream_http_rate_limit',
+      bodyText: 'temporarily rate-limited upstream. Please retry shortly',
+      defaultRetrySeconds: 300,
+      defaultAuthSeconds: 1800,
+      reprobeStreak: 0
+    });
+    assert.equal(burst.seconds, 60);
+    assert.equal(burst.evidence.source, 'body-hint');
+
+    // Half-open re-probe after the 4h window fails (model still not ready yet) ->
+    // fails gracefully with a shorter bounded recovery re-probe (15% of 240m = 36m)
+    const reprobeFail = decideCooldown({
+      policy,
+      errorType: 'upstream_http_quota',
+      bodyText: 'quota still exhausted',
+      defaultRetrySeconds: 300,
+      defaultAuthSeconds: 1800,
+      reprobeStreak: 1
+    });
+    assert.equal(reprobeFail.seconds, 36 * 60);
+    assert.equal(reprobeFail.evidence.source, 'window');
+    assert.match(reprobeFail.reason, /not ready yet/i);
+
+    // Disabling subscription limits on a default subscription provider (zai) clears its window
+    setProviderUsagePolicyOverride('zai', { enabled: false, windowHours: 5 });
+    const zaiOff = usagePolicyFor('zai');
+    assert.equal(zaiOff.class, 'paid');
+    assert.equal(zaiOff.windowMinutes, undefined);
+    assert.equal(effectiveSubscriptionLimitFor('zai').enabled, false);
+  } finally {
+    setProviderUsagePolicyOverrides({});
+  }
 });

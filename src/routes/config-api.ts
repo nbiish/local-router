@@ -61,10 +61,21 @@ import {
 import {
   loadCurationConfigs,
   loadRouterSettings,
+  saveRouterSettings,
   saveCurationConfigs,
   loadAgentProxyConfig,
   saveAgentProxyConfig
 } from '../config-persistence';
+import {
+  DEFAULT_SUBSCRIPTION_WINDOW_HOURS,
+  MAX_SUBSCRIPTION_WINDOW_HOURS,
+  MIN_SUBSCRIPTION_WINDOW_HOURS,
+  effectiveSubscriptionLimitFor,
+  getProviderUsagePolicyOverrides,
+  normalizeUsageProviderName,
+  sanitizeProviderSubscriptionLimitOverride,
+  setProviderUsagePolicyOverride
+} from '../usage-policy-table';
 import { syncSystemAgentEnv, agentHarnessEnv } from '../agent-env-sync';
 import { syncClaudeHarnessConfig } from '../agent-claude-config';
 import { syncCodexHarnessConfig } from '../agent-codex-config';
@@ -1247,6 +1258,103 @@ app.get('/api/provider-configs', (req: Request, res: Response) => {
   res.json({ object: 'list', data: providerConfigs() });
 });
 
+app.get('/api/provider-subscription-limits', (_req: Request, res: Response) => {
+  const effective: Record<string, ReturnType<typeof effectiveSubscriptionLimitFor>> = {};
+  for (const cfg of providerConfigs()) {
+    effective[cfg.name] = effectiveSubscriptionLimitFor(cfg.name);
+  }
+  res.json({
+    ok: true,
+    minWindowHours: MIN_SUBSCRIPTION_WINDOW_HOURS,
+    maxWindowHours: MAX_SUBSCRIPTION_WINDOW_HOURS,
+    defaultWindowHours: DEFAULT_SUBSCRIPTION_WINDOW_HOURS,
+    overrides: getProviderUsagePolicyOverrides(),
+    effective
+  });
+});
+
+app.put('/api/provider-subscription-limits/:provider', (req: Request, res: Response) => {
+  const rawProvider = String(req.params.provider || '').trim();
+  const providerName = canonicalProviderSlug(rawProvider);
+  const summary = getProviderSummary(providerName);
+  if (!summary) {
+    return res.status(404).json({ error: `Unknown provider: ${rawProvider}` });
+  }
+  const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : null;
+  if (!body || typeof body.enabled !== 'boolean') {
+    return res.status(400).json({ error: 'enabled (boolean) is required.' });
+  }
+  const sanitized = sanitizeProviderSubscriptionLimitOverride({
+    enabled: body.enabled,
+    windowHours: body.windowHours,
+    note: body.note,
+    updatedAt: new Date().toISOString()
+  });
+  if (!sanitized) {
+    return res.status(400).json({
+      error: `windowHours must be a number between ${MIN_SUBSCRIPTION_WINDOW_HOURS} and ${MAX_SUBSCRIPTION_WINDOW_HOURS} hours.`
+    });
+  }
+
+  const key = normalizeUsageProviderName(summary.name);
+  setProviderUsagePolicyOverride(key, sanitized);
+  try {
+    const current = loadRouterSettings();
+    const nextOverrides = {
+      ...(current.providerSubscriptionLimits || {}),
+      [key]: sanitized
+    };
+    saveRouterSettings({
+      ...current,
+      providerSubscriptionLimits: nextOverrides
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: sanitizeDiagnosticText(String(error?.message || error)) });
+  }
+
+  // If the operator turned subscription limits off (or explicitly asked to clear cooldown),
+  // immediately lift active parks on that provider so the next request can use it.
+  let clearedParks = 0;
+  if (!sanitized.enabled || body.clearCooldown === true) {
+    clearedParks = healthRegistry.clearProvider(summary.name);
+  }
+
+  return res.json({
+    ok: true,
+    provider: summary.name,
+    subscriptionLimit: effectiveSubscriptionLimitFor(summary.name),
+    clearedParks
+  });
+});
+
+app.delete('/api/provider-subscription-limits/:provider', (req: Request, res: Response) => {
+  const rawProvider = String(req.params.provider || '').trim();
+  const providerName = canonicalProviderSlug(rawProvider);
+  const summary = getProviderSummary(providerName);
+  if (!summary) {
+    return res.status(404).json({ error: `Unknown provider: ${rawProvider}` });
+  }
+  const key = normalizeUsageProviderName(summary.name);
+  setProviderUsagePolicyOverride(key, null);
+  try {
+    const current = loadRouterSettings();
+    const nextOverrides = { ...(current.providerSubscriptionLimits || {}) };
+    delete nextOverrides[key];
+    saveRouterSettings({
+      ...current,
+      providerSubscriptionLimits: nextOverrides
+    });
+  } catch (error: any) {
+    return res.status(500).json({ error: sanitizeDiagnosticText(String(error?.message || error)) });
+  }
+
+  return res.json({
+    ok: true,
+    provider: summary.name,
+    subscriptionLimit: effectiveSubscriptionLimitFor(summary.name)
+  });
+});
+
 app.get('/api/provider-models', (req: Request, res: Response) => {
   const catalog = parseProviderCatalogMode(req.query.catalog);
   const models = catalogModelsForMode(catalog);
@@ -1536,6 +1644,9 @@ function fallbackChainDetails(route: FallbackModel, presentation?: ProviderModel
     const info = servedModel || catalogModel;
     const availability = candidateAvailability(modelId);
     const verdict = healthRegistry.mayAttempt(routeId, modelId);
+    const diag = healthRegistry.diagnostics(routeId, modelId);
+    const providerName = info?.provider || availability?.provider || null;
+    const subLimit = providerName ? effectiveSubscriptionLimitFor(providerName) : null;
     return {
       id: modelId,
       known: Boolean(catalogModel),
@@ -1543,9 +1654,14 @@ function fallbackChainDetails(route: FallbackModel, presentation?: ProviderModel
       serving: Boolean(servingId && modelId === servingId),
       quarantined: !verdict.allowed,
       ...(!verdict.allowed
-        ? { quarantineUntil: new Date(verdict.until).toISOString(), quarantineReason: verdict.errorType }
+        ? {
+            quarantineUntil: new Date(verdict.until).toISOString(),
+            quarantineErrorType: verdict.errorType,
+            quarantineReason: diag.reason || verdict.errorType
+          }
         : {}),
-      provider: info?.provider || availability?.provider || null,
+      provider: providerName,
+      ...(subLimit ? { subscriptionLimit: { enabled: subLimit.enabled, windowHours: subLimit.windowHours } } : {}),
       contextLength: info?.contextLength ?? null,
       outputTokens: info?.outputTokens ?? null,
       supportsTools: info?.supportsTools ?? null,

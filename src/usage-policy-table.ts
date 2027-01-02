@@ -121,7 +121,7 @@ export const PROVIDER_USAGE_POLICIES: Record<string, UsagePolicy> = {
 };
 
 /** Normalize provider aliases so a registry name always finds its row. */
-function normalizeProviderName(name: string): string {
+export function normalizeUsageProviderName(name: string): string {
   const lower = String(name || '').trim().toLowerCase();
   if (lower === 'wafer') return 'wafer-serverless';
   if (lower === 'llamacpp' || lower === 'llama_cpp') return 'llama-cpp';
@@ -130,13 +130,137 @@ function normalizeProviderName(name: string): string {
   return lower;
 }
 
+export const MIN_SUBSCRIPTION_WINDOW_HOURS = 0.25; // 15 minutes
+export const MAX_SUBSCRIPTION_WINDOW_HOURS = 720;  // 30 days
+export const DEFAULT_SUBSCRIPTION_WINDOW_HOURS = 5;
+
+const FORBIDDEN_OVERRIDE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export interface ProviderSubscriptionLimitOverride {
+  /** Whether this provider is tracked as having a subscription usage limit. */
+  enabled: boolean;
+  /** Reset/rolling usage window in hours (e.g. 5 for "usage per 5 hours"). */
+  windowHours: number;
+  /** Optional operator note. */
+  note?: string;
+  /** ISO-8601 UTC timestamp of last operator change. */
+  updatedAt?: string;
+}
+
+export interface EffectiveProviderSubscriptionLimit {
+  provider: string;
+  enabled: boolean;
+  windowHours: number;
+  isOverride: boolean;
+  usageClass: UsagePolicy['class'];
+  resetPublished: boolean;
+  note: string;
+}
+
+const operatorUsageOverrides = new Map<string, ProviderSubscriptionLimitOverride>();
+
+export function sanitizeProviderSubscriptionLimitOverride(
+  raw: unknown
+): ProviderSubscriptionLimitOverride | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.enabled !== 'boolean') return null;
+  let windowHours = DEFAULT_SUBSCRIPTION_WINDOW_HOURS;
+  if (obj.windowHours !== undefined && obj.windowHours !== null && obj.windowHours !== '') {
+    const parsed = Number(obj.windowHours);
+    if (!Number.isFinite(parsed) || parsed < MIN_SUBSCRIPTION_WINDOW_HOURS || parsed > MAX_SUBSCRIPTION_WINDOW_HOURS) {
+      return null;
+    }
+    windowHours = Math.round(parsed * 100) / 100;
+  }
+  const note = typeof obj.note === 'string' && obj.note.trim() ? obj.note.trim().slice(0, 240) : undefined;
+  const updatedAt = typeof obj.updatedAt === 'string' && obj.updatedAt.trim() ? obj.updatedAt.trim() : undefined;
+  return {
+    enabled: obj.enabled,
+    windowHours,
+    ...(note ? { note } : {}),
+    ...(updatedAt ? { updatedAt } : {})
+  };
+}
+
+export function setProviderUsagePolicyOverrides(
+  overrides: Record<string, ProviderSubscriptionLimitOverride> | null | undefined
+): void {
+  operatorUsageOverrides.clear();
+  if (!overrides || typeof overrides !== 'object') return;
+  for (const [rawKey, rawVal] of Object.entries(overrides)) {
+    const key = normalizeUsageProviderName(rawKey);
+    if (!key || FORBIDDEN_OVERRIDE_KEYS.has(key)) continue;
+    const clean = sanitizeProviderSubscriptionLimitOverride(rawVal);
+    if (clean) operatorUsageOverrides.set(key, clean);
+  }
+}
+
+export function setProviderUsagePolicyOverride(
+  providerName: string,
+  override: ProviderSubscriptionLimitOverride | null
+): void {
+  const key = normalizeUsageProviderName(providerName);
+  if (!key || FORBIDDEN_OVERRIDE_KEYS.has(key)) return;
+  if (!override) {
+    operatorUsageOverrides.delete(key);
+    return;
+  }
+  const clean = sanitizeProviderSubscriptionLimitOverride(override);
+  if (clean) operatorUsageOverrides.set(key, clean);
+}
+
+export function getProviderUsagePolicyOverrides(): Record<string, ProviderSubscriptionLimitOverride> {
+  const out: Record<string, ProviderSubscriptionLimitOverride> = {};
+  for (const [key, val] of operatorUsageOverrides.entries()) {
+    out[key] = { ...val };
+  }
+  return out;
+}
+
 export function usagePolicyFor(providerName: string): UsagePolicy {
-  const key = normalizeProviderName(providerName);
-  const found = PROVIDER_USAGE_POLICIES[key];
-  if (found) return found;
+  const key = normalizeUsageProviderName(providerName);
+  const base = PROVIDER_USAGE_POLICIES[key];
+  const override = operatorUsageOverrides.get(key);
+  if (override) {
+    if (override.enabled) {
+      return {
+        class: 'subscription',
+        windowMinutes: Math.max(15, Math.round(override.windowHours * 60)),
+        resetPublished: base?.resetPublished ?? false,
+        operatorConfigured: true,
+        note: override.note || `operator subscription limit — usage resets every ${override.windowHours}h`
+      };
+    }
+    return {
+      class: base && base.class !== 'subscription' ? base.class : 'paid',
+      resetPublished: base?.resetPublished ?? false,
+      note: override.note || 'subscription limit disabled by operator'
+    };
+  }
+  if (base) return base;
   return {
     class: 'unknown',
     resetPublished: false,
     note: 'no usage row — treated as unknown; behaves like the retry default and never parks longer than a burst'
+  };
+}
+
+export function effectiveSubscriptionLimitFor(providerName: string): EffectiveProviderSubscriptionLimit {
+  const key = normalizeUsageProviderName(providerName);
+  const override = operatorUsageOverrides.get(key);
+  const policy = usagePolicyFor(key);
+  const enabled = policy.class === 'subscription';
+  const windowHours = override
+    ? override.windowHours
+    : (policy.windowMinutes ? Math.round((policy.windowMinutes / 60) * 100) / 100 : DEFAULT_SUBSCRIPTION_WINDOW_HOURS);
+  return {
+    provider: key,
+    enabled,
+    windowHours,
+    isOverride: Boolean(override),
+    usageClass: policy.class,
+    resetPublished: Boolean(policy.resetPublished),
+    note: policy.note
   };
 }

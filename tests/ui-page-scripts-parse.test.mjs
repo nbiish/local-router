@@ -128,3 +128,99 @@ test('GUI clarity overhaul preserves single-home controls and removes duplicated
   assert.match(trajHtml, /class="button-danger"/, 'Clear Log uses danger styling rather than primary CTA');
   assert.match(trajHtml, /Unresponsive/, 'health badges use plain-English labels');
 });
+
+test('rendered fallback page executes renderFallbackRoutes and renderFallbackCandidateList cleanly with subscription and cooldown badges', async () => {
+  const mod = await import('../build/ui/pages/fallback.js');
+  const html = mod.renderFallbackPage({ defaultFallbackModelsText: 'zai-glm-5.4' });
+  const scripts = [];
+  const lower = html.toLowerCase();
+  let cursor = 0;
+  while (cursor < html.length) {
+    const openIdx = lower.indexOf('<script', cursor);
+    if (openIdx === -1) break;
+    const tagEnd = html.indexOf('>', openIdx);
+    if (tagEnd === -1) break;
+    const closeIdx = lower.indexOf('</script', tagEnd + 1);
+    if (closeIdx === -1) break;
+    scripts.push(html.slice(tagEnd + 1, closeIdx));
+    cursor = closeIdx + 8;
+  }
+  assert.ok(scripts.length > 0);
+
+  const elements = {
+    fallbackCount: { innerText: '' },
+    fallbackRouteList: { innerHTML: '', querySelectorAll: () => [] },
+    fallbackCandidateList: { innerHTML: '', querySelectorAll: () => [] },
+    fallbackModelsText: { value: '' }
+  };
+  const ctx = vm.createContext({
+    window: { location: { pathname: '/config/fallback', search: '' }, scrollTo() {} },
+    document: {
+      readyState: 'loading',
+      documentElement: { style: { setProperty() {} }, dataset: {} },
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {}
+    },
+    localStorage: { getItem: () => null, setItem: () => {} },
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ data: [] }) }),
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    console,
+    Date,
+    Number,
+    Math,
+    Map,
+    Set,
+    URLSearchParams
+  });
+
+  for (const script of scripts) {
+    vm.runInContext(script, ctx);
+  }
+  const futureIso = new Date(Date.now() + 90 * 60 * 1000).toISOString();
+  vm.runInContext(`
+    fallbackRoutes = [{
+      id: 'local-router/fallback-models',
+      routeId: 'fallback-models',
+      models: ['zai-glm-5.4', 'antigravity-gemini-4-neon-medium'],
+      disabledModels: [],
+      chainDetails: [
+        {
+          id: 'zai-glm-5.4',
+          provider: 'zai',
+          serving: true,
+          quarantined: false,
+          subscriptionLimit: { enabled: true, windowHours: 5 },
+          status: 'ready'
+        },
+        {
+          id: 'antigravity-gemini-4-neon-medium',
+          provider: 'antigravity',
+          serving: false,
+          quarantined: true,
+          quarantineUntil: ${JSON.stringify(futureIso)},
+          quarantineReason: 'subscription limit (5h window) exhausted',
+          subscriptionLimit: { enabled: true, windowHours: 5 },
+          status: 'ready'
+        }
+      ]
+    }];
+    activeFallbackRouteId = 'local-router/fallback-models';
+    fallbackCandidateStore = [
+      { model: 'zai-glm-5.4', enabled: true },
+      { model: 'antigravity-gemini-4-neon-medium', enabled: true }
+    ];
+    renderFallbackRoutes();
+    renderFallbackCandidateList();
+  `, ctx);
+
+  assert.match(elements.fallbackRouteList.innerHTML, /Sub · 5h/, 'route summary must render subscription badge');
+  assert.match(elements.fallbackRouteList.innerHTML, /Cooldown · 1h 30m|Cooldown · 1h 29m/, 'route summary must render cooldown countdown');
+  assert.match(elements.fallbackCandidateList.innerHTML, /zai-glm-5\.4/, 'candidate list must render active steps');
+  assert.match(elements.fallbackCandidateList.innerHTML, /Sub · 5h/, 'candidate list must render subscription badge');
+  assert.match(elements.fallbackCandidateList.innerHTML, /Cooldown · /, 'candidate list must render cooldown countdown');
+});

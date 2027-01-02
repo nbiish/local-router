@@ -62,6 +62,10 @@ import {
   getPqcBinPath
 } from './pqc-bin-path';
 import {
+  effectiveSubscriptionLimitFor,
+  setProviderUsagePolicyOverrides
+} from './usage-policy-table';
+import {
   BUILTIN_PQC_ALGORITHM,
   BUILTIN_PQC_ENGINE_NAME,
   canBuiltinEngineHandleDir,
@@ -1518,6 +1522,7 @@ function providerConfigs() {
     // render the correct auth control (login button vs. key text field).
     const oauthStatus = isOAuthProvider(provider.name) ? getOAuthStatus(provider.name as OAuthProviderId) : undefined;
     const subscriptionNote = providerSubscriptionNote(provider.name);
+    const subscriptionLimit = effectiveSubscriptionLimitFor(provider.name);
 
     return {
       ...provider,
@@ -1530,6 +1535,7 @@ function providerConfigs() {
       modelCount: models.length,
       models,
       oauthStatus,
+      subscriptionLimit,
       ...(subscriptionNote ? { subscriptionNote } : {})
     };
   });
@@ -2432,6 +2438,9 @@ function loadPersistedFallbackModels() {
 function applyRouterSettingsToStore(): boolean {
   const settings = loadRouterSettings();
   if (!settings || typeof settings !== 'object') return false;
+  // Apply operator-configured per-provider subscription limits even if no
+  // fallback routes are declared yet, so usage cooldowns track router-settings.json live.
+  setProviderUsagePolicyOverrides(settings.providerSubscriptionLimits);
   const hasText = typeof settings.fallbackModelsText === 'string' && settings.fallbackModelsText.trim().length > 0;
   const declaredRoutes = Array.isArray((settings as any).routes) ? (settings as any).routes : [];
   if (!hasText && declaredRoutes.length === 0) return false;
@@ -2476,7 +2485,11 @@ function applyRouterSettingsToStore(): boolean {
   }
 
   if (appliedRoutes === 0) return false;
-  lastAppliedSettingsSnapshot = JSON.stringify({ fallbackModelsText: settings.fallbackModelsText || '', routes: declaredRoutes });
+  lastAppliedSettingsSnapshot = JSON.stringify({
+    fallbackModelsText: settings.fallbackModelsText || '',
+    routes: declaredRoutes,
+    providerSubscriptionLimits: settings.providerSubscriptionLimits || {}
+  });
   return true;
 }
 
@@ -2540,7 +2553,8 @@ function watchRouterSettingsFile(): void {
         const settings = loadRouterSettings();
         const snapshot = JSON.stringify({
           fallbackModelsText: typeof settings?.fallbackModelsText === 'string' ? settings.fallbackModelsText : '',
-          routes: Array.isArray((settings as any)?.routes) ? (settings as any).routes : []
+          routes: Array.isArray((settings as any)?.routes) ? (settings as any).routes : [],
+          providerSubscriptionLimits: settings?.providerSubscriptionLimits || {}
         });
         if (snapshot === lastAppliedSettingsSnapshot) return; // our own write
         if (applyRouterSettingsToStore()) {

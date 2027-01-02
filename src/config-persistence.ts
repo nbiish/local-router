@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { ProviderSubscriptionLimitOverride } from './usage-policy-table';
 import {
   configLocation,
   ConfigLocation,
@@ -74,6 +75,13 @@ export type RouterSettings = {
     /** `provider::model` keys archived out of the config lists (restore-able). */
     archivedKeys?: string[];
   };
+  /**
+   * Per-provider subscription limit overrides (`enabled` + `windowHours`),
+   * authored from `/config/providers` or `router-settings.json` so the backend
+   * knows which provider connections meter on rolling/reset subscription windows
+   * and when to re-probe them after exhaustion.
+   */
+  providerSubscriptionLimits?: Record<string, ProviderSubscriptionLimitOverride>;
 };
 
 export function loadRouterSettings(): RouterSettings {

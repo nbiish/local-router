@@ -1265,6 +1265,35 @@ export function renderLayout(
           }
         }
 
+        function formatCooldownCountdown(isoUntil) {
+          if (!isoUntil) return '';
+          var ms = Date.parse(isoUntil) - Date.now();
+          if (!Number.isFinite(ms) || ms <= 0) return 'ready now';
+          var totalMin = Math.ceil(ms / 60000);
+          if (totalMin < 1) return '<1m';
+          var h = Math.floor(totalMin / 60);
+          var m = totalMin % 60;
+          if (h > 0 && m > 0) return h + 'h ' + m + 'm';
+          if (h > 0) return h + 'h';
+          return m + 'm';
+        }
+
+        function subscriptionBadgeForDetail(detail) {
+          if (!detail || !detail.subscriptionLimit || !detail.subscriptionLimit.enabled) return '';
+          var hrs = detail.subscriptionLimit.windowHours;
+          var label = 'Sub · ' + hrs + 'h';
+          return '<span class="candidate-status" style="background:rgba(79,70,229,0.12);color:var(--primary);margin-left:4px;" title="Subscription-limited provider (usage window: ' + escapeHtml(hrs) + 'h)">' + escapeHtml(label) + '</span>';
+        }
+
+        function cooldownBadgeForDetail(detail) {
+          if (!detail || !detail.quarantined) return '';
+          var countdown = formatCooldownCountdown(detail.quarantineUntil);
+          var label = countdown ? ('Cooldown · ' + countdown) : 'Cooldown';
+          var title = 'Parked until ' + (detail.quarantineUntil || 'unknown')
+            + (detail.quarantineReason ? ' — ' + detail.quarantineReason : '');
+          return '<span class="candidate-status no_key" style="background:#d97706;color:#fff;margin-left:4px;" title="' + escapeHtml(title) + '">' + escapeHtml(label) + '</span>';
+        }
+
         function renderFallbackRoutes() {
           const countEl = document.getElementById('fallbackCount');
           const listEl = document.getElementById('fallbackRouteList');
@@ -1295,13 +1324,17 @@ export function renderLayout(
               if (detail && detail.serving) {
                 badge += '<span class="candidate-status ready" style="background:#16a34a;color:#fff;margin-left:4px;">Serving</span>';
               } else if (detail && detail.quarantined) {
-                badge += '<span class="candidate-status no_key" style="background:#d97706;color:#fff;margin-left:4px;">Cooldown</span>';
+                badge += cooldownBadgeForDetail(detail);
+              }
+              if (detail && detail.subscriptionLimit && detail.subscriptionLimit.enabled) {
+                badge += subscriptionBadgeForDetail(detail);
               }
               var tip = modelId;
               if (detail) {
                 var tipParts = [];
                 if (detail.serving) tipParts.push('currently serving');
-                if (detail.quarantined) tipParts.push('quarantined' + (detail.quarantineReason ? ' (' + detail.quarantineReason + ')' : ''));
+                if (detail.quarantined) tipParts.push('quarantined' + (detail.quarantineReason ? ' (' + detail.quarantineReason + ')' : '') + (detail.quarantineUntil ? ' until ' + detail.quarantineUntil : ''));
+                if (detail.subscriptionLimit && detail.subscriptionLimit.enabled) tipParts.push('subscription limit: ' + detail.subscriptionLimit.windowHours + 'h window');
                 if (detail.provider) tipParts.push('provider: ' + detail.provider);
                 if (typeof detail.contextLength === 'number') tipParts.push('context: ' + detail.contextLength);
                 if (typeof detail.outputTokens === 'number') tipParts.push('max output: ' + detail.outputTokens);
@@ -1711,11 +1744,23 @@ export function renderLayout(
             listEl.innerHTML = '<div class="router-candidate-empty">No candidates added yet. Search and add models above.</div>';
             return;
           }
+          var activeRoute = Array.isArray(fallbackRoutes) && activeFallbackRouteId
+            ? fallbackRoutes.find(function(r) { return r && (r.id === activeFallbackRouteId || r.routeId === activeFallbackRouteId || r.id === 'local-router/' + activeFallbackRouteId); })
+            : null;
+          var activeDetailByModel = {};
+          if (activeRoute && Array.isArray(activeRoute.chainDetails)) {
+            activeRoute.chainDetails.forEach(function(d) {
+              if (d && d.id) activeDetailByModel[d.id] = d;
+            });
+          }
           listEl.innerHTML = fallbackCandidateStore.map(function(c, i) {
             var modelParts = c.model.split('-');
             var provider = modelParts.length > 1 ? modelParts.slice(0, modelParts.length > 2 ? modelParts.length - 2 : 1).join('-') : '';
             var badge = provider ? '<span class="provider-badge">' + escapeHtml(provider) + '</span>' : '';
             var statusBadge = availabilityBadgeHtml(c.model);
+            var detail = activeDetailByModel[c.model];
+            var subBadge = subscriptionBadgeForDetail(detail);
+            var cdBadge = cooldownBadgeForDetail(detail);
             var specBadge = modelConfigSummaryHtml(c.model);
             var isEnabled = c.enabled !== false;
             var disabledClass = !isEnabled ? ' router-candidate-disabled' : '';
@@ -1723,7 +1768,7 @@ export function renderLayout(
               '<span class="drag-handle" title="Drag to reorder">☰</span>' +
               '<input type="checkbox" class="candidate-toggle" ' + (isEnabled ? 'checked' : '') + ' onchange="toggleFallbackCandidate(' + i + ', this.checked)" title="' + (isEnabled ? 'Enabled — will be tried' : 'Disabled — skipped at execution') + '">' +
               '<div class="candidate-info">' +
-                '<span class="candidate-model">' + escapeHtml(c.model) + '</span>' + badge + statusBadge + specBadge +
+                '<span class="candidate-model">' + escapeHtml(c.model) + '</span>' + badge + statusBadge + subBadge + cdBadge + specBadge +
               '</div>' +
               '<button class="remove-btn" title="Remove" onclick="removeFallbackCandidate(' + i + ')">✕</button>' +
             '</div>';
@@ -3273,8 +3318,63 @@ export function renderLayout(
         function providerSubscriptionNoteHtml(providerName) {
           if (!Array.isArray(providerConfigs)) return '';
           const cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
-          if (!cfg || !cfg.subscriptionNote) return '';
-          return '<div class="muted" data-provider-note="' + escapeHtml(providerName) + '" style="font-size: 12px; margin: 2px 0 8px;">' + escapeHtml(cfg.subscriptionNote) + '</div>';
+          const noteHtml = (cfg && cfg.subscriptionNote)
+            ? '<div class="muted" data-provider-note="' + escapeHtml(providerName) + '" style="font-size: 12px; margin: 2px 0 6px;">' + escapeHtml(cfg.subscriptionNote) + '</div>'
+            : '';
+          const sub = cfg && cfg.subscriptionLimit;
+          if (!sub || sub.usageClass === 'local') return noteHtml;
+          const checked = sub.enabled ? ' checked' : '';
+          const disabledInput = sub.enabled ? '' : ' disabled';
+          const hoursVal = (typeof sub.windowHours === 'number' && Number.isFinite(sub.windowHours)) ? sub.windowHours : 5;
+          const statusText = sub.enabled
+            ? ('Sub · ' + hoursVal + 'h window')
+            : 'No subscription window';
+          return noteHtml
+            + '<div class="provider-sub-limit-bar" data-sub-limit-bar="' + escapeHtml(providerName) + '" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;margin:2px 0 8px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);">'
+            + '<label style="display:inline-flex;align-items:center;gap:5px;margin:0;font-weight:500;cursor:pointer;" title="Track this provider as subscription-limited so failover parks it for the configured window when quota runs out and retries once ready">'
+            + '<input type="checkbox" style="width:auto;" data-sub-limit-toggle="' + escapeHtml(providerName) + '"' + checked + '>'
+            + '<span>Subscription limit</span>'
+            + '</label>'
+            + '<span class="muted" style="font-size:12px;">Usage resets every</span>'
+            + '<input type="number" min="0.25" max="720" step="0.5" value="' + escapeHtml(hoursVal) + '"' + disabledInput
+            + ' data-sub-limit-hours="' + escapeHtml(providerName) + '" aria-label="Subscription reset window in hours for ' + escapeHtml(providerName) + '"'
+            + ' style="width:68px;padding:2px 6px;font-size:12px;">'
+            + '<span class="muted" style="font-size:12px;">hours</span>'
+            + '<span class="muted" data-sub-limit-status="' + escapeHtml(providerName) + '" style="font-size:11px;margin-left:auto;">' + escapeHtml(statusText) + '</span>'
+            + '</div>';
+        }
+
+        async function saveProviderSubscriptionLimit(providerName, enabled, rawHours) {
+          var hours = Number(rawHours);
+          if (!Number.isFinite(hours) || hours < 0.25 || hours > 720) {
+            hours = 5;
+          }
+          var statusEl = document.querySelector('[data-sub-limit-status="' + providerName + '"]');
+          var hoursInput = document.querySelector('input[data-sub-limit-hours="' + providerName + '"]');
+          if (hoursInput) hoursInput.disabled = !enabled;
+          if (statusEl) statusEl.innerText = 'Saving…';
+          try {
+            var res = await fetch('/api/provider-subscription-limits/' + encodeURIComponent(providerName), {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ enabled: Boolean(enabled), windowHours: hours })
+            });
+            var data = await res.json().catch(function() { return {}; });
+            if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+            if (Array.isArray(providerConfigs)) {
+              var cfg = providerConfigs.find(function(p) { return p && p.name === providerName; });
+              if (cfg && data.subscriptionLimit) cfg.subscriptionLimit = data.subscriptionLimit;
+            }
+            var eff = data.subscriptionLimit || { enabled: Boolean(enabled), windowHours: hours };
+            if (hoursInput) hoursInput.value = String(eff.windowHours);
+            if (statusEl) {
+              statusEl.innerText = eff.enabled
+                ? ('Saved · Sub ' + eff.windowHours + 'h window')
+                : ('Saved · Off' + (data.clearedParks > 0 ? ' (cleared ' + data.clearedParks + ' cooldown)' : ''));
+            }
+          } catch (err) {
+            if (statusEl) statusEl.innerText = 'Error: ' + String((err && err.message) || err);
+          }
         }
 
         function scrollToOAuthSection() {
@@ -3752,6 +3852,22 @@ export function renderLayout(
           catalogEl.querySelectorAll('button[data-reset-provider]').forEach(function(btn) {
             btn.addEventListener('click', function() {
               resetProviderKey(btn.getAttribute('data-reset-provider') || '');
+            });
+          });
+          catalogEl.querySelectorAll('input[data-sub-limit-toggle]').forEach(function(cb) {
+            cb.addEventListener('change', function() {
+              var prov = cb.getAttribute('data-sub-limit-toggle') || '';
+              var hoursEl = catalogEl.querySelector('input[data-sub-limit-hours="' + prov + '"]');
+              saveProviderSubscriptionLimit(prov, cb.checked, hoursEl ? hoursEl.value : 5);
+            });
+          });
+          catalogEl.querySelectorAll('input[data-sub-limit-hours]').forEach(function(inp) {
+            inp.addEventListener('change', function() {
+              var prov = inp.getAttribute('data-sub-limit-hours') || '';
+              var cbEl = catalogEl.querySelector('input[data-sub-limit-toggle="' + prov + '"]');
+              if (cbEl && cbEl.checked) {
+                saveProviderSubscriptionLimit(prov, true, inp.value);
+              }
             });
           });
           catalogEl.querySelectorAll('button[data-edit-custom]').forEach(function(btn) {
