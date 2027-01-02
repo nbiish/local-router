@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { classifyHttpFailure, isRetryableAgainstSameMember, isNoUsableContent } =
+const { classifyHttpFailure, isRetryableAgainstSameMember, isNoUsableContent, formatRuntimeErrorMessage } =
   await import('../build/index.js');
 
 // ---------------------------------------------------------------------------
@@ -117,4 +117,14 @@ test('a body with an error is not an empty completion', () => {
 test('an unparseable body is not an empty completion', () => {
   assert.equal(isNoUsableContent('<html>502 Bad Gateway</html>', 200), false,
     'an HTML error page is a provider fault, not a model-budget outcome');
+});
+
+test('formatRuntimeErrorMessage surfaces underlying fetch cause codes without losing the base error', () => {
+  const err = new TypeError('fetch failed');
+  err.cause = Object.assign(new Error('getaddrinfo ENOTFOUND openrouter.ai'), { code: 'ENOTFOUND' });
+  const formatted = formatRuntimeErrorMessage(err);
+  assert.match(formatted, /fetch failed/);
+  assert.match(formatted, /ENOTFOUND/);
+  assert.match(formatted, /openrouter\.ai/);
+  assert.equal(formatRuntimeErrorMessage(new Error('plain error')), 'plain error');
 });

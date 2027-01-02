@@ -371,6 +371,23 @@ test('permanent invalid-model 400 fails fast on attempt 1 without 3 retries and 
   assert.equal(permRec.reason, 'permanent_model_error');
   assert.equal(permRec.action, 'disable');
   assert.equal(permRec.applied, false);
+
+  // Removing the failing model from the chain must immediately clear its ghost recommendation
+  const cleanChain = await reqJson('/api/fallback-models', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      id: 'failfast-chain',
+      models: ['zai-glm-5.4', 'openrouter-glm-latest-free']
+    })
+  });
+  assert.equal(cleanChain.res.status, 200, `failed to update failfast-chain: ${cleanChain.text}`);
+  const recsAfterRemove = await reqJson('/api/chain/recommendations');
+  assert.equal(recsAfterRemove.res.status, 200);
+  const ghostRec = (recsAfterRemove.body.recommendations || []).find(
+    (r) => r.routeId === 'failfast-chain' && r.model === 'zenmux-muse-ember-1.1-free'
+  );
+  assert.equal(ghostRec, undefined, `removed model must not linger in recommendations, got: ${recsAfterRemove.text}`);
 });
 
 test('export endpoints default to redacted, reject unconfirmed mode=full, and disk holds zero plaintext prompt/response bytes', async () => {

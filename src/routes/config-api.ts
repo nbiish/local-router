@@ -2169,6 +2169,25 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
   const recommendations: Array<Record<string, unknown>> = [];
   const emittedKeys = new Set<string>();
 
+  // Only surface recommendations for steps that are STILL configured and
+  // enabled in the live chain. Already-removed or operator-disabled models
+  // (e.g. retired entries retained in historical trajectories/quarantine)
+  // must not linger as ghost "disable" recommendations.
+  const isStepActiveInRoute = (routeId: string, model: string): boolean => {
+    if (routeId === '(direct)') return true;
+    const liveRoute = fallbackModelStore[routeId];
+    if (!liveRoute || !Array.isArray(liveRoute.models)) return false;
+    if (!liveRoute.models.includes(model)) return false;
+    if (Array.isArray(liveRoute.disabledModels) && liveRoute.disabledModels.includes(model)) return false;
+    return true;
+  };
+  const liveEnabledModelsForRoute = (routeId: string, fallbackList: string[]): string[] => {
+    const liveRoute = fallbackModelStore[routeId];
+    if (!liveRoute || !Array.isArray(liveRoute.models)) return fallbackList;
+    const disabled = new Set(liveRoute.disabledModels || []);
+    return liveRoute.models.filter((m) => !disabled.has(m));
+  };
+
   // 1. Immediate permanent invalid-model recommendations (3+ consecutive
   //    permanent 400/404 model/route failures, zero successes — no 24h wait).
   const permanentMinFailures = Math.max(
@@ -2184,6 +2203,7 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
   }>();
   for (const item of healthRegistry.permanentFailureCandidates(permanentMinFailures)) {
     const routeId = item.chainId || '(direct)';
+    if (!isStepActiveInRoute(routeId, item.model)) continue;
     const key = `${routeId}::${item.model}`;
     permByKey.set(key, {
       routeId,
@@ -2193,6 +2213,7 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
     });
   }
   for (const item of findPermanentModelErrors(undefined, permanentMinFailures)) {
+    if (!isStepActiveInRoute(item.routeId, item.model)) continue;
     const key = `${item.routeId}::${item.model}`;
     const existing = permByKey.get(key);
     if (!existing || item.consecutiveFailures > existing.consecutiveFailures) {
@@ -2207,7 +2228,10 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
   }
   for (const item of permByKey.values()) {
     const route = health.routes.find((entry) => entry.routeId === item.routeId);
-    const configuredModels = route ? route.models.map((m) => m.model) : [item.model];
+    const configuredModels = liveEnabledModelsForRoute(
+      item.routeId,
+      route ? route.models.map((m) => m.model) : [item.model]
+    );
     const wouldEmptyChain = configuredModels.length <= 1 && configuredModels[0] === item.model;
     const key = `${item.routeId}::${item.model}`;
     emittedKeys.add(key);
@@ -2220,20 +2244,28 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
       failureRate: 1,
       action: wouldEmptyChain ? 'keep' : 'disable',
       why: wouldEmptyChain
-        ? `Permanent invalid-model error (${item.errorType}, ${item.consecutiveFailures} consecutive failures, 0 successes), but kept because disabling it would empty the chain.`
-        : `Permanent invalid-model error (${item.errorType}, ${item.consecutiveFailures} consecutive failures with 0 successes). Verify the upstream model ID or disable/remove this step.`,
+        ? `Permanent invalid-model error (${item.errorType}, ${item.consecutiveFailures} consecutive failures with 0 successes in this streak), but kept because disabling it would empty the chain.`
+        : `Permanent invalid-model error (${item.errorType}, ${item.consecutiveFailures} consecutive failures with 0 successes in this streak). Verify the upstream model ID or disable/remove this step.`,
       ...(item.lastErrorPreview ? { lastErrorPreview: item.lastErrorPreview } : {}),
       applied: false
     });
   }
 
   // 2. Sustained-failure candidates past the 24h threshold.
-  for (const [chainId, members] of byChain.entries()) {
+  for (const [chainId, rawMembers] of byChain.entries()) {
+    const members = rawMembers.filter((member) => isStepActiveInRoute(chainId, member.model));
+    if (members.length === 0) continue;
     const route = health.routes.find((entry) => entry.routeId === chainId);
-    const configuredModels = route ? route.models.map((model) => model.model) : members.map((m) => m.model);
+    const liveRoute = fallbackModelStore[chainId];
+    const configuredModels = liveRoute && Array.isArray(liveRoute.models)
+      ? liveRoute.models
+      : (route ? route.models.map((model) => model.model) : members.map((m) => m.model));
+    const operatorDisabledModels = liveRoute && Array.isArray(liveRoute.disabledModels)
+      ? liveRoute.disabledModels
+      : [];
     const plan = planAutoDisable({
       configuredModels,
-      operatorDisabledModels: [],
+      operatorDisabledModels,
       candidates: members.map((member) => ({
         model: member.model,
         failingMs: member.failingMs,
