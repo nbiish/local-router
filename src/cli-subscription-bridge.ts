@@ -12,10 +12,10 @@ const STATUS_PROBE_TIMEOUT_MS = 8_000;
 const MODELS_PROBE_TIMEOUT_MS = 12_000;
 const USAGE_PROBE_TIMEOUT_MS = 10_000;
 
-const BINARY_CACHE_TTL_MS = 60_000;
-const STATUS_CACHE_TTL_MS = 60_000;
-const MODELS_CACHE_TTL_MS = 5 * 60_000;
-const USAGE_CACHE_TTL_MS = 45_000;
+const BINARY_CACHE_TTL_MS = 5 * 60_000;
+const STATUS_CACHE_TTL_MS = 5 * 60_000;
+const MODELS_CACHE_TTL_MS = 15 * 60_000;
+const USAGE_CACHE_TTL_MS = 5 * 60_000;
 
 const TOOL_CALL_START_SENTINEL = '<<<LR_TOOL_CALLS_JSON>>>';
 const TOOL_CALL_END_SENTINEL = '<<<END_LR_TOOL_CALLS_JSON>>>';
@@ -376,23 +376,65 @@ function executableExists(filePath: string): boolean {
   }
 }
 
+/**
+ * True on macOS when a candidate binary (or its symlink target) resides on a
+ * mounted external/removable volume under `/Volumes/...`. Launching such a
+ * binary from a desktop `.app` triggers macOS TCC Removable Volumes prompts, so
+ * local-disk copies (e.g. `~/.local/bin/agy`) must always win when present.
+ */
+export function isMacRemovableVolumePath(
+  filePath: string,
+  opts?: { platform?: NodeJS.Platform; realpath?: (p: string) => string }
+): boolean {
+  const platform = opts?.platform ?? process.platform;
+  if (platform !== 'darwin') return false;
+  let resolved = filePath;
+  try {
+    resolved = (opts?.realpath ?? fs.realpathSync)(filePath);
+  } catch {
+    resolved = path.resolve(filePath);
+  }
+  return /^\/Volumes\//i.test(resolved);
+}
+
+/**
+ * Pick the best executable from an ordered list of existing candidate paths.
+ * Preserves order, except on macOS where any local-volume binary is preferred
+ * ahead of a binary whose realpath lands on `/Volumes/...`.
+ */
+export function selectPreferredCliBinary(
+  candidates: readonly string[],
+  opts?: { platform?: NodeJS.Platform; realpath?: (p: string) => string }
+): string | null {
+  let removableFallback: string | null = null;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (isMacRemovableVolumePath(candidate, opts)) {
+      if (!removableFallback) removableFallback = candidate;
+      continue;
+    }
+    return candidate;
+  }
+  return removableFallback;
+}
+
 function candidateBinaryDirs(): string[] {
   const pathEnv = process.env.PATH || '';
   const dirs = pathEnv.split(path.delimiter).filter(Boolean);
   const home = os.homedir();
   const extraDirs = process.platform === 'win32'
     ? [
-        path.join(home, '.gemini', 'bin'),
         path.join(home, '.local', 'bin'),
+        path.join(home, '.gemini', 'bin'),
         path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Programs', 'antigravity'),
         path.join(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'npm')
       ]
     : [
-        path.join(home, '.gemini', 'bin'),
         path.join(home, '.local', 'bin'),
         '/opt/homebrew/bin',
         '/usr/local/bin',
-        '/usr/bin'
+        '/usr/bin',
+        path.join(home, '.gemini', 'bin')
       ];
   return [...new Set([...dirs, ...extraDirs])];
 }
@@ -413,13 +455,14 @@ export function resolveCliBinary(kind: 'copilot' | 'agy' | 'cursor', options?: {
     const exts = process.platform === 'win32'
       ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
       : [''];
+    const hits: string[] = [];
     for (const dir of candidateBinaryDirs()) {
       for (const ext of exts) {
         const full = path.join(dir, envOverride.endsWith(ext) ? envOverride : `${envOverride}${ext}`);
-        if (executableExists(full)) return full;
+        if (executableExists(full)) hits.push(full);
       }
     }
-    return null;
+    return selectPreferredCliBinary(hits);
   }
 
   const now = Date.now();
@@ -437,16 +480,20 @@ export function resolveCliBinary(kind: 'copilot' | 'agy' | 'cursor', options?: {
     ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean)
     : [''];
 
-  let found: string | null = null;
-  outer: for (const dir of candidateBinaryDirs()) {
+  const hits: string[] = [];
+  for (const dir of candidateBinaryDirs()) {
     for (const ext of exts) {
       const full = path.join(dir, `${defaultName}${ext}`);
       if (executableExists(full)) {
-        found = full;
-        break outer;
+        hits.push(full);
+        if (!isMacRemovableVolumePath(full)) break;
       }
     }
+    if (hits.length > 0 && !isMacRemovableVolumePath(hits[hits.length - 1])) {
+      break;
+    }
   }
+  const found = selectPreferredCliBinary(hits);
 
   binaryCache.set(kind, { path: found, checkedAt: now });
   return found;
@@ -965,17 +1012,46 @@ export async function getSubscriptionUsageSummary(options?: {
     routerAccountLabel: options?.copilotOAuthLabel
   });
   const cursor = detectCursorCliStatus();
-  const agyStatus = await detectAntigravityCliStatusAsync({ force: options?.refresh });
-  let quota: AntigravityUsageSnapshot | null = null;
+  const forceRefresh = Boolean(options?.refresh);
+  const now = Date.now();
+
+  // Stale-while-revalidate for normal dashboard page loads (`refresh: false`):
+  // return any previously cached Antigravity status/usage/models immediately so
+  // jumping between `/config/*` pages never stalls waiting on external CLI
+  // subprocesses or triggers repeated OS permission prompts. Explicit
+  // `?refresh=1` (or cold boot with empty caches) still performs a live probe.
+  let agyStatus: AntigravityCliStatus;
+  if (!forceRefresh && agyStatusCache) {
+    agyStatus = agyStatusCache;
+    if ((now - agyStatusCache.checkedAt) >= STATUS_CACHE_TTL_MS) {
+      void detectAntigravityCliStatusAsync().catch(() => {});
+    }
+  } else {
+    agyStatus = await detectAntigravityCliStatusAsync({ force: forceRefresh });
+  }
+
+  let quota: AntigravityUsageSnapshot | null = agyUsageCache;
   let discoveredModelCount = agyModelsCache?.models.length ?? 0;
 
   if (agyStatus.authenticated) {
-    const [usageRes, modelsRes] = await Promise.allSettled([
-      fetchAntigravityCliUsage({ force: options?.refresh }),
-      options?.refresh || !agyModelsCache ? fetchAntigravityCliModels({ force: options?.refresh }) : Promise.resolve(agyModelsCache.models)
-    ]);
-    if (usageRes.status === 'fulfilled') quota = usageRes.value;
-    if (modelsRes.status === 'fulfilled') discoveredModelCount = modelsRes.value.length;
+    const needBlockingUsage = forceRefresh || !agyUsageCache;
+    const needBlockingModels = forceRefresh || !agyModelsCache;
+
+    if (!needBlockingUsage && agyUsageCache && (now - agyUsageCache.fetchedAt) >= USAGE_CACHE_TTL_MS) {
+      void fetchAntigravityCliUsage().catch(() => {});
+    }
+    if (!needBlockingModels && agyModelsCache && (now - agyModelsCache.fetchedAt) >= MODELS_CACHE_TTL_MS) {
+      void fetchAntigravityCliModels().catch(() => {});
+    }
+
+    if (needBlockingUsage || needBlockingModels) {
+      const [usageRes, modelsRes] = await Promise.allSettled([
+        needBlockingUsage ? fetchAntigravityCliUsage({ force: forceRefresh }) : Promise.resolve(agyUsageCache),
+        needBlockingModels ? fetchAntigravityCliModels({ force: forceRefresh }) : Promise.resolve(agyModelsCache?.models ?? [])
+      ]);
+      if (usageRes.status === 'fulfilled') quota = usageRes.value;
+      if (modelsRes.status === 'fulfilled') discoveredModelCount = modelsRes.value.length;
+    }
   }
 
   const openaiAuthMode: 'oauth' | 'api-key' | 'none' = options?.openaiOAuthConfigured
@@ -1333,6 +1409,28 @@ function extractResetSecondsFromText(text: string, nowMs = Date.now()): {
   }
 
   return {};
+}
+
+/**
+ * Antigravity CLI fetches its available-model catalog over the network at startup;
+ * during a brief offline or DNS outage it prints "model <id> is not recognized as
+ * a known model or custom model in settings" even for valid models. When the exact
+ * model slug was already verified in `agyModelsCache`, downgrade that error to a
+ * transient 503 instead of falsely quarantining it as a permanent 404.
+ */
+export function shouldDowngradeAgyUnknownModelError(
+  rawMessage: string,
+  modelId: string,
+  knownModels: ReadonlyArray<{ id: string }> | null | undefined
+): boolean {
+  if (!rawMessage || !modelId || !Array.isArray(knownModels) || knownModels.length === 0) {
+    return false;
+  }
+  if (!/not recognized as a known model/i.test(rawMessage)) {
+    return false;
+  }
+  const needle = modelId.trim().toLowerCase();
+  return knownModels.some((m) => String(m?.id || '').trim().toLowerCase() === needle);
 }
 
 export function classifyCliBridgeError(
@@ -2270,7 +2368,17 @@ export async function runAntigravityCliBridge(
 
     const finishWithError = async (rawErr: string, exitCode?: number | null) => {
       cleanup();
-      const classified = classifyCliBridgeError('antigravity', rawErr, exitCode);
+      let classified = classifyCliBridgeError('antigravity', rawErr, exitCode);
+      if (
+        classified.errorType === 'upstream_model_not_found'
+        && shouldDowngradeAgyUnknownModelError(rawErr, safeModel, agyModelsCache?.models)
+      ) {
+        classified = {
+          errorType: 'upstream_http_unavailable',
+          status: 503,
+          message: `Antigravity CLI temporarily could not validate known model "${safeModel}" (transient offline or catalog fetch failure): ${classified.message}`
+        };
+      }
       let retryAfterSeconds = classified.retryAfterSeconds;
 
       // On quota or rate-limit errors, refresh `agy usage --json` so we capture the

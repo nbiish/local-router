@@ -5796,6 +5796,17 @@ function hasExternalPqcPythonEngine(binPath: string | null | undefined): boolean
   return fs.existsSync(pyEngine);
 }
 
+const pqcStoreNamesCache = new Map<string, { sig: string; bin: string; names: string[]; engine: 'builtin' | 'external-cli' }>();
+
+function pqcBundleStatSig(dir: string): string {
+  try {
+    const stat = fs.statSync(path.join(dir, 'secrets.bundle.json'));
+    return `${Math.trunc(stat.mtimeMs)}:${stat.size}`;
+  } catch {
+    return '';
+  }
+}
+
 /** List secret names (never values) from a single PQC store directory. */
 function listNamesFromStoreDir(dir: string): { names: string[]; engine: 'builtin' | 'external-cli' } {
   const compat = canBuiltinEngineHandleDir(dir);
@@ -5806,9 +5817,17 @@ function listNamesFromStoreDir(dir: string): { names: string[]; engine: 'builtin
   if (!bin) {
     throw new Error(`${compat.detail} Install external pqc-secrets CLI to inspect this external store.`);
   }
+  const sig = pqcBundleStatSig(dir);
+  if (sig) {
+    const cached = pqcStoreNamesCache.get(dir);
+    if (cached && cached.sig === sig && cached.bin === bin) {
+      return { names: cached.names.slice(), engine: cached.engine };
+    }
+  }
   if (!hasExternalPqcPythonEngine(bin)) {
     const output = execPqcBin(['export'], { env: { PQC_CONFIG_DIR: dir }, timeout: 10000 });
     const names = Object.keys(parseExportLinesToMap(output || '')).sort();
+    if (sig) pqcStoreNamesCache.set(dir, { sig, bin, names: names.slice(), engine: 'external-cli' });
     return { names, engine: 'external-cli' };
   }
   const output = execPqcBin(['list'], { env: { PQC_CONFIG_DIR: dir }, timeout: 10000 });
@@ -5817,6 +5836,7 @@ function listNamesFromStoreDir(dir: string): { names: string[]; engine: 'builtin
     const match = rawLine.match(/^\s{2,}([A-Z0-9_]+)\s*$/);
     if (match) names.push(match[1]);
   }
+  if (sig) pqcStoreNamesCache.set(dir, { sig, bin, names: names.slice(), engine: 'external-cli' });
   return { names, engine: 'external-cli' };
 }
 
@@ -6209,6 +6229,7 @@ function syncKeysFromPqcBundle(options: { force?: boolean } = {}): PqcBundleSync
     if (!loaded.includes('modal-proxy')) loaded.push('modal-proxy');
   }
   lastPqcSyncAt = Date.now();
+  pqcStoreNamesCache.clear();
   if (skipped.length > 0) {
     console.warn(`[PQC] Unmapped secret name(s): ${skipped.join(', ')} — expected LOCALROUTER_<PROVIDER_API_KEY> (run 'node bin/pqc-doctor.js' for the exact name).`);
   }
@@ -6776,6 +6797,7 @@ function persistPqcSecrets(): PqcPersistResult {
 
     pqcBundleLoaded = true;
     pqcLastLoadError = null;
+    pqcStoreNamesCache.clear();
     console.log(`[PQC] Persisted ${lines.length} key(s) to ${getPqcBundlePath()} (verified ${packedEnvVars.size} provider key(s)).`);
     return { ok: true, persisted: packedEnvVars.size, engine: 'external-cli' };
   } catch (err) {
@@ -9624,10 +9646,35 @@ async function proxyModelAttempt(
         errorType: 'proxy_runtime',
         providerName: target.providerName,
         actualModel: target.actualModel,
-        message: sanitizeDiagnosticText(String(error?.message || 'Proxy runtime failure'))
+        message: formatRuntimeErrorMessage(error, 'Proxy runtime failure')
       }
     };
   }
+}
+
+/**
+ * Format runtime/network errors (especially Node `fetch failed` TypeErrors)
+ * with sanitized `cause` code/message so local DNS/network outages (`ENOTFOUND`,
+ * `EAI_AGAIN`, `ENETUNREACH`, `ECONNREFUSED`) are immediately distinguishable
+ * from upstream HTTP failures.
+ */
+export function formatRuntimeErrorMessage(error: unknown, fallback = 'Proxy runtime failure', maxLen = 220): string {
+  const errObj = error as { message?: unknown; code?: unknown; cause?: { code?: unknown; message?: unknown; hostname?: unknown } } | null | undefined;
+  const base = String(errObj?.message || (typeof error === 'string' ? error : '') || fallback).trim() || fallback;
+  const cause = errObj?.cause;
+  const causeParts: string[] = [];
+  const causeCode = typeof cause?.code === 'string' && cause.code.trim()
+    ? cause.code.trim()
+    : (typeof errObj?.code === 'string' && errObj.code.trim() ? errObj.code.trim() : '');
+  const causeMsg = typeof cause?.message === 'string' && cause.message.trim() ? cause.message.trim() : '';
+  if (causeCode && !base.includes(causeCode)) {
+    causeParts.push(causeCode);
+  }
+  if (causeMsg && !base.includes(causeMsg) && causeMsg !== causeCode) {
+    causeParts.push(causeMsg);
+  }
+  const combined = causeParts.length > 0 ? `${base} (${causeParts.join(': ')})` : base;
+  return sanitizeDiagnosticText(combined, maxLen);
 }
 
 /**
@@ -11607,7 +11654,7 @@ async function forwardModalityProxyRequest(
       }
       return;
     } catch (err: any) {
-      const msg = sanitizeDiagnosticText(String(err?.message || err), 220);
+      const msg = formatRuntimeErrorMessage(err, 'Proxy runtime failure', 220);
       lastStatus = 502;
       lastErrorText = msg;
       stages.push({

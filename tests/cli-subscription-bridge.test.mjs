@@ -483,3 +483,105 @@ test('runAntigravityCliBridge enforces deny-all settings, effort conflict guard,
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('selectPreferredCliBinary prefers local-volume binaries over macOS /Volumes removable symlinks', () => {
+  const realpaths = {
+    '/Users/alice/.gemini/bin/agy': '/Volumes/external-ssd/dotfiles/gemini/bin/agy',
+    '/Users/alice/.local/bin/agy': '/Users/alice/.local/bin/agy'
+  };
+  const fakeRealpath = (p) => realpaths[p] || p;
+
+  assert.equal(
+    bridge.isMacRemovableVolumePath('/Users/alice/.gemini/bin/agy', { platform: 'darwin', realpath: fakeRealpath }),
+    true
+  );
+  assert.equal(
+    bridge.isMacRemovableVolumePath('/Users/alice/.local/bin/agy', { platform: 'darwin', realpath: fakeRealpath }),
+    false
+  );
+  assert.equal(
+    bridge.selectPreferredCliBinary(
+      ['/Users/alice/.gemini/bin/agy', '/Users/alice/.local/bin/agy'],
+      { platform: 'darwin', realpath: fakeRealpath }
+    ),
+    '/Users/alice/.local/bin/agy',
+    'must prefer internal-disk binary over /Volumes removable symlink on macOS'
+  );
+  assert.equal(
+    bridge.selectPreferredCliBinary(
+      ['/Users/alice/.gemini/bin/agy'],
+      { platform: 'darwin', realpath: fakeRealpath }
+    ),
+    '/Users/alice/.gemini/bin/agy',
+    'falls back to /Volumes binary when no local copy exists'
+  );
+  assert.equal(
+    bridge.selectPreferredCliBinary(
+      ['/Users/alice/.gemini/bin/agy', '/Users/alice/.local/bin/agy'],
+      { platform: 'linux', realpath: fakeRealpath }
+    ),
+    '/Users/alice/.gemini/bin/agy',
+    'preserves candidate order on non-macOS platforms'
+  );
+});
+
+test('shouldDowngradeAgyUnknownModelError protects live-verified models during transient offline catalog failures', async () => {
+  const known = [{ id: 'gemini-4-neon-medium' }, { id: 'claude-sonnet-5-5-medium' }];
+  const agyOfflineErr = 'invalid model selection (--model "gemini-4-neon-medium" --effort ""): model gemini-4-neon-medium is not recognized as a known model or custom model in settings';
+  assert.equal(bridge.shouldDowngradeAgyUnknownModelError(agyOfflineErr, 'gemini-4-neon-medium', known), true);
+  assert.equal(bridge.shouldDowngradeAgyUnknownModelError(agyOfflineErr, 'nonexistent-model-999', known), false);
+  assert.equal(bridge.shouldDowngradeAgyUnknownModelError('not available on your plan', 'gemini-4-neon-medium', known), false);
+
+  // End-to-end check: mock agy lists gemini-4-neon-medium in `models`, then simulates
+  // an offline catalog rejection during inference — must return transient 503, not permanent 404.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lr-agy-offline-'));
+  const prevBin = process.env.LOCAL_ROUTER_AGY_BIN;
+  try {
+    const mockAgy = makeExecutableScript(tmpDir, 'mock-agy-offline.mjs', `
+      const args = process.argv.slice(2);
+      if (args[0] === 'models') {
+        process.stdout.write('gemini-4-neon-medium\\tGemini Neon (Medium)\\n');
+        process.exit(0);
+      }
+      process.stderr.write('invalid model selection (--model "gemini-4-neon-medium" --effort ""): model gemini-4-neon-medium is not recognized as a known model or custom model in settings\\n');
+      process.exit(1);
+    `);
+    process.env.LOCAL_ROUTER_AGY_BIN = mockAgy;
+    bridge.resetCliBridgeCaches();
+
+    const models = await bridge.fetchAntigravityCliModels({ force: true });
+    assert.equal(models.some((m) => m.id === 'gemini-4-neon-medium'), true);
+
+    const knownErrRes = await bridge.runAntigravityCliBridge(
+      { model: 'antigravity-gemini-4-neon-medium', messages: [{ role: 'user', content: 'hi' }] },
+      'gemini-4-neon-medium',
+      'antigravity-gemini-4-neon-medium',
+      false,
+      Date.now()
+    );
+    assert.equal(knownErrRes.ok, false);
+    if (!knownErrRes.ok) {
+      assert.equal(knownErrRes.error.errorType, 'upstream_http_unavailable');
+      assert.equal(knownErrRes.error.status, 503);
+    }
+
+    // Truly unknown model not in agyModelsCache still classifies as permanent upstream_model_not_found
+    const unknownErrRes = await bridge.runAntigravityCliBridge(
+      { model: 'antigravity-does-not-exist', messages: [{ role: 'user', content: 'hi' }] },
+      'does-not-exist',
+      'antigravity-does-not-exist',
+      false,
+      Date.now()
+    );
+    assert.equal(unknownErrRes.ok, false);
+    if (!unknownErrRes.ok) {
+      assert.equal(unknownErrRes.error.errorType, 'upstream_model_not_found');
+      assert.equal(unknownErrRes.error.status, 404);
+    }
+  } finally {
+    if (prevBin === undefined) delete process.env.LOCAL_ROUTER_AGY_BIN;
+    else process.env.LOCAL_ROUTER_AGY_BIN = prevBin;
+    bridge.resetCliBridgeCaches();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
