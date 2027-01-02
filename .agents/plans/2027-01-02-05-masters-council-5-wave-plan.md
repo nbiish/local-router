@@ -2,8 +2,9 @@
 
 - **Date:** 2027-01-02 (UTC 05)
 - **Base:** `origin/main` (`4a23c99`)
-- **Branch (Wave 1):** `fix/wave-1-ci-and-loopback-security`
-- **Status:** In progress — Wave 1 (Foundation Gate)
+- **Branch (Wave 1):** `fix/wave-1-ci-and-loopback-security` (merged via PR #111 `2c2a50e`)
+- **Branch (Wave 2):** `feat/wave-2-fallback-recovery-and-sync`
+- **Status:** In progress — Wave 2 (Fallback Recovery, WAN-Offline Fast-Circuit & Subscription Sync)
 
 ## Threat Model (Wave 1)
 - **Assets:** Local operator shell/repo integrity, router settings (`router-settings.json`), PQC vault secret store, and CI test signal integrity.

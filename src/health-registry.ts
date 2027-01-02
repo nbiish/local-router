@@ -139,6 +139,8 @@ type MemberState = {
   permanentFailures?: number;
   lastPermanentErrorType?: string | null;
   lastPermanentErrorAt?: number | null;
+  /** Operator watermark: trajectories at or before this epoch ms are ignored by recommendations. */
+  clearedAt?: number | null;
   /** Number of consecutive failed half-open re-probes since the initial park. */
   reprobeStreak?: number;
   /** True after a cooldown expires until the single half-open recovery probe completes. */
@@ -337,7 +339,90 @@ class FallbackHealthRegistry {
     state.halfOpen = false;
     state.quarantineUntil = 0;
     state.quarantineErrorType = null;
+    state.quarantineReason = undefined;
+    state.quarantineInferred = undefined;
+    state.failingSince = null;
+    this.clearEpoch += 1;
+    this.save();
     return true;
+  }
+
+  /** Return operator clear-streak watermark (epoch ms) for a member, if any. */
+  public memberClearedAt(chainId: string | null, model: string): number | null {
+    const state = this.members.get(this.key(chainId, model));
+    return typeof state?.clearedAt === 'number' && Number.isFinite(state.clearedAt)
+      ? state.clearedAt
+      : null;
+  }
+
+  /**
+   * Operator 1-click "Retry Now": lift any active quarantine/cooldown on this
+   * single chain member so the very next request attempts it immediately,
+   * while preserving long-term failure history for observability.
+   */
+  public retryMemberNow(chainId: string | null, model: string): boolean {
+    const key = this.key(chainId, model);
+    const state = this.members.get(key);
+    if (!state) return false;
+    const hadPark = state.quarantineUntil > 0 || Boolean(state.quarantineErrorType) || Boolean(state.autoDisabledAt);
+    state.quarantineUntil = 0;
+    state.quarantineErrorType = null;
+    state.quarantineReason = undefined;
+    state.quarantineInferred = undefined;
+    state.consecutiveFailures = 0;
+    state.reprobeStreak = 0;
+    state.halfOpen = false;
+    state.failingSince = null;
+    state.autoDisabledAt = null;
+    state.autoDisabledReason = null;
+    this.members.set(key, state);
+    this.clearEpoch += 1;
+    this.save();
+    return hadPark;
+  }
+
+  /**
+   * Operator 1-click "Clear Streak": lift quarantine, reset permanent failure
+   * counters and failure history, and record a durable `clearedAt` watermark
+   * so older trajectories do not resurrect dismissed advisories.
+   */
+  public clearMemberStreak(chainId: string | null, model: string, at?: number): { cleared: boolean; clearedAt: number } {
+    const now = at ?? Date.now();
+    const key = this.key(chainId, model);
+    const state = this.members.get(key) || {
+      consecutiveFailures: 0,
+      quarantineUntil: 0,
+      quarantineErrorType: null,
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      history: [],
+      failingSince: null
+    };
+    const hadState = state.quarantineUntil > 0
+      || Boolean(state.quarantineErrorType)
+      || (state.permanentFailures ?? 0) > 0
+      || state.history.length > 0
+      || state.failingSince != null
+      || Boolean(state.autoDisabledAt);
+    state.quarantineUntil = 0;
+    state.quarantineErrorType = null;
+    state.quarantineReason = undefined;
+    state.quarantineInferred = undefined;
+    state.consecutiveFailures = 0;
+    state.permanentFailures = 0;
+    state.lastPermanentErrorType = null;
+    state.lastPermanentErrorAt = null;
+    state.reprobeStreak = 0;
+    state.halfOpen = false;
+    state.failingSince = null;
+    state.history = [];
+    state.autoDisabledAt = null;
+    state.autoDisabledReason = null;
+    state.clearedAt = now;
+    this.members.set(key, state);
+    this.clearEpoch += 1;
+    this.save();
+    return { cleared: hadState, clearedAt: now };
   }
 
   public key(chainId: string | null, model: string): string {
@@ -376,14 +461,16 @@ class FallbackHealthRegistry {
     }
 
     const errorType = input.errorType || 'unknown';
+    // Never let a model-configuration or local-runtime outcome (e.g.
+    // `empty_completion`, `proxy_runtime` offline blips) pollute 24h failure
+    // rates, `failingSince`, or quarantine a healthy provider.
+    if (NON_EVIDENCE_FAILURE_TYPES.has(errorType)) return;
+    if (!EVIDENCE_FAILURE_TYPES.has(errorType)) return;
+
     state.lastFailureAt = now;
     // Start the streak clock on the first failure after a success.
     if (state.failingSince == null) state.failingSince = now;
     this.pushHistory(state, now, false);
-
-    // Never let a model-configuration outcome quarantine a healthy provider.
-    if (NON_EVIDENCE_FAILURE_TYPES.has(errorType)) return;
-    if (!EVIDENCE_FAILURE_TYPES.has(errorType)) return;
 
     const wasHalfOpen = Boolean(state.halfOpen);
     state.halfOpen = false;
@@ -570,7 +657,7 @@ class FallbackHealthRegistry {
       const model = key.slice(key.indexOf('::') + 2).toLowerCase();
       const owned = model === slug || model.startsWith(`${slug}-`) || model.startsWith(`${slug}/`);
       if (!owned) continue;
-      if (state.quarantineUntil > 0 || state.quarantineErrorType || state.failingSince) {
+      if (state.quarantineUntil > 0 || state.quarantineErrorType || state.failingSince || (state.permanentFailures ?? 0) > 0) {
         cleared += 1;
       }
       state.quarantineUntil = 0;
@@ -578,6 +665,9 @@ class FallbackHealthRegistry {
       state.quarantineReason = undefined;
       state.quarantineInferred = undefined;
       state.consecutiveFailures = 0;
+      state.permanentFailures = 0;
+      state.lastPermanentErrorType = null;
+      state.lastPermanentErrorAt = null;
       state.reprobeStreak = 0;
       state.halfOpen = false;
       state.failingSince = null;
@@ -592,7 +682,7 @@ class FallbackHealthRegistry {
   public clearAllParks(): number {
     let cleared = 0;
     for (const [key, state] of this.members) {
-      if (state.quarantineUntil > 0 || state.quarantineErrorType || state.failingSince) {
+      if (state.quarantineUntil > 0 || state.quarantineErrorType || state.failingSince || (state.permanentFailures ?? 0) > 0) {
         cleared += 1;
       }
       state.quarantineUntil = 0;
@@ -600,6 +690,9 @@ class FallbackHealthRegistry {
       state.quarantineReason = undefined;
       state.quarantineInferred = undefined;
       state.consecutiveFailures = 0;
+      state.permanentFailures = 0;
+      state.lastPermanentErrorType = null;
+      state.lastPermanentErrorAt = null;
       state.reprobeStreak = 0;
       state.halfOpen = false;
       state.failingSince = null;
@@ -683,6 +776,7 @@ class FallbackHealthRegistry {
           permanentFailures: Number(state.permanentFailures) || 0,
           lastPermanentErrorType: typeof state.lastPermanentErrorType === 'string' ? state.lastPermanentErrorType : null,
           lastPermanentErrorAt: typeof state.lastPermanentErrorAt === 'number' ? state.lastPermanentErrorAt : null,
+          clearedAt: typeof state.clearedAt === 'number' ? state.clearedAt : null,
           reprobeStreak: Number(state.reprobeStreak) || 0,
           halfOpen: Boolean(state.halfOpen)
         });

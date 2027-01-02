@@ -1592,7 +1592,8 @@ function isPermanentModelFailureStage(stage: TrajectoryStage): boolean {
  */
 export function findPermanentModelErrors(
   records?: TrajectoryRecord[],
-  minFailures = 3
+  minFailures = 3,
+  clearedAtFor?: (routeId: string, model: string) => number | null
 ): PermanentModelErrorCandidate[] {
   const window = (records ?? loadTrajectories()).slice(-200);
   const threshold = Math.max(1, minFailures);
@@ -1608,8 +1609,15 @@ export function findPermanentModelErrors(
 
   for (const record of window) {
     const routeId = record.routeId || '(direct)';
+    const recordTs = record.timestamp ? Date.parse(record.timestamp) : NaN;
     for (const stage of record.stages || []) {
       if (stage.outcome === 'skipped') continue;
+      if (clearedAtFor && Number.isFinite(recordTs)) {
+        const watermark = clearedAtFor(routeId, stage.targetModel);
+        if (typeof watermark === 'number' && Number.isFinite(watermark) && recordTs <= watermark) {
+          continue;
+        }
+      }
       const key = `${routeId}::${stage.targetModel}`;
       const cur = stateByKey.get(key) || {
         routeId,

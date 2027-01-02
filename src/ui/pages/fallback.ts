@@ -50,6 +50,8 @@ export function renderFallbackPage(params: {
               <span class="candidate-status ready">Ready</span>
               <span class="candidate-status no-key">No Key</span>
               <span class="candidate-status unavailable">Disabled / Unavailable</span>
+              <span class="candidate-status" style="background:rgba(79,70,229,0.12);color:var(--primary);" title="Provider configured with a rolling subscription usage window">Sub · Xh</span>
+              <span class="candidate-status no_key" style="background:#d97706;color:#fff;" title="Temporarily parked until cooldown expires (click Retry Now to test early)">Cooldown</span>
             </div>
           </div>
           <div id="fallbackCandidateList" class="router-candidate-list">

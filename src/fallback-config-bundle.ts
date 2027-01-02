@@ -14,6 +14,11 @@
  */
 
 import type { RouterSettings } from './config-persistence';
+import {
+  normalizeUsageProviderName,
+  sanitizeProviderSubscriptionLimitOverride,
+  type ProviderSubscriptionLimitOverride
+} from './usage-policy-table';
 
 export const FALLBACK_BUNDLE_SCHEMA = 'local-router-fallback/v1' as const;
 export const MAX_BUNDLE_BYTES = 1024 * 1024;
@@ -21,13 +26,17 @@ export const MAX_CHAIN_LINES = 200;
 export const MAX_ROUTES = 50;
 export const MAX_MODELS_PER_ROUTE = 100;
 export const MAX_ID_LENGTH = 256;
+export const MAX_SUBSCRIPTION_LIMIT_OVERRIDES = 100;
 
 const DISABLED_SUFFIX = ' disabled';
 // Deliberately permissive for real model ids, but excludes whitespace, control
 // characters, quotes and shell/markup metacharacters.
 const MODEL_ID_RE = /^[A-Za-z0-9._:/@+=~-]+$/;
-const TOP_LEVEL_KEYS = ['schema', 'exportedAt', 'fallbackModelsText', 'routes'];
+const PROVIDER_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const TOP_LEVEL_KEYS = ['schema', 'exportedAt', 'fallbackModelsText', 'routes', 'providerSubscriptionLimits'];
 const ROUTE_KEYS = ['id', 'models', 'disabledModels'];
+const SUB_LIMIT_KEYS = ['enabled', 'windowHours', 'note', 'updatedAt'];
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export type PortableRoute = {
   id: string;
@@ -40,6 +49,7 @@ export type FallbackBundle = {
   exportedAt: string;
   fallbackModelsText: string;
   routes: PortableRoute[];
+  providerSubscriptionLimits?: Record<string, ProviderSubscriptionLimitOverride>;
 };
 
 export type BundleParseResult =
@@ -89,8 +99,33 @@ function normaliseText(text: string): string {
     .join('\n');
 }
 
+export function sanitizePortableSubscriptionLimits(
+  raw: unknown,
+  options: { stripNotes?: boolean } = {}
+): Record<string, ProviderSubscriptionLimitOverride> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out = new Map<string, ProviderSubscriptionLimitOverride>();
+  const entries = Object.entries(raw).sort(([a], [b]) => a.localeCompare(b));
+  for (const [rawKey, rawVal] of entries) {
+    const key = normalizeUsageProviderName(rawKey);
+    if (!key || FORBIDDEN_KEYS.has(key) || !PROVIDER_SLUG_RE.test(key)) continue;
+    const clean = sanitizeProviderSubscriptionLimitOverride(rawVal);
+    if (!clean) continue;
+    if (options.stripNotes) {
+      const { note: _omitted, ...withoutNote } = clean;
+      out.set(key, withoutNote);
+    } else {
+      out.set(key, clean);
+    }
+  }
+  return out.size > 0 ? Object.fromEntries(out) : undefined;
+}
+
 /** Build an export bundle from the current authoritative settings. */
-export function buildFallbackBundle(settings: RouterSettings): FallbackBundle {
+export function buildFallbackBundle(
+  settings: RouterSettings,
+  options: { stripNotes?: boolean } = {}
+): FallbackBundle {
   const routes: PortableRoute[] = (Array.isArray(settings.routes) ? settings.routes : [])
     .filter((route): route is NonNullable<RouterSettings['routes']>[number] =>
       Boolean(route) && typeof route.id === 'string' && Array.isArray(route.models))
@@ -106,11 +141,17 @@ export function buildFallbackBundle(settings: RouterSettings): FallbackBundle {
     })
     .sort((a, b) => a.id.localeCompare(b.id));
 
+  const providerSubscriptionLimits = sanitizePortableSubscriptionLimits(
+    settings.providerSubscriptionLimits,
+    options
+  );
+
   return {
     schema: FALLBACK_BUNDLE_SCHEMA,
     exportedAt: new Date().toISOString(),
     fallbackModelsText: normaliseText(settings.fallbackModelsText || ''),
-    routes
+    routes,
+    ...(providerSubscriptionLimits ? { providerSubscriptionLimits } : {})
   };
 }
 
@@ -183,13 +224,43 @@ export function parseFallbackBundle(raw: string): BundleParseResult {
   }
   routes.sort((a, b) => a.id.localeCompare(b.id));
 
+  let providerSubscriptionLimits: Record<string, ProviderSubscriptionLimitOverride> | undefined;
+  if (parsed.providerSubscriptionLimits !== undefined) {
+    if (!isRecord(parsed.providerSubscriptionLimits)) {
+      return fail('Config has an invalid providerSubscriptionLimits map.');
+    }
+    const entries = Object.entries(parsed.providerSubscriptionLimits);
+    if (entries.length > MAX_SUBSCRIPTION_LIMIT_OVERRIDES) {
+      return fail('Config has too many provider subscription limit overrides.');
+    }
+    const cleaned = new Map<string, ProviderSubscriptionLimitOverride>();
+    for (const [rawKey, rawVal] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+      const key = normalizeUsageProviderName(rawKey);
+      if (!key || FORBIDDEN_KEYS.has(key) || !PROVIDER_SLUG_RE.test(key)) {
+        return fail('Config contains an invalid provider subscription limit key.');
+      }
+      if (!isRecord(rawVal) || !onlyKnownKeys(rawVal, SUB_LIMIT_KEYS)) {
+        return fail('Config contains an invalid provider subscription limit entry.');
+      }
+      const sanitized = sanitizeProviderSubscriptionLimitOverride(rawVal);
+      if (!sanitized) {
+        return fail('Config contains an out-of-range provider subscription limit entry.');
+      }
+      cleaned.set(key, sanitized);
+    }
+    if (cleaned.size > 0) {
+      providerSubscriptionLimits = Object.fromEntries(cleaned);
+    }
+  }
+
   return {
     ok: true,
     bundle: {
       schema: FALLBACK_BUNDLE_SCHEMA,
       exportedAt: parsed.exportedAt,
       fallbackModelsText: normaliseText(parsed.fallbackModelsText),
-      routes
+      routes,
+      ...(providerSubscriptionLimits ? { providerSubscriptionLimits } : {})
     }
   };
 }
@@ -202,7 +273,14 @@ export function bundleToRouterSettings(bundle: FallbackBundle): RouterSettings {
       id: route.id,
       models: [...route.models],
       ...(route.disabledModels ? { disabledModels: [...route.disabledModels] } : {})
-    }))
+    })),
+    ...(bundle.providerSubscriptionLimits
+      ? {
+          providerSubscriptionLimits: Object.fromEntries(
+            Object.entries(bundle.providerSubscriptionLimits).map(([k, v]) => [k, { ...v }])
+          )
+        }
+      : {})
   };
 }
 

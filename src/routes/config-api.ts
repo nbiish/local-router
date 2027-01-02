@@ -74,7 +74,8 @@ import {
   getProviderUsagePolicyOverrides,
   normalizeUsageProviderName,
   sanitizeProviderSubscriptionLimitOverride,
-  setProviderUsagePolicyOverride
+  setProviderUsagePolicyOverride,
+  setProviderUsagePolicyOverrides
 } from '../usage-policy-table';
 import { syncSystemAgentEnv, agentHarnessEnv } from '../agent-env-sync';
 import { syncClaudeHarnessConfig } from '../agent-claude-config';
@@ -101,6 +102,7 @@ import {
   bundleToRouterSettings,
   describeChainChange,
   parseFallbackBundle,
+  sanitizePortableSubscriptionLimits,
   serializeFallbackBundle
 } from '../fallback-config-bundle';
 import { durability } from '../durability';
@@ -2125,6 +2127,24 @@ function applyRouterSettingsPayload(body: any): { success: true; settings: Route
       fallbackModelStore['fallback-models'] = cloneFallbackModel(parsed.model);
     }
   }
+  if (payload.providerSubscriptionLimits && typeof payload.providerSubscriptionLimits === 'object' && !Array.isArray(payload.providerSubscriptionLimits)) {
+    const currentSettings = loadRouterSettings();
+    const mergedMap = new Map<string, NonNullable<RouterSettings['providerSubscriptionLimits']>[string]>();
+    const existingClean = sanitizePortableSubscriptionLimits(currentSettings.providerSubscriptionLimits);
+    if (existingClean) {
+      for (const [k, v] of Object.entries(existingClean)) mergedMap.set(k, v);
+    }
+    const incomingClean = sanitizePortableSubscriptionLimits(payload.providerSubscriptionLimits);
+    if (incomingClean) {
+      for (const [k, v] of Object.entries(incomingClean)) mergedMap.set(k, v);
+    }
+    const sanitizedLimits = Object.fromEntries(mergedMap);
+    saveRouterSettings({
+      ...currentSettings,
+      providerSubscriptionLimits: sanitizedLimits
+    });
+    setProviderUsagePolicyOverrides(sanitizedLimits);
+  }
   // Bulk settings writes carry whole routes, so the embedding provider pin is re-applied here too.
   applyEmbeddingProviderOrderToStore();
 
@@ -2356,7 +2376,11 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
       errorType: item.errorType
     });
   }
-  for (const item of findPermanentModelErrors(undefined, permanentMinFailures)) {
+  for (const item of findPermanentModelErrors(
+    undefined,
+    permanentMinFailures,
+    (routeId, model) => healthRegistry.memberClearedAt(routeId === '(direct)' ? null : routeId, model)
+  )) {
     if (!isStepActiveInRoute(item.routeId, item.model)) continue;
     const key = `${item.routeId}::${item.model}`;
     const existing = permByKey.get(key);
@@ -2500,6 +2524,117 @@ app.get('/api/chain/recommendations', (_req: Request, res: Response) => {
     thresholdHours: Number(process.env.LOCAL_ROUTER_AUTO_DISABLE_AFTER_HOURS || 24),
     permanentErrorMinFailures: permanentMinFailures,
     recommendations
+  });
+});
+
+/**
+ * Unified 1-click operator recovery endpoint for fallback-chain members:
+ *   - `retry_now`: immediately lifts active quarantine/cooldown so the next
+ *     request attempts the member right away (preserves long-term history).
+ *   - `clear_streak`: lifts quarantine, clears permanent failure counters &
+ *     failure history, and records a durable `clearedAt` watermark so older
+ *     trajectories never resurrect dismissed advisories.
+ *   - `disable`: toggles the step off in `fallbackModelStore[chainId]` and
+ *     persists to `router-settings.json`, refusing to empty the active chain.
+ */
+app.post('/api/health/member-action', (req: Request, res: Response) => {
+  const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : null;
+  if (!body) {
+    return res.status(400).json({ ok: false, error: 'JSON body is required.' });
+  }
+  const action = typeof body.action === 'string' ? body.action.trim().toLowerCase() : '';
+  const model = typeof body.model === 'string' ? body.model.trim() : '';
+  const rawChainId = typeof body.chainId === 'string' ? body.chainId.trim() : '';
+  const chainId = !rawChainId || rawChainId === '(direct)' ? null : normalizeFallbackRouteId(rawChainId);
+
+  if (!model) {
+    return res.status(400).json({ ok: false, error: 'model is required.' });
+  }
+  if (action !== 'retry_now' && action !== 'clear_streak' && action !== 'disable') {
+    return res.status(400).json({
+      ok: false,
+      error: 'action must be one of: retry_now, clear_streak, disable.'
+    });
+  }
+
+  if (action === 'retry_now') {
+    const cleared = healthRegistry.retryMemberNow(chainId, model);
+    return res.json({
+      ok: true,
+      action,
+      chainId: chainId || '(direct)',
+      model,
+      cleared,
+      diagnostics: healthRegistry.diagnostics(chainId, model)
+    });
+  }
+
+  if (action === 'clear_streak') {
+    const result = healthRegistry.clearMemberStreak(chainId, model);
+    return res.json({
+      ok: true,
+      action,
+      chainId: chainId || '(direct)',
+      model,
+      cleared: result.cleared,
+      clearedAt: result.clearedAt,
+      diagnostics: healthRegistry.diagnostics(chainId, model)
+    });
+  }
+
+  // action === 'disable'
+  if (!chainId) {
+    return res.status(400).json({
+      ok: false,
+      error: 'chainId is required to disable a fallback chain step.'
+    });
+  }
+  const route = fallbackModelStore[chainId];
+  if (!route || !Array.isArray(route.models)) {
+    return res.status(404).json({ ok: false, error: `Unknown fallback chain: ${chainId}` });
+  }
+  if (!route.models.includes(model)) {
+    return res.status(404).json({ ok: false, error: `Model "${model}" is not in chain "${chainId}".` });
+  }
+  const disabledSet = new Set(Array.isArray(route.disabledModels) ? route.disabledModels : []);
+  if (disabledSet.has(model)) {
+    const enabledRemaining = route.models.filter((m) => !disabledSet.has(m)).length;
+    return res.json({
+      ok: true,
+      action,
+      chainId,
+      model,
+      alreadyDisabled: true,
+      enabledRemaining
+    });
+  }
+  const enabledAfter = route.models.filter((m) => m !== model && !disabledSet.has(m));
+  if (enabledAfter.length === 0) {
+    return res.status(400).json({
+      ok: false,
+      error: `Cannot disable "${model}" because it is the last enabled step in "${chainId}".`
+    });
+  }
+
+  const prevDisabled = Array.isArray(route.disabledModels) ? [...route.disabledModels] : undefined;
+  route.disabledModels = [...disabledSet, model];
+  try {
+    persistFallbackModels();
+  } catch (error: any) {
+    route.disabledModels = prevDisabled;
+    return res.status(500).json({
+      ok: false,
+      error: sanitizeDiagnosticText(String(error?.message || error))
+    });
+  }
+
+  return res.json({
+    ok: true,
+    action,
+    chainId,
+    model,
+    alreadyDisabled: false,
+    enabledRemaining: enabledAfter.length
   });
 });
 
