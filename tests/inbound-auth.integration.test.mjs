@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -257,4 +258,86 @@ test('keyless server keeps loopback fully open (server B)', async () => {
   assert.equal(models.status, 200);
   const dashboard = await fetch(`${baseB}/api/router-settings`);
   assert.equal(dashboard.status, 200);
+});
+
+// ── Loopback CSRF, DNS rebinding, and /api/apply-update gate ────────────────
+
+test('loopback blocks cross-origin state-changing requests (CSRF) with 403 (server A)', async () => {
+  const crossOriginPost = await fetch(`${baseA}/api/apply-update`, {
+    method: 'POST',
+    headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
+    body: JSON.stringify({ confirm: true })
+  });
+  assert.equal(crossOriginPost.status, 403);
+  assert.equal(crossOriginPost.headers.get('access-control-allow-origin'), null);
+  assert.equal(crossOriginPost.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await crossOriginPost.json(), { error: 'cross-origin request blocked' });
+
+  const nullOriginPut = await fetch(`${baseA}/api/provider-subscription-limits/zai`, {
+    method: 'PUT',
+    headers: { origin: 'null', 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true, windowHours: 5 })
+  });
+  assert.equal(nullOriginPut.status, 403);
+  assert.deepEqual(await nullOriginPut.json(), { error: 'cross-origin request blocked' });
+
+  const secFetchCrossSite = await fetch(`${baseA}/api/provider-subscription-limits/zai`, {
+    method: 'DELETE',
+    headers: { 'sec-fetch-site': 'cross-site' }
+  });
+  assert.equal(secFetchCrossSite.status, 403);
+  assert.deepEqual(await secFetchCrossSite.json(), { error: 'cross-origin request blocked' });
+});
+
+test('loopback blocks DNS-rebinding Host headers with 403 (server A)', async () => {
+  const res = await new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: Number(portA),
+      path: '/api/router-settings',
+      method: 'GET',
+      headers: { Host: `evil.example:${portA}` }
+    }, (incoming) => {
+      let body = '';
+      incoming.on('data', (chunk) => { body += chunk.toString(); });
+      incoming.on('end', () => resolve({ status: incoming.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(res.status, 403);
+  assert.deepEqual(JSON.parse(res.body), { error: 'disallowed host header' });
+});
+
+test('POST /api/apply-update is disabled by default even from loopback (server A)', async () => {
+  const res = await fetch(`${baseA}/api/apply-update`, {
+    method: 'POST',
+    headers: { origin: `http://127.0.0.1:${portA}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ confirm: true })
+  });
+  assert.equal(res.status, 403);
+  const body = await res.json();
+  assert.equal(body.success, false);
+  assert.match(String(body.error || ''), /LOCAL_ROUTER_ALLOW_SELF_UPDATE/i);
+});
+
+test('same-origin PUT and DELETE /api/provider-subscription-limits persist cleanly and return clearedParks (server A)', async () => {
+  const putRes = await fetch(`${baseA}/api/provider-subscription-limits/zai`, {
+    method: 'PUT',
+    headers: { origin: `http://127.0.0.1:${portA}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true, windowHours: 6 })
+  });
+  assert.equal(putRes.status, 200);
+  const putBody = await putRes.json();
+  assert.equal(putBody.ok, true);
+  assert.equal(putBody.subscriptionLimit.windowHours, 6);
+
+  const delRes = await fetch(`${baseA}/api/provider-subscription-limits/zai`, {
+    method: 'DELETE',
+    headers: { origin: `http://127.0.0.1:${portA}` }
+  });
+  assert.equal(delRes.status, 200);
+  const delBody = await delRes.json();
+  assert.equal(delBody.ok, true);
+  assert.equal(typeof delBody.clearedParks, 'number');
 });

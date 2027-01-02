@@ -123,30 +123,38 @@ export function applyUpdate(projectRoot: string): ApplyUpdateResult {
   const fromCommit = getCurrentCommit(projectRoot);
 
   try {
-    // 1. Git pull latest main
+    // 1. Strict fast-forward pull from origin/main (fail closed on divergence)
     const pullRes = spawnSync("git", ["pull", "--ff-only", "origin", "main"], {
       cwd: projectRoot,
       encoding: "utf8",
-      timeout: 30000,
-      shell: isWin
+      timeout: 30000
     });
-    if (pullRes.status !== 0 && pullRes.stderr) {
-      // Try regular git pull if ff-only is not configured
-      spawnSync("git", ["pull", "origin", "main"], {
-        cwd: projectRoot,
-        encoding: "utf8",
-        timeout: 30000,
-        shell: isWin
-      });
+    if (pullRes.status !== 0) {
+      return {
+        success: false,
+        updated: false,
+        message: "Fast-forward git pull failed; update aborted.",
+        fromCommit,
+        error: pullRes.stderr || pullRes.stdout || `git pull exited with status ${pullRes.status}`
+      };
     }
 
-    // 2. Install dependencies if needed
-    spawnSync("npm", ["install", "--prefer-offline"], {
+    // 2. Deterministic lockfile install (fail closed; never silently run npm install)
+    const installRes = spawnSync("npm", ["ci", "--prefer-offline"], {
       cwd: projectRoot,
       encoding: "utf8",
       timeout: 60000,
       shell: isWin
     });
+    if (installRes.status !== 0) {
+      return {
+        success: false,
+        updated: false,
+        message: "Dependency installation (npm ci) failed during update.",
+        fromCommit,
+        error: installRes.stderr || installRes.stdout || `npm ci exited with status ${installRes.status}`
+      };
+    }
 
     // 3. Rebuild TypeScript
     const buildRes = spawnSync("npm", ["run", "build"], {
@@ -160,6 +168,7 @@ export function applyUpdate(projectRoot: string): ApplyUpdateResult {
         success: false,
         updated: false,
         message: "TypeScript build failed during update.",
+        fromCommit,
         error: buildRes.stderr || buildRes.stdout
       };
     }

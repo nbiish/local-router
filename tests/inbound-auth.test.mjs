@@ -9,6 +9,7 @@ import {
   evaluateInboundAccess,
   getConfiguredAccessKey,
   inboundUpgradeRejectionResponse,
+  isAllowedLoopbackHost,
   isLoopbackAddress,
   isInferenceAllowlistPath,
   isSuspiciousPath,
@@ -197,6 +198,8 @@ test('key resolution precedence: env wins over vault, vault alone suffices, none
   const VAULT_KEY = 'vault-key-bbbb';
   const probe = () => evaluateInboundAccess(reqOf({ cf: '1', path: '/v1/models', headers: { authorization: `Bearer ${ENV_KEY}` } }));
 
+  const prevConfigDir = process.env.LOCAL_ROUTER_CONFIG_DIR;
+  process.env.LOCAL_ROUTER_CONFIG_DIR = '/nonexistent-local-router-key-precedence-test';
   process.env[ACCESS_KEY_ENV_VAR] = ENV_KEY;
   try {
     assert.equal(probe().allow, true, 'env key authorizes');
@@ -228,6 +231,8 @@ test('key resolution precedence: env wins over vault, vault alone suffices, none
   } finally {
     noteVaultAccessKey('');
     delete process.env[ACCESS_KEY_ENV_VAR];
+    if (prevConfigDir === undefined) delete process.env.LOCAL_ROUTER_CONFIG_DIR;
+    else process.env.LOCAL_ROUTER_CONFIG_DIR = prevConfigDir;
   }
 });
 
@@ -333,5 +338,35 @@ test('normal loopback inference without lrk_tm_/lrk_sk_ keys bypasses lease eval
   } finally {
     if (prevConfigDir === undefined) delete process.env.LOCAL_ROUTER_CONFIG_DIR;
     else process.env.LOCAL_ROUTER_CONFIG_DIR = prevConfigDir;
+  }
+});
+
+test('loopback Host header validation blocks DNS rebinding while permitting loopback hosts', () => {
+  for (const allowed of [undefined, '', 'localhost', 'localhost:11434', '127.0.0.1:11434', '127.0.0.9:19400', '[::1]:11434', '[::1]']) {
+    assert.equal(isAllowedLoopbackHost(allowed), true, `expected allowed Host: ${String(allowed)}`);
+  }
+  for (const blocked of ['evil.example', 'evil.example:11434', '127.0.0.1.evil.example:11434', '127.999.0.1:11434', 'localhost@evil.example', '[::1]evil']) {
+    assert.equal(isAllowedLoopbackHost(blocked), false, `expected blocked Host: ${blocked}`);
+    assert.deepEqual(
+      evaluateInboundAccess(reqOf({ path: '/api/router-settings', headers: { host: blocked } })),
+      { allow: false, status: 403, body: 'disallowed host header' },
+      `loopback request with Host ${blocked} must be rejected 403`
+    );
+  }
+  // Public (tunneled) requests with external Host are governed by the public gate, not loopback Host checks.
+  const prevKey = process.env[ACCESS_KEY_ENV_VAR];
+  process.env[ACCESS_KEY_ENV_VAR] = 'tunnel-host-test-key';
+  try {
+    assert.deepEqual(
+      evaluateInboundAccess(reqOf({
+        cf: '203.0.113.9',
+        path: '/v1/models',
+        headers: { host: 'router.example.com', authorization: 'Bearer tunnel-host-test-key' }
+      })),
+      { allow: true }
+    );
+  } finally {
+    if (prevKey === undefined) delete process.env[ACCESS_KEY_ENV_VAR];
+    else process.env[ACCESS_KEY_ENV_VAR] = prevKey;
   }
 });

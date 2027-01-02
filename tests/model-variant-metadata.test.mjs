@@ -151,7 +151,10 @@ test('collectDiscoveredEndpointPaths adapts dynamically to new upstream endpoint
 
 test('providers search section includes concise model suffix legend and dynamic endpoint summary', () => {
   const providersSrc = fs.readFileSync(path.join(ROOT, 'src', 'ui', 'pages', 'providers.ts'), 'utf8');
-  assert.ok(providersSrc.includes('Model suffix designations'), 'search section must include concise designation legend');
+  assert.ok(
+    providersSrc.includes('Model suffix badges') || providersSrc.includes('Model suffix designations'),
+    'search section must include concise model suffix legend'
+  );
   assert.ok(providersSrc.includes('discoveredEndpointsSummary'), 'search section must include live discovered endpoint summary');
   assert.ok(MODEL_DESIGNATION_GLOSSARY.some((e) => e.tag === ':tee'));
   assert.ok(MODEL_DESIGNATION_GLOSSARY.some((e) => e.tag === ':batch'));

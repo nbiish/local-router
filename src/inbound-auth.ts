@@ -75,6 +75,54 @@ export type InboundVerdict =
 const BODY_INVALID_KEY = 'invalid or missing access key';
 const BODY_LOCAL_ONLY = 'local access only';
 const BODY_NOT_CONFIGURED = 'access key not configured';
+const BODY_DISALLOWED_HOST = 'disallowed host header';
+const BODY_CROSS_ORIGIN_BLOCKED = 'cross-origin request blocked';
+
+const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function configuredExtraLoopbackHosts(): Set<string> {
+  const raw = String(process.env.LOCAL_ROUTER_ALLOWED_HOSTS || '').trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(',')
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+/**
+ * Validate the HTTP `Host` header for loopback requests to prevent DNS
+ * rebinding attacks (e.g., an attacker domain resolving to 127.0.0.1 and
+ * calling loopback admin routes from a browser tab).
+ *
+ * Empty/absent Host (HTTP/1.0 or unit test stubs) returns true; any present
+ * Host header must resolve to localhost, ::1, 127.0.0.0/8, or an operator-
+ * allowlisted host in LOCAL_ROUTER_ALLOWED_HOSTS.
+ */
+export function isAllowedLoopbackHost(rawHost: unknown): boolean {
+  if (typeof rawHost !== 'string' || !rawHost.trim()) return true;
+  const trimmed = rawHost.trim().toLowerCase();
+  let hostname = '';
+  if (trimmed.startsWith('[')) {
+    const match = /^\[([^\]]+)\](?::(\d{1,5}))?$/.exec(trimmed);
+    if (!match) return false;
+    hostname = match[1];
+  } else {
+    const match = /^([^:\s/@]+)(?::(\d{1,5}))?$/.exec(trimmed);
+    if (!match) return false;
+    hostname = match[1];
+  }
+  if (!hostname) return false;
+  if (hostname === 'localhost' || hostname === '::1') return true;
+  if (/^127(?:\.\d{1,3}){3}$/.test(hostname)) {
+    return hostname.split('.').every((octet) => {
+      const n = Number(octet);
+      return Number.isInteger(n) && n >= 0 && n <= 255;
+    });
+  }
+  return configuredExtraLoopbackHosts().has(hostname);
+}
 
 /**
  * Addresses that can only originate on this machine. `::ffff:` is stripped
@@ -315,6 +363,10 @@ export function getRequestKeyAttribution(req: Request): VerifiedKeyAttribution |
  */
 export function evaluateInboundAccess(req: Request, now: Date = new Date()): InboundVerdict {
   if (classifyRequest(req) === 'loopback') {
+    const hostHeader = req?.headers?.host;
+    if (typeof hostHeader === 'string' && hostHeader.trim() && !isAllowedLoopbackHost(hostHeader)) {
+      return { allow: false, status: 403, body: BODY_DISALLOWED_HOST };
+    }
     const attr = resolvePresentedScopedKeyAttribution(req, now);
     return attr ? { allow: true, attribution: attr } : { allow: true };
   }
@@ -455,31 +507,55 @@ const PREFLIGHT_ALLOWED_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
 const PREFLIGHT_ALLOWED_HEADERS = 'Authorization, Content-Type, X-Api-Key, Anthropic-Version, Accept';
 
 /**
- * CORS policy (replaces the wildcard `cors()`):
+ * CORS + loopback CSRF / DNS-rebinding policy (replaces wildcard `cors()`):
  *   - PUBLIC responses: no CORS headers at all.
- *   - LOOPBACK responses: `Vary: Origin` always; ACAO reflects the origin only
- *     when allowlisted; credentials never allowed; preflight OPTIONS answered
- *     directly (204) so they never reach routes or rate limiters.
+ *   - LOOPBACK responses:
+ *       1. Reject disallowed `Host` headers (DNS rebinding) with 403.
+ *       2. Reject cross-origin state-changing requests (`POST`/`PUT`/`PATCH`/
+ *          `DELETE`) with an untrusted `Origin` (including `Origin: null`) or
+ *          `Sec-Fetch-Site: cross-site` with 403 before route handlers run.
+ *       3. Always emit `Vary: Origin`, reflect ACAO only when allowlisted,
+ *          never allow credentials, and answer preflight OPTIONS directly (204).
  */
 export const inboundCors: RequestHandler = (req: Request, res: Response, next: NextFunction) => {
   if (classifyRequest(req) === 'public') {
     next();
     return;
   }
+  const hostHeader = req?.headers?.host;
+  if (typeof hostHeader === 'string' && hostHeader.trim() && !isAllowedLoopbackHost(hostHeader)) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(403).json({ error: BODY_DISALLOWED_HOST });
+    return;
+  }
+  const method = String(req.method || '').toUpperCase();
+  const isStateChanging = STATE_CHANGING_METHODS.has(method);
   const origin = req?.headers?.origin;
-  const isPreflight = req.method === 'OPTIONS'
+  const secFetchSite = typeof req?.headers?.['sec-fetch-site'] === 'string'
+    ? req.headers['sec-fetch-site'].trim().toLowerCase()
+    : '';
+  const isPreflight = method === 'OPTIONS'
     && typeof req?.headers?.['access-control-request-method'] === 'string';
   res.setHeader('Vary', 'Origin');
+  if (isStateChanging && secFetchSite === 'cross-site') {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(403).json({ error: BODY_CROSS_ORIGIN_BLOCKED });
+    return;
+  }
   if (typeof origin !== 'string' || !origin) {
     // Same-origin dashboard requests and non-browser clients: no CORS needed.
     next();
     return;
   }
   if (!loopbackAllowedOrigins().includes(origin)) {
-    // Unknown origin: no ACAO. Answer preflights with a bare 204 so the
-    // browser does the blocking instead of leaking a route 404.
+    // Unknown origin (including `Origin: null`): never reflect ACAO.
     if (isPreflight) {
       res.status(204).end();
+      return;
+    }
+    if (isStateChanging) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(403).json({ error: BODY_CROSS_ORIGIN_BLOCKED });
       return;
     }
     next();

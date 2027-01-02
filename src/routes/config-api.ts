@@ -259,6 +259,7 @@ export interface ConfigApiDeps {
   modelStore: Record<string, ProviderModel[]>;
   parseProviderModels: (provider: string, payload: any) => ProviderModelParseResult;
   persistFallbackModels: (options?: { bumpMeta?: boolean; incomingMeta?: FallbackSyncMeta; skipCloudPush?: boolean }) => void;
+  noteAppliedRouterSettings?: (settings: RouterSettings) => void;
   getCurrentFallbackMeta?: () => FallbackSyncMeta | undefined;
   detectSplitBrainRouterSettings?: () => {
     splitBrain: boolean;
@@ -360,6 +361,7 @@ export function registerConfigApiRoutes(app: express.Express, deps: ConfigApiDep
     modelStore,
     parseProviderModels,
     persistFallbackModels,
+    noteAppliedRouterSettings,
     getCurrentFallbackMeta,
     detectSplitBrainRouterSettings,
     runFallbackCloudSync,
@@ -1249,9 +1251,25 @@ app.post('/api/check-updates', async (req: Request, res: Response) => {
 });
 
 app.post('/api/apply-update', (req: Request, res: Response) => {
+  const allowSelfUpdate = /^(1|true|yes)$/i.test(String(process.env.LOCAL_ROUTER_ALLOW_SELF_UPDATE || '').trim());
+  if (!allowSelfUpdate) {
+    return res.status(403).json({
+      success: false,
+      updated: false,
+      error: 'HTTP self-update is disabled. Set LOCAL_ROUTER_ALLOW_SELF_UPDATE=1 or update via the desktop app or git CLI.'
+    });
+  }
+  const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : null;
+  if (!body || body.confirm !== true) {
+    return res.status(400).json({
+      success: false,
+      updated: false,
+      error: 'Explicit confirmation ({ confirm: true }) is required to apply an update.'
+    });
+  }
   const projectRoot = path.resolve(__dirname, '..', '..');
   const result = applyUpdate(projectRoot);
-  res.json(result);
+  return res.status(result.success ? 200 : 500).json(result);
 });
 
 app.get('/api/provider-configs', (req: Request, res: Response) => {
@@ -1297,20 +1315,24 @@ app.put('/api/provider-subscription-limits/:provider', (req: Request, res: Respo
   }
 
   const key = normalizeUsageProviderName(summary.name);
-  setProviderUsagePolicyOverride(key, sanitized);
+  let nextSettings: RouterSettings;
   try {
     const current = loadRouterSettings();
     const nextOverrides = {
       ...(current.providerSubscriptionLimits || {}),
       [key]: sanitized
     };
-    saveRouterSettings({
+    nextSettings = {
       ...current,
       providerSubscriptionLimits: nextOverrides
-    });
+    };
+    saveRouterSettings(nextSettings);
   } catch (error: any) {
     return res.status(500).json({ error: sanitizeDiagnosticText(String(error?.message || error)) });
   }
+
+  noteAppliedRouterSettings?.(nextSettings);
+  setProviderUsagePolicyOverride(key, sanitized);
 
   // If the operator turned subscription limits off (or explicitly asked to clear cooldown),
   // immediately lift active parks on that provider so the next request can use it.
@@ -1335,23 +1357,29 @@ app.delete('/api/provider-subscription-limits/:provider', (req: Request, res: Re
     return res.status(404).json({ error: `Unknown provider: ${rawProvider}` });
   }
   const key = normalizeUsageProviderName(summary.name);
-  setProviderUsagePolicyOverride(key, null);
+  let nextSettings: RouterSettings;
   try {
     const current = loadRouterSettings();
     const nextOverrides = { ...(current.providerSubscriptionLimits || {}) };
     delete nextOverrides[key];
-    saveRouterSettings({
+    nextSettings = {
       ...current,
       providerSubscriptionLimits: nextOverrides
-    });
+    };
+    saveRouterSettings(nextSettings);
   } catch (error: any) {
     return res.status(500).json({ error: sanitizeDiagnosticText(String(error?.message || error)) });
   }
 
+  noteAppliedRouterSettings?.(nextSettings);
+  setProviderUsagePolicyOverride(key, null);
+  const clearedParks = healthRegistry.clearProvider(summary.name);
+
   return res.json({
     ok: true,
     provider: summary.name,
-    subscriptionLimit: effectiveSubscriptionLimitFor(summary.name)
+    subscriptionLimit: effectiveSubscriptionLimitFor(summary.name),
+    clearedParks
   });
 });
 
